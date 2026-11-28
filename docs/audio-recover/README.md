@@ -71,6 +71,10 @@ first seen, which never counts past what was recorded.
 Before, the pill showed Listening and offered Done, but nothing read it until `max_duration`.
 No switch: Done that does nothing is the bug.
 
+**behaviour change (FELIX #2111 review):** a control Stop (the pill's Voice off) now also ends
+the fixed-length fallback recording within about 0.1 s. Before, only a cancelled converse
+(ESC) set its stop_event, so Voice off waited until `max_duration`. No switch.
+
 `VOICEMODE_FALLBACK_RECORD_MAX_S` changes nothing until set.
 
 ## Tests

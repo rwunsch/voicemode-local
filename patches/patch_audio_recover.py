@@ -134,14 +134,21 @@ def _vml_fallback_seconds(max_duration):
     return max_duration
 
 
-def _vml_fallback_done():
-    """Was Done (skip_forward) pressed? The fixed-length recording reads no control state of
-    its own (Talos on FELIX #2104). Left set: converse consumes it after the recording."""
+def _vml_fallback_control():
+    """"done" when Done (skip_forward) was pressed, "stop" on a control Stop (the pill's Voice
+    off), else None. The fixed-length recording reads no control state of its own (Talos on
+    FELIX #2104, #2111), and a control Stop never sets stop_event (only a cancelled converse
+    does). Both are left set: converse consumes them after the recording."""
     try:
         from voice_mode.control_channel import get_control_state
-        return bool(get_control_state().snapshot().is_skip_forward)
+        snap = get_control_state().snapshot()
     except Exception:
-        return False
+        return None
+    if getattr(snap, "is_stopped", False):
+        return "stop"
+    if getattr(snap, "is_skip_forward", False):
+        return "done"
+    return None
 
 
 def _vml_fallback_written(stopped, seen, total):
@@ -162,8 +169,9 @@ def _vml_fallback_written(stopped, seen, total):
 
 def _vml_fallback_record(max_duration, stop_event):
     """record_audio for the error fallback: capped by VOICEMODE_FALLBACK_RECORD_MAX_S, and
-    its stream is stopped when stop_event is set or Done is pressed (checked every 0.1 s).
-    After Done only what was recorded is returned, not the rest of the sd.rec buffer."""
+    its stream is stopped when stop_event is set, Done is pressed or a control Stop arrives
+    (checked every 0.1 s). After Done or Stop only what was recorded is returned, not the rest
+    of the sd.rec buffer."""
     duration = _vml_fallback_seconds(max_duration)
     if stop_event is None:
         return record_audio(duration)
@@ -190,14 +198,18 @@ def _vml_fallback_record(max_duration, stop_event):
             if not seen:
                 seen.append(time.monotonic())
             cancelled = stop_event.is_set()
-            if not cancelled and not _vml_fallback_done():
+            control = None if cancelled else _vml_fallback_control()
+            if not cancelled and control is None:
                 continue
             try:
                 if not said:
                     if cancelled:
                         logger.info("Fixed duration fallback recording stopped: caller was cancelled")
                     else:
-                        logger.info("Fixed duration fallback recording ended by skip_forward (Done)")
+                        if control == "stop":
+                            logger.info("Fixed duration fallback recording stopped via control channel (Stop)")
+                        else:
+                            logger.info("Fixed duration fallback recording ended by skip_forward (Done)")
                         stopped.append((stream, time.monotonic()))
                     said = True
                 stream.stop()

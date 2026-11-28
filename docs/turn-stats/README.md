@@ -40,7 +40,7 @@ fields are always present, and null when unknown:
 | `fallback` | the stream or the VAD failed, and a fixed-length recording ran instead |
 
 **behaviour change (Talos on FELIX #2111):** a recording without silence detection now ends
-on Done (skip_forward) and ESC within about 0.1 s, and only what was recorded until then is
+on Done (skip_forward), Stop (the pill's Voice off) and ESC within about 0.1 s, and only what was recorded until then is
 transcribed: it runs through the same fixed-length recorder as the error fallback
 (`_vml_fallback_record`, `docs/audio-recover/README.md`). Its numbers now cover the whole
 recording, so `listening_since` is set while it runs and the pill's still-listening note shows.

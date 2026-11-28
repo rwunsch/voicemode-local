@@ -228,9 +228,10 @@ def watch():
         v = turn_stats.listening_since()
         if v is not None:
             since.append(v)
-            if ACTION == "done":
+            if ACTION in ("done", "stop"):
                 time.sleep(0.3)
-                get_control_state().request_skip_forward()
+                st = get_control_state()
+                (st.request_skip_forward if ACTION == "done" else st.request_stop)()
             return
         time.sleep(0.01)
 threading.Thread(target=watch, daemon=True).start()
@@ -271,3 +272,9 @@ def test_listening_since_is_set_while_recording_without_silence_detection(tree, 
     assert f["_since_during"] is not None, "the still-listening note cannot show: listening_since was None"
     assert f["_since_after"] is None
     assert f["end_reason"] == "no_vad" and f["_samples"] > 0
+
+
+def test_voice_off_ends_a_recording_without_silence_detection(tree, tmp_path):
+    f = _record_no_vad(tree, tmp_path, "stop", 20.0)    # a control Stop = the pill's Voice off
+    assert f["_since_during"] is not None, "never saw the recording start"
+    assert f["_elapsed"] < 8, f"Stop did not end it: {f['_elapsed']:.1f} s of a 20 s recording"
