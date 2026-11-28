@@ -9,6 +9,9 @@ tools/converse.py:
     a stalled stream, a device error, an error). The two recordings without silence detection
     report end_reason "no_vad".
   - the RECORDING_END event gains turn_stats.FIELDS, the same keys every time.
+  - the two recordings without silence detection run through _vml_fallback_record
+    (patch_audio_recover), so Done and ESC end them, and their numbers cover the whole
+    recording, so listening_since is set while they run (Talos on FELIX #2111).
 Nothing is recorded or kept beyond those numbers. Counting never breaks a recording: the
 per-frame call is guarded.
 
@@ -78,8 +81,14 @@ EDITS = [
      "            # Concatenate all chunks\n", 1),
     ("no silence detection",
      "        return (record_audio(max_duration), True)\n",
-     f"        from .. import turn_stats as _vml_turn_stats; _vml_turn_stats.no_vad()  # {MARKER}\n"
-     "        return (record_audio(max_duration), True)\n", 2),
+     # Talos on FELIX #2111: the numbers run for the whole recording (listening_since, so the
+     # pill's still-listening note shows), and the recording is _vml_fallback_record
+     # (patch_audio_recover, earlier in the manifest), whose stream Done and ESC stop.
+     f"        from .. import turn_stats as _vml_turn_stats; _vml_ts = _vml_turn_stats.no_vad()  # {MARKER}\n"
+     f"        try:  # {MARKER}: Done and ESC end a recording without silence detection too\n"
+     f"            return (_vml_fallback_record(max_duration, stop_event), True)  # {MARKER}\n"
+     f"        finally:  # {MARKER}\n"
+     "            _vml_turn_stats.finish(_vml_ts)\n", 2),
     ("event",
      '            "samples": len(audio_data)\n',
      '            "samples": len(audio_data),\n'

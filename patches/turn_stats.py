@@ -132,12 +132,15 @@ def finish(stats, reason=None):
 
 
 def no_vad():
-    """A recording without silence detection (disabled, or webrtcvad missing)."""
-    global _current
-    with _lock:
-        _current = s = TurnStats()
+    """A recording without silence detection (disabled, or webrtcvad missing) begins. Returns
+    its TurnStats, already named no_vad and current until finish(): listening_since() is set
+    while it records, so the pill's still-listening note shows (Talos on FELIX #2111)."""
+    global _current, _last
+    s = TurnStats()
     s.end("no_vad")
-    finish(s)
+    with _lock:
+        _current, _last = s, None
+    return s
 
 
 def listening_since():

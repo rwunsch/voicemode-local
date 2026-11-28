@@ -39,6 +39,14 @@ fields are always present, and null when unknown:
 | `no_vad` | recorded without silence detection (disabled, or webrtcvad missing) |
 | `fallback` | the stream or the VAD failed, and a fixed-length recording ran instead |
 
+**behaviour change (Talos on FELIX #2111):** a recording without silence detection now ends
+on Done (skip_forward) and ESC within about 0.1 s, and only what was recorded until then is
+transcribed: it runs through the same fixed-length recorder as the error fallback
+(`_vml_fallback_record`, `docs/audio-recover/README.md`). Its numbers now cover the whole
+recording, so `listening_since` is set while it runs and the pill's still-listening note shows.
+Before, Done did nothing there until `max_duration`. No switch: a Done that does nothing is the bug.
+`VOICEMODE_FALLBACK_RECORD_MAX_S`, if set, now caps these recordings too (unset, the default: unchanged).
+
 Reading them: a turn that ended `cap` with a high `quiet_dbfs` (say above -40) and a high
 `speech_share` points at noise that webrtcvad takes for speech. A turn that ended `done` after a
 long time with many `pause_resets` shows that the person had to end it by hand.

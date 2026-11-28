@@ -535,10 +535,16 @@ def _function(text):
     return text[start:text.index("\ndef ", start + 1)]
 
 
-def _check(text):
+def _check(text, whole_manifest=False):
     body = _function(text)
-    assert body.count("_vml_fallback_record(max_duration, stop_event)") == 2
-    assert body.count("return (record_audio(max_duration), True)") == 2   # webrtcvad missing / disabled: intended
+    if whole_manifest:
+        # patch_turn_stats routes the two recordings without silence detection (webrtcvad
+        # missing / disabled) through the fallback too, so Done and ESC end them (Talos #2111).
+        assert body.count("_vml_fallback_record(max_duration, stop_event)") == 4
+        assert body.count("return (record_audio(max_duration), True)") == 0
+    else:
+        assert body.count("_vml_fallback_record(max_duration, stop_event)") == 2
+        assert body.count("return (record_audio(max_duration), True)") == 2   # this patch alone leaves them
     assert "_vml_audio_recover_retry(record_audio_with_silence_detection," in body
     assert RETRY_LINE in body
     assert text.count("def _vml_fallback_record(") == 1
@@ -591,7 +597,7 @@ def test_whole_manifest_applies(tmp_path, native):
         r = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, PYTHONUTF8="1"))
         assert r.returncode == 0, r.stdout + r.stderr
     text = (pkg / "tools/converse.py").read_text(encoding="utf-8")
-    _check(text)
+    _check(text, whole_manifest=True)
     # The pill's Pause poll in record_audio is still there, and the retry goes through the
     # pill's wrapper (so the recording is still reported as listening).
     assert "while sd.get_stream().active:" in text

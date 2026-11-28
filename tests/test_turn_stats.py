@@ -58,7 +58,10 @@ def test_numbers_are_consumed_once():
 
 
 def test_no_vad_recording():
-    ts.no_vad()
+    s = ts.no_vad()
+    assert ts.listening_since() is not None     # set while it records (Talos on FELIX #2111)
+    ts.finish(s)
+    assert ts.listening_since() is None
     f = ts.event_fields()
     assert f["end_reason"] == "no_vad" and f["frames"] == 0 and f["quiet_dbfs"] is None
 
