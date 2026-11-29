@@ -5,6 +5,12 @@ A step of its own (not an edit of patch_voice_pill.py, whose output is byte-iden
 baseline). Anchored on voice-mode 9.2.0 as the manifest leaves tools/converse.py before this
 step: it runs after patch_local_voice_discovery, on top of every earlier step's text.
 Idempotent by MARKER; on anchor drift it writes nothing and exits 1.
+
+A muted listen gives up the voice floor (Robert, 2026-11-29): converse hands its turn's Conch to
+voice_pill_state.set_turn_conch; wait_for_mic releases it while the listen waits only because of
+mute and takes it back through upstream's queue before listening. A mute past upstream's pause
+bound (VOICEMODE_CONTROL_PAUSE_TIMEOUT), or a floor that does not come back within
+VOICEMODE_CONCH_TIMEOUT, ends the turn as a control stop with mute_stop_note()'s note.
 """
 import sys
 from pathlib import Path
@@ -17,8 +23,17 @@ EDITS = [
     ("stop result explains persistent mute",
      '    result = f"[control: stop] {detail}"\n',
      '    result = f"[control: stop] {detail}"\n'
-     '    if voice_pill_state.mic_muted():\n'
-     '        result += " | " + voice_pill_state.MIC_MUTED_NOTE\n'),
+     '    _vml_mute_note = voice_pill_state.mute_stop_note()  # muted, or the floor did not come back\n'
+     '    if _vml_mute_note:\n'
+     '        result += " | " + _vml_mute_note\n'),
+    ("this turn's conch, for a muted listen to give up",
+     "        voice_via=voice_via,\n"
+     "    )\n"
+     "    # VM-1967: set when this call commits to the blocking poll loop (below),\n",
+     "        voice_via=voice_via,\n"
+     "    )\n"
+     f"    voice_pill_state.set_turn_conch(conch)  # {MARKER}: a muted listen gives up this floor\n"
+     "    # VM-1967: set when this call commits to the blocking poll loop (below),\n"),
     ("fixed recording entry",
      '    """Record audio from microphone"""\n',
      '    """Record audio from microphone"""\n'
@@ -56,8 +71,12 @@ EDITS = [
     ("listen start",
      "    # voicemode-local voice pill: Pause keeps the mic closed. A stop during the wait ends this.\n"
      + WAIT + "    if control_state.snapshot().is_stopped:\n" + STOP,
-     "    # Input mute must not pause the speaker. Stop can still leave this wait.\n"
-     "    await voice_pill_state.wait_for_mic(until=lambda: control_state.snapshot().is_stopped)\n"
+     "    # Input mute must not pause the speaker. Stop can still leave this wait. While muted the\n"
+     "    # voice floor goes to the other sessions and comes back before listening; a mute past\n"
+     "    # upstream's pause bound, or a floor that does not come back, ends the turn (stop).\n"
+     "    if await voice_pill_state.wait_for_mic(until=lambda: control_state.snapshot().is_stopped) in (\n"
+     '            "timeout", "no_floor"):\n'
+     '        control_state.request_stop(message="voicemode-local mic mute")\n'
      "    if control_state.snapshot().is_stopped:\n" + STOP +
      "    capture_mute_state = voice_pill_state.mic_mute_state()\n"),
     ("discard mute transitions with the existing relisten",
