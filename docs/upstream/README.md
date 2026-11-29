@@ -75,6 +75,7 @@ unmodified master under `-n 4` (2/2 runs) and passes alone — pre-existing upst
   takes it to 0.37–0.46s (n=3). Also corrects item 3 of our #342 comment — #554 says so.
   **Done:** `patch_shutdown_abort.py` deleted; `patch_turns_playback_stop.py` carries #555's
   change until it merges (#555's own 5 tests pass against the patched 8.12.0 install).
+  **Retired 2026-11-29** for the move to 9.2.0, which ships #555 (`tools/converse.py:831`).
 - `patch_session_name.py` patches only `Conch(agent_name=...)`; `ConchQueue.register(agent=...)`
   is still "converse", so *queued* sessions are unnamed in `conch status` locally.
   **Done:** the patch now covers both sites, with a separate marker so already-patched venvs

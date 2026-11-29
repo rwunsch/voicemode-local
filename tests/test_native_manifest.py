@@ -249,7 +249,8 @@ def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     # patch is idempotent, so the two lists agree on the result.
     assert [s for s in native if s not in added and s not in ours] == \
         [s for s in default if s.get("patch") not in ("patch_env_provider_keys.py", "patch_load_scipy_early.py")]
-    # FELIX's order: listen_overrun, turns_playback_stop, simple_failover, then its three.
+    # FELIX's order: listen_overrun, simple_failover, then its three (turns_playback_stop
+    # stood between the first two until it was retired for 9.2.0).
     names = [s.get("patch") or s.get("copy") for s in native]
     at = names.index("patch_simple_failover.py")
     assert names[at + 1:at + 4] == FELIX_THREE

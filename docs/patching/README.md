@@ -37,7 +37,7 @@ on every run, taking the old `patches/` from git.
 | # | Step | Targets | Depends on |
 |---|---|---|---|
 | 1 | patch_listen_overrun | converse | none |
-| 2 | patch_turns_playback_stop | converse | none |
+| 2 | ~~patch_turns_playback_stop~~ retired 2026-11-29: upstream 9.1.0 has #555 | | |
 | 3 | patch_simple_failover | simple_failover | none |
 | 4 | patch_session_name | converse | none |
 | 5 | patch_control_hold | control_channel | none |

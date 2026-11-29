@@ -48,10 +48,11 @@ SOURCES = {
     "tools/configuration_management.py": "configuration_management.py",
 }
 
-# felix-framework aea841ffd, plugins/voicemode/dependencies.json "patches", in order.
+# felix-framework aea841ffd, plugins/voicemode/dependencies.json "patches", in order,
+# less the voicemode-local steps retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1):
+# patch_turns_playback_stop.py (#555 upstream). FELIX's list must drop them too.
 FELIX_ORDER = [
     (PATCHES / "patch_listen_overrun.py", "tools/converse.py"),
-    (PATCHES / "patch_turns_playback_stop.py", "tools/converse.py"),
     (PATCHES / "patch_simple_failover.py", "simple_failover.py"),
     (FELIX / "patch_no_ffmpeg_gate.py", "tools/converse.py"),
     (FELIX / "patch_no_ffmpeg_warning.py", "server.py"),
@@ -77,7 +78,7 @@ OURS_MARKERS = {
     "streaming.py": [PILL],
 }
 FELIX_MARKERS = {
-    "tools/converse.py": ["voicemode-local listen overrun", "voicemode-local turns playback stop",
+    "tools/converse.py": ["voicemode-local listen overrun",
                           "FELIX: NO FFMPEG", "FELIX: LOAD SCIPY EARLY"],
     "simple_failover.py": ["NO SILENT SWAP (voicemode-local)"],
     "server.py": ["FELIX: NO FFMPEG WARNING"],
@@ -185,7 +186,7 @@ EXPECTED_MARKERS = {
         "core.py": ["voicemode-local hold barge-in", BARGE, NO_DOUBLE],
         "streaming.py": ["voicemode-local hold barge-in", PILL, NO_DOUBLE],
         "simple_failover.py": ["NO SILENT SWAP (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
-        "tools/converse.py": ["voicemode-local listen overrun", "voicemode-local turns playback stop",
+        "tools/converse.py": ["voicemode-local listen overrun",
                               "voicemode-local session name", HOLD, "LANGUAGE-LOCKED VOICES",
                               BARGE, PILL, INSTANT, "VML: CONCH WAKERS", "VML: CONCH FAIRNESS",
                               "voicemode-local vad override"],

@@ -64,7 +64,7 @@ def work(tmp_path_factory):
     for f in FILES:
         shutil.copy(Path(raw) / f, d / f)
     # Same order as apply.sh.
-    for script in ("patch_listen_overrun.py", "patch_turns_playback_stop.py", "patch_session_name.py"):
+    for script in ("patch_listen_overrun.py", "patch_session_name.py"):
         _patch(script, d / "converse.py")
     _patch("patch_control_hold.py", d / "control_channel.py")
     _patch("patch_converse_hold.py", d / "converse.py")
