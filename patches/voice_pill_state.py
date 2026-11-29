@@ -955,13 +955,11 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
     current = _read_json(_session_path(pid, base))
     first_turn = not current or current.get("start") != process_start(pid)
     if first_turn:
-        await _assign_at_start(pid, voice, base)  # per chat: before the voice is resolved
-    voice = effective_voice(pid, voice, base)
-    if first_turn:
-        # Before registering: is anyone else still here? If not, voice restarts from scratch.
-        if not any(s["pid"] != pid for s in live_sessions(base)):
-            set_pill_closed(False, base)
-        register_session(pid, label, voice, base)
+        # Per chat, the voice is assigned before it is resolved; both, the check whether anyone
+        # else is still here (if not, voice restarts from scratch) and registering, under one lock.
+        voice = await asyncio.to_thread(_start_session, pid, label, voice, base)
+    else:
+        voice = effective_voice(pid, voice, base)
     touch_session(pid, voice, base, label=label)
     hook = autostart_hook if autostart_hook is not None else _default_autostart()
     if hook is not None:
@@ -1185,14 +1183,28 @@ def speakable_pool(home=None) -> dict:
 
 def voices_in_use(base=None, exclude=None) -> dict:
     """{voice: pid} of the live sessions other than exclude: each one's override (assigned or
-    chosen), else the voice its last turn spoke with."""
-    out = {}
+    chosen), else the voice its last turn spoke with (none: the install's default, which
+    upstream then speaks). Also the override of a live process that
+    is not registered (yet): a session is given its voice before it registers, so a second one
+    starting meanwhile must not be given the same (review, 2026-11-29)."""
+    out, seen = {}, set()
     for s in live_sessions(base):
+        seen.add(s["pid"])
         if s["pid"] == exclude:
             continue
-        voice = get_override(s["pid"], base).get("voice") or s.get("voice")
+        voice = get_override(s["pid"], base).get("voice") or s.get("voice") or _install_default()
         if voice:
             out.setdefault(voice, s["pid"])
+    for path in sorted(_base(base).glob("override-*.json")):
+        try:
+            pid = int(path.stem.split("-", 1)[1])
+        except ValueError:
+            continue
+        if pid == exclude or pid in seen or process_start(pid) is None:
+            continue
+        voice = get_override(pid, base).get("voice")
+        if voice:
+            out.setdefault(voice, pid)
     return out
 
 
@@ -1267,11 +1279,10 @@ def session_voice(pid, base=None, home=None):
     return voice, choice.get("language") or _language_from_id(voice)
 
 
-def assign_voice(pid, voice, base=None, home=None):
-    """A new session's random voice: of the language of its choice in force, else of the voice
-    it was called with; not used by another live session. Stored as its override, marked to ask
-    once when the language has more than one voice. Nothing when per chat is off, the session
-    already has an override (the user's choice wins), or no local voice speaks its language."""
+def _assign_pool(pid, voice, base=None, home=None):
+    """(pool, language of the choice in force) a new session's random voice is drawn from, or
+    None when none is to be assigned: per chat off, an override already (the user's choice
+    wins), or no local voice of its language. Asks the local servers: call it outside the lock."""
     if not voice_per_chat(home) or get_override(pid, base):
         return None
     choice = pill_choice(pid, base, home)
@@ -1280,13 +1291,28 @@ def assign_voice(pid, voice, base=None, home=None):
     if not language:
         return None
     pool = speakable_pool(home).get(language) or []
-    if not pool:
+    return (pool, choice.get("language")) if pool else None
+
+
+def _pick_into(pid, pool, language, base=None):
+    """Under the pick lock: a free voice of pool, stored as pid's override (asked about once when
+    the language has more than one voice)."""
+    pick = pick_voice(pool, voices_in_use(base, exclude=pid), fallback=True)
+    if pick:
+        set_override(pid, pick, language, base, assigned="random", ask=len(pool) > 1)
+    return pick
+
+
+def assign_voice(pid, voice, base=None, home=None):
+    """A new session's random voice: of the language of its choice in force, else of the voice
+    it was called with; not used by another live session. Stored as its override, marked to ask
+    once when the language has more than one voice. Nothing when per chat is off, the session
+    already has an override (the user's choice wins), or no local voice speaks its language."""
+    found = _assign_pool(pid, voice, base, home)
+    if not found:
         return None
     with _pick_lock(base):
-        pick = pick_voice(pool, voices_in_use(base, exclude=pid), fallback=True)
-        if pick:
-            set_override(pid, pick, choice.get("language"), base, assigned="random", ask=len(pool) > 1)
-    return pick
+        return _pick_into(pid, *found, base)
 
 
 def reroll_voice(pid, base=None, home=None, pool=None):
@@ -1302,24 +1328,35 @@ def reroll_voice(pid, base=None, home=None, pool=None):
     return pick
 
 
-async def _assign_at_start(pid, voice, base):
-    """At a session's first turn, unless it is the only live session: a random voice. Never
-    allowed to cost the turn.
+def _start_session(pid, label, voice, base):
+    """A session's first turn: decide whether it is the first live session, give it a random
+    voice unless it is (per chat), resolve its voice and register it, all under the pick lock,
+    so two sessions starting together cannot both be "first" or pick the same voice (review,
+    2026-11-29). The servers' voice list is asked for before the lock. Returns the voice.
 
     An explicit caller voice wins (Robert, 2026-11-29): sessions pass a fixed voice per
     product, so a voice that is not the install's default is the session's and none is
     assigned. converse passes TTS_VOICES[0] when the caller gave none, so no voice and the
-    default voice cannot be told apart here; both get a random one."""
+    default voice cannot be told apart here; both get a random one. An assignment is never
+    allowed to cost the turn."""
+    found = None
     try:
-        if not voice_per_chat():
-            return
-        if voice and voice != _install_default():
-            return  # the caller's own voice
-        if not any(s["pid"] != pid for s in live_sessions(base)):
-            return  # the first live session keeps the default voice, or the last pick
-        await asyncio.to_thread(assign_voice, pid, voice, base)
+        if voice_per_chat() and not (voice and voice != _install_default()):
+            found = _assign_pool(pid, voice, base)
     except Exception as e:  # noqa: BLE001
         _warn_once(f"per-chat voice: could not assign a voice: {e}")
+    with _pick_lock(base):
+        alone = not any(s["pid"] != pid for s in live_sessions(base))
+        if found and not alone:  # the first live session keeps the default voice, or the last pick
+            try:
+                _pick_into(pid, *found, base)
+            except Exception as e:  # noqa: BLE001
+                _warn_once(f"per-chat voice: could not assign a voice: {e}")
+        resolved = effective_voice(pid, voice, base)
+        if alone:  # nobody else is here: voice restarts from scratch
+            set_pill_closed(False, base)
+        register_session(pid, label, resolved, base)
+    return resolved
 
 
 def _voice_asked_path(pid, base) -> Path:

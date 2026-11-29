@@ -12,6 +12,7 @@ import asyncio
 import importlib.util
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -477,3 +478,52 @@ def test_an_explicit_voice_is_not_counted_free_for_a_third(base, others):
     enter(b, "bf_emma", base)                       # explicit, registered with it
     enter(c, None, base)
     assert st.get_override(c, base)["voice"] == "am_puck"
+
+
+# -- the pick lock covers registration (review, 2026-11-29) ----------------------------------
+# voices_in_use saw only registered sessions, and a session registers after its voice is picked
+# and the lock released: two sessions starting together could pick the same voice, or both find
+# nobody else and both keep the default. A live session's override counts as in use, and enter
+# decides "first", picks and registers under the one lock.
+
+def test_an_assigned_voice_is_in_use_before_its_session_registers(base, others):
+    st.register_session(ME, "a", "af_sky", base)
+    same = 0
+    for _ in range(20):
+        b, c = others(2)
+        vb, vc = st.assign_voice(b, "af_sky", base), st.assign_voice(c, "af_sky", base)
+        same += vb == vc
+        for pid in (b, c):                          # gone again: their voices free for the next
+            st.set_override(pid, None, None, base)
+    assert same == 0
+
+
+def test_an_override_of_a_dead_process_is_not_in_use(base, others):
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    st.set_override(p.pid, "am_puck", None, base, assigned="random")
+    p.wait()
+    assert "am_puck" not in st.voices_in_use(base)
+
+
+def test_two_sessions_starting_together_do_not_both_count_as_first(base, others, monkeypatch):
+    import threading
+    real = st.register_session
+
+    def slow(*a, **kw):
+        time.sleep(0.15)          # widen the window between "anyone here?" and registering
+        return real(*a, **kw)
+    monkeypatch.setattr(st, "register_session", slow)
+    b, c = others(2)
+    go = threading.Barrier(2)
+
+    def start(pid):
+        go.wait()
+        enter(pid, None, base)
+    ts = [threading.Thread(target=start, args=(pid,)) for pid in (b, c)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    voices = [st.get_override(p, base).get("voice") or st._install_default() for p in (b, c)]
+    assert voices[0] != voices[1], voices
+    assert sum(bool(st.get_override(p, base)) for p in (b, c)) == 1   # one first, one random
