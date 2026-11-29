@@ -27,6 +27,7 @@ SOURCES = {
     "conch.py": "conch.py",
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "conversation_logger.py": "conversation_logger.py",
     "provider_discovery.py": "provider_discovery.py",
     "voice_profiles.py": "voice_profiles.py",
     "heard.py": "heard.py",

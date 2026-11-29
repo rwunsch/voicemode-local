@@ -670,11 +670,27 @@ def _epoch(iso):
         return None
 
 
+CONVERSATION_TEXT_SETTING = "VOICEMODE_SAVE_CONVERSATION_TEXT"
+
+
+def conversation_text_on(raw):
+    """The voice server's reading of VOICEMODE_SAVE_CONVERSATION_TEXT (conversation_text.parse,
+    without its warning): stored unless false/0/no/off, any case, spaces and quotes ignored."""
+    value = "" if raw is None else str(raw).strip().strip("\"'").strip().lower()
+    return value not in ("false", "0", "no", "off")
+
+
 def collect_exchanges(env):
     day = datetime.fromtimestamp(env.now()).strftime("%Y-%m-%d")
     path = env.home / ".voicemode" / "logs" / "conversations" / f"exchanges_{day}.jsonl"
     if not path.exists():
-        return {"lines": [f"  no exchanges log for today ({path})"], "exchanges": []}
+        raw = env.environ.get(CONVERSATION_TEXT_SETTING)
+        if raw is None:
+            raw = _env_file_values(env).get(CONVERSATION_TEXT_SETTING)
+        why = "" if conversation_text_on(raw) else (
+            f"; {CONVERSATION_TEXT_SETTING} is off, so voice-mode writes none "
+            "(turn timings are in the event log)")
+        return {"lines": [f"  no exchanges log for today ({path}){why}"], "exchanges": []}
     rows = []
     for ln in _tail(path, EXCHANGE_TAIL_BYTES):
         try:
