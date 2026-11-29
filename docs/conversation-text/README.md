@@ -60,6 +60,33 @@ server restart (`/mcp` reconnect).
 - The reply text returned to the chat (`Voice response: ...`): that is the conversation the
   client already shows.
 
+## On voice-mode 9.2.0 (branch feat/upstream-9.2.0, 2026-11-29)
+
+The patch applies to 9.2.0 unchanged (anchors at `conversation_logger.py:144`, `core.py:261`
+and `:721`, `tools/converse.py:4168`, `config.py:1450`), and its tests pass there with the
+other steps applied (54 passed, run with the conch_fairness step left out until B4 ports it).
+Searched in the 9.2.0 package for other places that store spoken or heard text:
+
+| store | 9.2.0 | covered by |
+|---|---|---|
+| exchanges log | every `log_tts` / `log_stt` caller (`tools/converse.py:910, :2645, :2926, :3809, :4194`; `simple_failover.py:254, :400`) goes through `log_utterance` | this patch |
+| event log | `TTS_START` x2 in `core.py`, `STT_COMPLETE` in `tools/converse.py`; `utils/event_logger.log_tts_start` / `log_stt_complete` also write text but have no caller (a test fails if one appears) | this patch |
+| transcription files | `config.save_transcription`, called at `tools/converse.py:4295` | this patch |
+| heard log (new in 9.x) | `logs/conversations/heard_<date>.jsonl` via `heard.append`: converse's turn (`tools/converse.py:1098`), `voicemode listen`, the mouth's `said` lines | `patch_heard_text_switch.py`, same setting (`docs/heard-log/README.md`) |
+| the mouth (new in 9.x) | see below | **not covered** |
+
+**Not covered: the mouth.** `voice_mode.mouth` (`voicemode mouth say`, a separate CLI and
+player; nothing outside `mouth/` imports it, so converse never uses it) keeps what it says
+in three places, read in the 9.2.0 sources, not run:
+- its queue is a Maildir (`mouth/box.py`): each line is a mail whose Subject and body hold the
+  text, filed (kept) after it is played;
+- `mouth/audio.py` keeps each spoken line's WAV and a JSON note with `"text"` for 7 days by
+  default (`VOICEMODE_MOUTH_KEEP_AUDIO=0` turns both off; `VOICEMODE_MOUTH_AUDIO_DAYS`);
+- `mouth/maillog.py` logs queued and said lines with their text, only when
+  `VOICEMODE_MOUTH_MAIL_LOG` is set.
+Its `said` lines in the heard log are covered by the heard switch. Whether the switch should
+also reach the mouth is open for the owner (the queue needs the text until a line is played).
+
 ## Who reads these logs
 
 - `voicemode-switch diagnose` (`patches/stall_diagnose.py`) reads only the timing metadata of

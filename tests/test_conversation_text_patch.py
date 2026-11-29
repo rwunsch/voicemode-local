@@ -1,11 +1,12 @@
-"""patches/patch_conversation_text.py against pristine voice-mode 8.12.0.
+"""patches/patch_conversation_text.py against pristine voice-mode 9.2.0 (VM812_SRC's package).
 
 VOICEMODE_SAVE_CONVERSATION_TEXT=false stops voice-mode storing what was said and heard:
   - conversation_logger writes no exchanges_<date>.jsonl (callers still get None back);
   - the event log keeps every event, but TTS_START and STT_COMPLETE carry "chars" (the
     text's length) instead of "message" / "text";
   - config.save_transcription saves nothing, even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG.
-Unset (the default), every store is byte-for-byte what pristine 8.12.0 writes.
+Unset (the default), every store is byte-for-byte what pristine voice-mode writes.
+9.x's heard log has the same switch through patch_heard_text_switch.py (its own tests).
 
 Each case runs in a child process with its own HOME and base dir, against the full pristine
 package (VM812_SRC/../pkg/voice_mode) and the same package after patches/apply.py.
@@ -220,6 +221,32 @@ def test_every_text_event_site_is_covered(patched):
     assert (pkg / "conversation_text.py").is_file()
     for rel in TARGETS:
         assert MARKER in (pkg / rel).read_text(encoding="utf-8"), rel
+
+
+# A tripwire on upstream, not on the patch: every place in the package that puts spoken or
+# heard text into the event log is one the patch covers. A new one fails here, so it gets
+# covered instead of leaking text with the switch off. Read on 9.2.0, 2026-11-29.
+TEXT_EVENT_SITES = {
+    "TTS_START, {": {"core.py": 2, "utils/event_logger.py": 1},        # core: covered; event_logger: log_tts_start
+    "STT_COMPLETE, ": {"tools/converse.py": 1, "utils/event_logger.py": 1},  # converse: covered; log_stt_complete
+}
+
+
+def test_no_text_event_site_outside_the_patch():
+    pkg = _pkg_src()
+    for needle, want in TEXT_EVENT_SITES.items():
+        found = {}
+        for f in sorted(pkg.rglob("*.py")):
+            n = f.read_text(encoding="utf-8").count(needle)
+            if n:
+                found[f.relative_to(pkg).as_posix()] = n
+        assert found == want, needle
+    # event_logger's log_tts_start / log_stt_complete write text too, and have no caller.
+    for name in ("log_tts_start(", "log_stt_complete("):
+        calls = [f.relative_to(pkg).as_posix() for f in sorted(pkg.rglob("*.py"))
+                 for line in f.read_text(encoding="utf-8").splitlines()
+                 if name in line and not line.lstrip().startswith("def ")]
+        assert calls == [], (name, calls)
 
 
 def test_idempotent(patched, tmp_path):

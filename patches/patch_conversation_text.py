@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VOICEMODE_SAVE_CONVERSATION_TEXT=false: voice-mode stores no spoken or heard text.
 
-Upstream 8.12.0 stores the text of every exchange with no setting to stop it. The logic is
+Upstream voice-mode stores the text of every exchange with no setting to stop it. The logic is
 in voice_mode/conversation_text.py (copied by the manifest); this wires it in:
 
   conversation_logger.py  log_utterance returns before writing when the switch is off, so
@@ -15,8 +15,11 @@ in voice_mode/conversation_text.py (copied by the manifest); this wires it in:
 
 With the switch unset or true every file is written byte-for-byte as before.
 Idempotent (marker). Exits 1 naming the anchor when voice-mode no longer matches, and
-writes nothing then. Keeps CRLF. Verified against voice-mode 8.12.0 with the steps before
-it in manifest.json and manifest.windows.json.
+writes nothing then. Keeps CRLF. Verified against voice-mode 8.12.0 and, unchanged, 9.2.0
+(2026-11-29: conversation_logger.py:144, core.py:261 and :721, tools/converse.py:4168,
+config.py:1450), with the steps before it in manifest.json and manifest.windows.json.
+On 9.x the heard log (heard.append, also used by converse and the mouth) has the same
+switch through patch_heard_text_switch.py.
 
 Usage: patch_conversation_text.py <voice_mode file> [...]
 """
