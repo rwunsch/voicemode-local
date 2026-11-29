@@ -225,3 +225,29 @@ test("Keyboard controls: the help opens only once the host confirms focus (PR #8
   assert.equal(p.orbPill.panel, "keyboard");
   assert.equal(p.$("orbKeyboardHelp").hidden, false);
 });
+
+// With OS animations off (Windows "show animations", macOS reduce motion) the Orb holds
+// still and stays usable (Robert's review, 2026-11-28). Checked in headless Chrome with
+// reducedMotion "reduce" (2026-11-29, n=1); here the rules that do it.
+test("animations off: the Orb holds still and its controls stay usable", () => {
+  const css = fs.readFileSync(path.join(UI, "orb-pill.css"), "utf8");
+  const pill = fs.readFileSync(path.join(UI, "pill.css"), "utf8");
+  const reduced = (text) => text.slice(text.indexOf("@media (prefers-reduced-motion: reduce)"));
+  const orbReduced = reduced(css), pillReduced = reduced(pill);
+  assert.match(orbReduced, /\.orb-pigment:not\(\.orb-blue\)::after \{ display: none; \}/);   // the recorded motion frames
+  assert.match(orbReduced, /\[data-orb-reveal\] :is\(#orbStrip, #orbStatus\) \{ transition: none; transform: none; \}/);
+  assert.match(pillReduced, /\.orb-pigment, \.orb-stars \{ animation: none; \}/);
+  assert.match(pillReduced, /\[data-orb-motion=true\] \.orb-bubble \{ opacity: 0; \}/);       // the level halo
+  // no rule there hides a control
+  for (const m of (orbReduced + pillReduced).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
+    if (/#orb(Strip|Status|Primary|End|Mute)|sp-(action-)?button/.test(m[1])) {
+      assert.doesNotMatch(m[2], /display: none|visibility: hidden|opacity: 0\b/, m[1]);
+    }
+  }
+});
+
+test("idle shows the artwork dimmed, never a grey disc", () => {
+  const css = fs.readFileSync(path.join(UI, "orb-pill.css"), "utf8");
+  assert.match(css, /body\[data-orb-layout\]:not\(\[data-tone=speaking\]\):not\(\[data-tone=listening\]\):not\(\[data-mic-muted=true\]\)\s*\.orb-pigment:not\(\.orb-blue\) \{ opacity: \.55; filter: saturate\(\.55\); \}/);
+  assert.match(css, /\.orb-pigment:not\(\.orb-blue\) \{\s*background: url\(orb-felix\.png\)/);    // the still is the art
+});

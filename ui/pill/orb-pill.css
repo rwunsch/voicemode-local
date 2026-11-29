@@ -174,4 +174,6 @@ body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pi
   body[data-orb-layout] .orb-pigment:not(.orb-blue)::after { display: none; }
   body[data-orb-layout] :is(#orbStrip, #orbStatus, .orb-pigment, .orb-shade),
   body[data-orb-layout] .top::before { animation: none; transition: none; }
+  /* as specific as the reveal rule, which would otherwise keep its fade */
+  body[data-orb-layout][data-orb-reveal] :is(#orbStrip, #orbStatus) { transition: none; transform: none; }
 }
