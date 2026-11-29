@@ -419,6 +419,15 @@ def touch_session(pid: int, voice: str | None = None, base=None,
     _write_json(path, s)
 
 
+def set_session_label(pid: int, label: str, base=None) -> None:
+    """The session's label now (voice_session_name), without counting as a voice turn."""
+    path = _session_path(pid, base)
+    s = _read_json(path)
+    if s and isinstance(label, str) and label and s.get("label") != label:
+        s["label"] = label
+        _write_json(path, s)
+
+
 def mark_stopped(pid: int, stopped: bool, base=None) -> None:
     """A stopped session stays listed: the pill closes only when its server exits."""
     path = _session_path(pid, base)
