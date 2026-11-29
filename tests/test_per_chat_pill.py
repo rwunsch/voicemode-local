@@ -377,14 +377,19 @@ def test_a_pill_pick_for_the_engaged_session_changes_only_it(per_chat, two):
 
 
 def test_a_language_switch_for_the_engaged_session_moves_its_voice(per_chat, two):
+    """The switch moves the session's voice to German once its text can be German: a turn that
+    still passes its English voice keeps it (the voice follows the language of the text, FELIX
+    #1910) and the agent is told to write German; a turn without a voice of its own speaks the
+    German pick."""
     stack, forum = two
     _turn(per_chat, stack, "STACK", "af_heart")
     _turn(per_chat, forum, "FORUM", "am_echo")
     _engage(per_chat, stack, "STACK")
     vp.handle_command({"cmd": "set_language", "language": "German", "pid": stack}, per_chat)
-    spoken = _turn(per_chat, stack, "STACK", "af_heart")
-    assert vp.voice_language(spoken) == "German"
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "af_heart"   # English text, English voice
     assert "Write your next messages in German." in st.language_note(stack, per_chat.base)
+    spoken = _turn(per_chat, stack, "STACK", None)
+    assert vp.voice_language(spoken) == "German"
     assert _turn(per_chat, forum, "FORUM", "am_echo") == "am_echo"
     assert st.language_note(forum, per_chat.base) == ""
 
@@ -436,3 +441,27 @@ def test_a_voice_only_pick_still_gives_way_to_a_voice_of_another_language(per_ch
     assert st.get_override(stack, per_chat.base) == {"voice": "af_bella"}
     assert st.effective_voice(stack, "em_alex", per_chat.base) == "em_alex"
     assert "em_alex (Spanish)" in st.result_note(stack, base=per_chat.base)
+
+
+def test_a_language_pick_gives_way_to_a_voice_of_another_language(per_chat, two):
+    """FELIX #1910 for language picks too: a German pick must not read Spanish text. The
+    session passes em_alex for Spanish text; em_alex speaks that turn, and the agent is told."""
+    stack, _ = two
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _engage(per_chat, stack, "STACK")
+    st.set_override(stack, "dm_martin", "German", per_chat.base)
+    assert st.effective_voice(stack, "em_alex", per_chat.base) == "em_alex"
+    note = st.result_note(stack, base=per_chat.base)
+    assert "em_alex (Spanish), not the pill's dm_martin (German)" in note
+    assert st.get_override(stack, per_chat.base) == {"voice": "dm_martin", "language": "German"}
+    assert st.effective_voice(stack, None, per_chat.base) == "dm_martin"   # the pick still holds
+
+
+def test_a_language_pick_of_the_same_language_still_wins(per_chat, two):
+    """Robert: while engaged, he can switch the session's voice; a pick of the caller voice's
+    own language replaces it."""
+    stack, _ = two
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _engage(per_chat, stack, "STACK")
+    st.set_override(stack, "am_adam", "English", per_chat.base)
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "am_adam"

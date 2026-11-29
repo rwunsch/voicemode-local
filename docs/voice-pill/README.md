@@ -785,9 +785,10 @@ talks or I answer to it ... I can switch the session's voice to another voice or
 first match wins:
 1. A voice chosen in the pill for that session (or with `voice_session_voice`). It is made while
    the session has the floor, so it changes that session only, and the session then speaks it
-   even though it passes its own voice. A language switch moves the voice with the language and
-   wins outright; a voice-only pick still gives way, for one turn, to a voice of another
-   language the session passes (the voice follows the language of the text, FELIX #1910).
+   even though it passes its own voice, when that voice is of the pick's language. Any pick, a
+   language switch or a voice-only one, gives way for one turn to a voice of another language
+   the session passes (the voice follows the language of the text, FELIX #1910): a German pick
+   never reads the Spanish text a session passes `em_alex` for, and the turn's result says so.
 2. The voice the session passes itself, other than the install's default (STACK `af_heart`,
    FORUM `am_echo` ...). The pill's remembered last pick never replaces it.
 3. A session that passes no voice, or the install's default: the remembered last pick if it is
