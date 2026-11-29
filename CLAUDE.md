@@ -28,6 +28,7 @@ When starting a voice conversation via `/voicemode:converse`, offer voice select
 - **Default / "just start"**: Proceed without specifying a voice
 - **A voice that is not installed** is spoken with an installed local voice of the same language (else the first installed `VOICEMODE_VOICES` entry), never OpenAI; the converse result then says "Voice X is not installed here; spoke with Y." (`patches/voice_fallback.py`)
 - **Echo labels**: `VOICEMODE_ECHO_ASSISTANT_LABEL` / `VOICEMODE_ECHO_USER_LABEL` (default ASSISTANT / USER) set the names in converse's `> **X (voicemode):**` echo lines; read at voice-mode start
+- **Heard log**: `VOICEMODE_SAVE_CONVERSATION_TEXT=false` (or 0/no/off; default true) keeps heard and spoken text out of 9.x's `logs/conversations/heard_*.jsonl`: `heard.append` writes nothing and returns the record with seq 0. Read on every write. `heard.py` also works without fcntl (native Windows: msvcrt locks). See `docs/heard-log/README.md`
 - **Speech recognition follows the pill's language**: with a language chosen in the pill, the session's STT request passes its ISO code (de, en, ...) so Whisper does not guess; unset, auto-detect / `VOICEMODE_WHISPER_LANGUAGE` as before
 
 Pass the selected voice as the `voice` parameter on every `mcp__voicemode__converse` call for that session.

@@ -1,0 +1,40 @@
+# The heard log: VOICEMODE_SAVE_CONVERSATION_TEXT, and native Windows
+
+voice-mode 9.x keeps a second conversation log beside `exchanges_*.jsonl`:
+`$VOICEMODE_BASE_DIR/logs/conversations/heard_YYYY-MM-DD.jsonl`, one JSON line per heard or
+spoken text. converse writes each turn the user said there (`tools/converse.py`, after the
+transcription), the mouth writes what it says (`saying` / `said`), and listen writes its
+partials and turns. `patches/patch_heard_text_switch.py` changes two things in `heard.py`.
+
+## The switch
+
+| Setting | Default | Effect |
+|---|---|---|
+| `VOICEMODE_SAVE_CONVERSATION_TEXT` | true | `false`, `0`, `no` or `off` (any case): `heard.append` writes nothing, not even the folder or the lock file |
+
+- Read from the process environment on every write, so a change that reaches it applies at the
+  next write, with no restart. As a `VOICEMODE_*` key it may come from `voicemode.env`
+  (`patch_env_allowlist.py` lets those through); that a `config_reload` carries a changed value
+  into a running server is inferred from upstream's loader, not tested here. Each writing
+  process reads its own environment: the voice server, and `voicemode listen` or the mouth when
+  they run as processes of their own.
+- With the switch off, `heard.append` still checks its arguments (a bad kind still raises
+  `ValueError`), then returns the record it would have written with `seq` 0. Callers carry on:
+  converse's turn, the mouth's `saying`/`said`, listen's `Sink` (which reads `int(rec["seq"])`).
+- On this branch the switch covers the heard log only. The same setting for
+  `exchanges_*.jsonl` and the event log's text fields is being built on main (the 8.12 line) and
+  is ported onto this branch after it lands there.
+- With the switch off, readers of the heard log (the ride-along hook, `heard_wait`,
+  `voicemode exchanges`) find no new lines. That is the intended effect, not a fault.
+
+## Native Windows: no fcntl
+
+Upstream's `heard.py` starts with `import fcntl`, which native Windows Python does not have, so
+importing it fails there. The patch imports `fcntl` only where it exists. Without it the two
+locks (the log's `heard.lock` and the hook cursor's `<session>.lock`) use `msvcrt.locking` on
+the first byte; a held cursor lock is reported as busy (`EAGAIN`), as `flock` with `LOCK_NB`
+does. Without `msvcrt` as well, the locks are skipped. `heard.py` stays standard-library only,
+because the ride-along hook runs it as a script under whatever `python3` is on PATH.
+
+Tested on Linux with `fcntl` hidden and a stand-in `msvcrt`
+(`tests/test_heard_text_switch_patch.py`). Not yet run on Windows itself.

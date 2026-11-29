@@ -187,9 +187,13 @@ INTENDED_PATCHES.append(("patch_turn_stats.py", ["tools/converse.py", "control_s
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill\'s Done in one exchange: skip_forward only while a recording runs, decided under the control state\'s lock (Talos on FELIX #2104); needs voice pill and voice barge"},\n')
 INTENDED_PATCHES.append(("patch_pill_done.py", ["control_channel.py", "control_socket.py"]))
 INTENDED_COPIES += ["turn_stats.py"]
+# 2026-11-29 (9.2.0 B2): VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log; heard.py without fcntl.
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_heard_text_switch.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false keeps heard and spoken text out of the heard log; heard.py works without fcntl (native Windows)"},\n')
+INTENDED_PATCHES.append(("patch_heard_text_switch.py", ["heard.py"]))
 # Text edits those additions force on lines that were already there: (now, before).
 INTENDED_EDITS = [
-    (b'    "streaming.py",\n    "conch_notify.py",\n    "conch_queue.py",\n    "conch.py",\n    "config.py",\n    "tools/configuration_management.py"\n', b'    "streaming.py"\n'),
+    # The unshare list: conch_*.py left with B1 (9.2.0); 9.2.0 B2 patches heard.py too.
+    (b'    "streaming.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "heard.py"\n', b'    "streaming.py"\n'),
     (b'"why": "MCP tool for switching voice barge-in"},\n', b'"why": "MCP tool for switching voice barge-in"}\n'),
 ]
 
