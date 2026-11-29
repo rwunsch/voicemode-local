@@ -30,8 +30,6 @@ WIDTH, MARGIN, DEFAULT_H = 350, 16, 68
 MIN_WIDTH, MAX_WIDTH = 320, 640
 TAB_W, TAB_H, RAIL_W = 22, 64, 76
 ORB_ROW = 56
-ORB_CONTEXT = 36
-ORB_HANDOFF = 28
 ORB_OPEN_WIDTH = 328
 ORB_DOCK_MARGIN = 14
 # As ui/pill/orb-pill.css draws them (each shape fills its window; tests/test_orb_hosts.py).
@@ -595,7 +593,6 @@ class App:
         self.lock = threading.Lock()
         self.proc = self.stdin = self.win = self.tray = self.tray_target = None
         self.orb_menu_monitor = None
-        self.orb_above = False
         self.slide_gen = 0
         self.sliding = False
         self.closing = self.had_output = self.dragging = False
@@ -862,10 +859,7 @@ class App:
         def go():
             area, full_h = self.screen()  # inline: already on the main thread
             if self.state.mode in ORB_MODES:
-                if self.dragging:
-                    return  # keep the native frame and the Orb's offset stable under the pointer
                 frame, above = orb_geometry(self.state, area, self.pos)
-                self.orb_above = above
                 wv = self.webview()
                 if wv is not None:
                     wv.evaluateJavaScript_completionHandler_("window.pillOrbAbove?.(" + json.dumps(above) + ")", None)
@@ -1010,9 +1004,7 @@ class App:
 
         try:
             native = self.win.native
-            c0 = NSEvent.mouseLocation()
-            start, started_above = run_on_main(lambda: (native.frame(), self.orb_above))
-            o0 = start.origin
+            c0, o0 = NSEvent.mouseLocation(), run_on_main(lambda: native.frame().origin)
             vertical = self.state.mode in ("docked", "rail", "orb-docked")
             while NSEvent.pressedMouseButtons() & 1:
                 c = NSEvent.mouseLocation()
@@ -1036,7 +1028,7 @@ class App:
                 o, size = fr.origin, fr.size
                 top = self.screen()[1] - o.y - size.height
                 orb_mode = self.state.mode in ORB_MODES
-                if orb_mode and started_above:
+                if orb_mode and orb_geometry(self.state, self.screen()[0], self.pos)[1]:
                     top += size.height - ORB_ROW
                 if edge:
                     top += c.y - pointer.y  # use the release height even between drag polls
@@ -1051,10 +1043,9 @@ class App:
                         self.state.mode, self.state.side = "orb-docked", edge
                         notify("window.pillOrbDocked?.(" + json.dumps(edge) + ")")
                 self.save_position()
+                self.apply()
         finally:
             self.dragging = False
-            if moved or self.state.mode in ORB_MODES:
-                self.apply()
             if from_orb and moved:
                 notify("window.pillOrbDragging?.(false)")
 

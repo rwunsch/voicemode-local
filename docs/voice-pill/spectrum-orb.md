@@ -13,19 +13,6 @@ floating Orb to the left or right edge of any display and drop it at the desired
 The Orb is the default look; Appearance: Orb / Classic in either look's settings switches
 it, and `VOICEMODE_PILL_APPEARANCE` pins it (README, "The Orb and the classic pill").
 
-The strip shows the current voice status and the chat name from VoiceMode's
-session state. The chat name opens a separate chooser for registered VoiceMode
-sessions and current queue entries. The **Voice chats** chooser stays available
-when empty and explains how to connect a chat. A selection made during a turn is shown as
-**Next** and can be cancelled until the handoff starts. The chooser only calls a
-chat **Active** after VoiceMode confirms it has the channel. An idle chat needs
-a supported session waker to take the channel; waiting chats can take it directly.
-
-Automatic end-of-speech stays the default. **Send now** only appears when the
-server supports the action and reports a long recording (`VOICEMODE_PILL_STILL_LISTENING_S`,
-30 seconds by default). It sends that recording for transcription and keeps the conversation
-going. It is disabled once sent. Classic retains its existing Done control.
-
 The Orb uses the approved 18 November FELIX exports: the still and the recorded
 motion frames. The asset preparation crops the Orb itself to transparent
 circles and rescales the frames for the 40 pt surface. It does not retint the

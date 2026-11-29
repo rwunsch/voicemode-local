@@ -78,8 +78,6 @@ def work(tmp_path_factory):
     _patch("patch_mic_mute.py", d / "converse.py")
     for f in ("control_channel.py", "control_socket.py"):
         _patch("patch_pill_done.py", d / f)   # manifest order: after the pill and barge patches
-    for f in ("converse.py", "control_channel.py", "control_socket.py"):
-        _patch("patch_orb_controls.py", d / f)
     return d
 
 
@@ -293,7 +291,7 @@ def test_is_paused_reads_false_when_the_base_is_unusable(st, tmp_path):
 
 def test_enter_runs_before_the_conch_and_replaces_voice(work):
     src = ast.unparse(_named(_tree(work, "converse.py"), "_converse_core"))
-    enter = src.index("_voice_pill_enter(voice, session_id)")
+    enter = src.index("_voice_pill_enter(voice)")
     replace = src.index("voice = _voice_pill_voice(voice)")
     assert enter < replace < src.index("resolved_voice =") < src.index("conch.try_acquire()")
 
@@ -826,19 +824,3 @@ def test_socket_status_and_commands_are_unchanged(work, control):
     assert answer(me, '{"command": "status", "request_id": 3}', _Conn()) is True and seen == [3]
     assert answer(me, '{"command": "skip_forward"}', _Conn()) is False
     assert answer(me, "not json", _Conn()) is False
-
-
-@pytest.mark.parametrize("recording, applied", [(9.0, False), (10.0, True), (None, False)])
-def test_send_now_only_ends_the_same_recording(work, control, monkeypatch, recording, applied):
-    import json
-    pkg = types.ModuleType("voice_mode")
-    pkg.turn_stats = types.SimpleNamespace(listening_since=lambda: 10.0)
-    monkeypatch.setitem(sys.modules, "voice_mode", pkg)
-    state = control.ControlState()
-    state.set_listening(True)
-    answer = _socket_answer(work)
-    conn = _Conn()
-    server = types.SimpleNamespace(_state=state)
-    assert answer(server, json.dumps({"command": "vml_send_recording", "recording": recording}), conn)
-    assert json.loads(conn.sent)["applied"] is applied
-    assert state.snapshot().is_skip_forward is applied

@@ -1145,7 +1145,7 @@ def _default_autostart():
     return pill_autostart.ensure
 
 
-async def enter(pid: int, label: str, voice: str | None, base=None, *, session_id: str | None = None) -> str | None:
+async def enter(pid: int, label: str, voice: str | None, base=None) -> str | None:
     """Runs before the conch is taken: a waiting session must not hold the floor.
 
     Returns a message for the agent if this session was stopped, else None.
@@ -1814,19 +1814,17 @@ def _status(path: Path) -> dict:
     return reply if isinstance(reply, dict) else {}
 
 
-def request_done(path: Path, *, recording=None):
+def request_done(path: Path):
     """The pill's Done in one exchange (Talos on FELIX #2104): True if the server applied it,
     False if it refused (no recording running, or speaking), None if this server has no
     vml_done (older voice server: no reply), so the caller falls back to the old check."""
     if not _use_pipe() and not path.exists():
         return False
     try:
-        payload = {"command": "vml_done"} if recording is None else {
-            "command": "vml_send_recording", "recording": recording}
-        reply = _exchange(path, payload, want_reply=True)
+        reply = _exchange(path, {"command": "vml_done"}, want_reply=True)
     except (OSError, ValueError):
         return None
-    if isinstance(reply, dict) and reply.get("action") == payload["command"]:
+    if isinstance(reply, dict) and reply.get("action") == "vml_done":
         return bool(reply.get("applied"))
     return None
 
