@@ -1,9 +1,9 @@
-"""patch_control_transport on pristine 8.12.0 control_socket.py.
+"""patch_control_transport on pristine 9.2.0 control_socket.py.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_control_transport_patch.py
+Run with: VM812_SRC=<dir holding pristine 9.2.0 sources> pytest tests/test_control_transport_patch.py
 
 The patched control_socket.py is executed for real against a stub voice_mode
-package (stub config and history buffer, the real 8.12.0 control_channel, the
+package (stub config and history buffer, the real 9.2.0 control_channel, the
 real control_transport), so both the POSIX path and the no-AF_UNIX path run.
 On Linux the pipe itself is replaced by a socketpair-backed fake transport.
 """
@@ -265,13 +265,18 @@ def test_missing_af_unix_selects_the_pipe_on_both_ends(patched, monkeypatch, tmp
         cs.send_control_command("stop", socket_path=path)
 
 
-def test_enabled_without_af_unix_unpatched_loses_the_turn(pristine, monkeypatch):
-    """Documents the bug the patch exists for: pristine raises AttributeError,
-    which converse does not catch, so the turn is lost."""
-    cs, _ = _load_control_socket(pristine, monkeypatch, FakePipeTransport(), enabled=True)
+def test_enabled_without_af_unix_unpatched_has_no_channel(pristine, monkeypatch):
+    """Documents why the patch still exists on 9.2.0. On 8.12.0 pristine raised
+    AttributeError and lost the turn; upstream #588 (VM-2544) now checks
+    unix_sockets_available() first, so the turn survives, but there is no control
+    channel at all: no pipe is created, and the clients refuse."""
+    fake = FakePipeTransport()
+    cs, _ = _load_control_socket(pristine, monkeypatch, fake, enabled=True)
     monkeypatch.delattr(socket, "AF_UNIX")
-    with pytest.raises(AttributeError):
-        cs.start_control_listener()
+    assert cs.start_control_listener() is None
+    assert fake.created == []
+    with pytest.raises(cs.ControlChannelUnavailable):
+        cs.send_control_command("stop")
 
 
 def test_enabled_without_af_unix_patched_never_raises(patched, monkeypatch):

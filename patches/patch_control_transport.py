@@ -21,12 +21,20 @@ Only when ``socket.AF_UNIX`` is missing:
 * both clients connect through ``control_transport.connect(path, timeout)``,
   which refuses a pipe not owned by the current user.
 
+Since 9.x, upstream refuses first where AF_UNIX is missing (#588, VM-2544):
+``start_control_listener`` returns None after one log line, and ``_bind`` and
+both clients call ``_require_unix_sockets()``. That keeps the turn, but leaves
+no control channel on native Windows. Both checks now pass when the pipe module
+is installed (``_control_pipe_available``), and still refuse, with upstream's
+message, when it is not.
+
 A missing ``control_transport`` module turns into ``OSError``, which
 ``start_control_listener`` already treats as non-fatal. Where AF_UNIX exists
 the code paths are the original ones: the transport is not even imported.
 
-Anchors verified against voice-mode 8.12.0 (2026-11-05), pristine and after
+Anchors verified against voice-mode 9.2.0 (2026-11-29), pristine and after
 patch_voice_barge / patch_voice_pill (which touch only the status payload).
+Edits 1-4 date from 8.12.0 (2026-11-05); edit 5 is new for 9.2.0.
 Idempotent; fails loudly on drift.
 
 Usage: patch_control_transport.py [<path-to-control_socket.py>]
@@ -79,6 +87,15 @@ R_HELPERS = (
     "    return control_transport\n"
     "\n"
     "\n"
+    "def _control_pipe_available():\n"
+    f"    \"\"\"{MARKER}: no AF_UNIX, but the named-pipe module is installed.\"\"\"\n"
+    "    try:\n"
+    "        _control_transport()\n"
+    "    except OSError:\n"
+    "        return False\n"
+    "    return True\n"
+    "\n"
+    "\n"
     "def _control_connect(path, timeout):\n"
     f"    \"\"\"{MARKER}: a connected client, AF_UNIX where available, else the pipe.\"\"\"\n"
     "    if not hasattr(socket, \"AF_UNIX\"):\n"
@@ -107,12 +124,34 @@ R_CONNECT = (
     f"    with _control_connect(path, timeout) as client:  # {MARKER}\n"
 )
 
+# --- 5. 9.2.0 (#588, VM-2544) refuses before our branch is reached ------------
+# unix_sockets_available() gates the listener start, and _require_unix_sockets() the bind
+# and both clients. Where the pipe module is installed, neither refuses any more.
+A_REQUIRE = (
+    "    if not unix_sockets_available():\n"
+    "        raise ControlChannelUnavailable()\n"
+)
+R_REQUIRE = (
+    f"    if not unix_sockets_available() and not _control_pipe_available():  # {MARKER}\n"
+    "        raise ControlChannelUnavailable()\n"
+)
+A_START = (
+    "    if not unix_sockets_available():\n"
+    "        if not _unix_unavailable_logged:\n"
+)
+R_START = (
+    f"    if not unix_sockets_available() and not _control_pipe_available():  # {MARKER}\n"
+    "        if not _unix_unavailable_logged:\n"
+)
+
 # (name, anchor, replacement, expected_occurrences)
 EDITS = [
     ("listener bind", A_BIND, R_BIND, 1),
     ("listener unlink", A_UNLINK, R_UNLINK, 1),
     ("client helpers", A_HELPERS, R_HELPERS, 1),
     ("client connect", A_CONNECT, R_CONNECT, 2),
+    ("unix sockets required", A_REQUIRE, R_REQUIRE, 1),
+    ("listener start gate", A_START, R_START, 1),
 ]
 
 
