@@ -20,12 +20,30 @@ import threading
 import time
 from pathlib import Path
 
-DEFAULT = {"visible": True, "phase": "listening", "floor": {"pid": 1, "label": "fake"},
-           "sessions": [{"pid": 1, "label": "fake", "state": "talking", "position": None},
-                        {"pid": 2, "label": "other", "state": "waiting", "position": 1}],
+DEFAULT = {"visible": True, "phase": "listening",
+           "floor": {"pid": 1, "label": "fake", "voice": "af_sky", "language": "English"},
+           "sessions": [{"pid": 1, "label": "fake", "state": "talking", "position": None,
+                         "voice": "af_sky", "language": "English"},
+                        {"pid": 2, "label": "other", "state": "waiting", "position": 1,
+                         "voice": "af_bella", "language": "English"}],
            "voice": "af_sky", "language": "English",
            "barge": {"enabled": False, "available": True, "count": 2}, "beeps": False,
-           "platform": "windows", "ui": {}}
+           "platform": "windows", "ui": {},
+           # docs/voice-pill/per-chat-interface.md: a voice per chat, the ones in use marked
+           "voice_per_chat": True,
+           "voice_choices": [{"id": "af_sky", "in_use_by": 1}, {"id": "af_bella", "in_use_by": 2},
+                             {"id": "am_adam", "in_use_by": None}, {"id": "bm_george", "in_use_by": None}]}
+
+
+def _set_floor_voice(live: dict, voice: str) -> None:
+    """The floor session speaks `voice` now: floor, its session row and the choices follow."""
+    floor = dict(live.get("floor", DEFAULT["floor"]), voice=voice)
+    live["floor"], live["voice"] = floor, voice
+    live["sessions"] = [dict(s, voice=voice) if s["pid"] == floor["pid"] else s
+                        for s in live.get("sessions", DEFAULT["sessions"])]
+    live["voice_choices"] = [dict(c, in_use_by=floor["pid"] if c["id"] == voice else
+                                  (None if c["in_use_by"] == floor["pid"] else c["in_use_by"]))
+                             for c in live.get("voice_choices", DEFAULT["voice_choices"])]
 
 
 def apply_command(line: bytes, live: dict, paused: dict) -> None:
@@ -36,8 +54,14 @@ def apply_command(line: bytes, live: dict, paused: dict) -> None:
     if not isinstance(msg, dict):
         return
     cmd = msg.get("cmd")
-    if cmd == "set_voice":
-        live["voice"] = msg.get("voice")
+    if cmd == "set_voice" and isinstance(msg.get("voice"), str):
+        _set_floor_voice(live, msg["voice"])
+    elif cmd == "random_voice":
+        floor = live.get("floor", DEFAULT["floor"])
+        free = [c["id"] for c in live.get("voice_choices", DEFAULT["voice_choices"])
+                if c["in_use_by"] is None and c["id"] != floor.get("voice")]
+        if free:
+            _set_floor_voice(live, free[0])
     elif cmd == "set_language":
         live["language"] = msg.get("language")
     elif cmd == "set_beeps":
