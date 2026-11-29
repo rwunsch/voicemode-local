@@ -531,8 +531,7 @@ if (-not (Test-Path $venvPy)) {
     uv venv $venv --python $pyExe | Out-Null
 }
 $pkgs = @("voice-mode==8.12.0")  # pinned: patch anchors target this version
-# Piper in the WSL modes runs in WSL/Docker; windows-native never reaches this step (it exits
-# above, and voicemode_native.py setup installs piper-tts from its lock).
+if ($Mode -eq "windows-native" -and $EnablePiper) { $pkgs += "piper-tts" }
 Write-Host "  Installing: $($pkgs -join ', ')..."
 uv pip install --python $venvPy @pkgs 2>&1 | Out-Null
 ok "voice-mode installed in $venv"

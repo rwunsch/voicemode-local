@@ -2649,8 +2649,10 @@ def test_setup_no_piper_writes_the_setting_off(vn, home, monkeypatch):
     assert "VOICEMODE_NATIVE_PIPER=false" in (home / ".voicemode" / "voicemode.env").read_text()
 
 
-def test_install_ps1_hands_no_piper_to_native_setup_and_drops_the_dead_line():
+def test_install_ps1_hands_no_piper_to_native_setup():
+    # The dead `$Mode -eq "windows-native"` piper-tts line in the WSL-mode section stays: that
+    # section is frozen byte-identical (tests/test_install_ps1.py::test_wsl_modes_are_unchanged),
+    # and windows-native exits into Invoke-NativeInstall before reaching it.
     text = (REPO / "install.ps1").read_text(encoding="utf-8-sig")
     native = text.split("function Invoke-NativeInstall", 1)[1].split("\nfunction ", 1)[0]
     assert '"--no-piper"' in native and "$NoPiper" in native
-    assert '$Mode -eq "windows-native" -and $EnablePiper' not in text
