@@ -7,8 +7,10 @@ in proportion to the text, and voice-mode 8.12.0 patched by manifest.windows.jso
 list FELIX's Windows setup runs). Only the sound device is replaced; the HTTP client,
 timeout, failover and fallback code are voice-mode's own.
 
-The tree is the installed voice_mode package with the pristine 8.12.0 sources from
-VM812_SRC laid over it, so the patch input is pristine whatever this venv was patched with.
+The tree is the pristine package beside VM812_SRC (VM812_SRC/../pkg/voice_mode, 9.2.0 on
+this branch) when there is one, else the installed voice_mode package, with the pristine
+sources from VM812_SRC laid over it, so the patch input is pristine whatever this venv was
+patched with.
 
 Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_tts_long_text_live.py
 """
@@ -136,12 +138,20 @@ def _installed_voice_mode() -> Path:
     return Path(list(spec.submodule_search_locations)[0])
 
 
+def _base_package(src: Path) -> Path:
+    """The pristine package beside VM812_SRC (VM812_SRC/../pkg/voice_mode) when there is one,
+    else the installed voice_mode. 9.2.0's sources import 9.x-only modules (url_match,
+    _sounddevice, ...), so laying them over an installed 8.12.0 package cannot run."""
+    beside = src.parent / "pkg" / "voice_mode"
+    return beside if (beside / "__init__.py").is_file() else _installed_voice_mode()
+
+
 def _tree(root: Path, skip=()) -> Path:
-    """The installed voice_mode with pristine sources, patched by manifest.windows.json
-    without the steps named in `skip`."""
+    """The pristine voice_mode package (see _base_package) with the pristine sources laid
+    over it, patched by manifest.windows.json without the steps named in `skip`."""
     src = _src()
     pkg = root / "voice_mode"
-    shutil.copytree(_installed_voice_mode(), pkg, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(_base_package(src), pkg, ignore=shutil.ignore_patterns("__pycache__"))
     for rel, name in SOURCES.items():
         shutil.copyfile(src / name, pkg / rel)
     manifest = json.loads((PATCHES / "manifest.windows.json").read_text(encoding="utf-8"))
