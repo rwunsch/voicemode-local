@@ -29,8 +29,16 @@ In order, `apply.py`:
 
 Checked byte-identical: on a scratch copy of pristine 8.12.0 (193 files), the new
 `apply.sh` and `apply.py` produced the same content, file modes and log as `apply.sh` at
-8055781, and the hard-linked file stayed pristine. `tests/test_apply_py.py` redoes this
-on every run, taking the old `patches/` from git.
+8055781, and the hard-linked file stayed pristine. `tests/test_baseline_812_history.py`
+redoes this, frozen as of v1.2.28 (8359c41), with everything taken from git.
+
+Since the 9.2.0 port the live baseline is the finished port, f8da2cc, on pristine 9.2.0:
+`tests/test_apply_py.py` (output, modes and log of the WSL/Mac list) and
+`tests/test_native_manifest.py` (both manifest files, and both lists' output) compare
+today's `apply.py` against `apply.py` at f8da2cc from git. A step added since is listed in the tests'
+`INTENDED` lists (empty at the baseline) and applied to the baseline's output; a changed
+output of an existing patch step fails. Copied modules are exempt, as before: today's are
+laid over the baseline.
 
 ## Order
 
@@ -151,8 +159,12 @@ listed input changes, so it picks up new text by itself.
 ## Tests
 
 - `tests/test_patch_trees.py`: the four trees, CRLF, and a drift case per patch.
-- `tests/test_apply_py.py`: the byte-identical check against the old `apply.sh`, the
+- `tests/test_apply_py.py`: the byte-identical check against the 9.2.0 baseline, the
   hard-link break, and how the manifest is handled.
+- `tests/test_native_manifest.py`: both manifest files and both lists' output against the
+  9.2.0 baseline; the native list's FELIX steps.
+- `tests/test_baseline_812_history.py`: the frozen 8.12.0 baselines (needs
+  `VM_HISTORY_SRC`, pristine 8.12.0 flat sources).
 - `tests/test_apply_windows.py`, through `VM_SRC=... tests/run_windows_transport_tests.sh`:
   `apply.py` under `py -3.14` on pristine copies in a temp folder (deleted afterwards).
   The output must match what Linux produced, byte for byte. LF and CRLF input are both

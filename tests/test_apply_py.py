@@ -1,12 +1,20 @@
-"""patches/apply.py and its manifest against the shell apply.sh they replaced.
+"""patches/apply.py and its manifest against a baseline taken from git.
 
-The release-path check: on a scratch venv of pristine voice-mode 8.12.0, apply.py
-(directly and through the delegating apply.sh) must leave every file byte-identical,
-with the same mode, to what apply.sh at BASELINE produced. BASELINE is the last
-commit before apply.py existed; its patches/ directory is taken from git, so the
-comparison is computed, not read from a stored answer.
+The release-path check: on a scratch venv of pristine voice-mode 9.2.0, apply.py (directly
+and through the delegating apply.sh) must leave every file byte-identical, with the same
+mode, and print the same log, as apply.py at BASELINE: the finished 9.2.0 port. BASELINE's
+patches/ is taken from git, so the comparison is computed, not read from a stored answer.
 
-Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_apply_py.py
+Change control: a step added since BASELINE is listed below and applied to the baseline's
+output, so everything else must still match to the byte. A change to an existing patch
+step's output is not listed: it fails here until it is made a new step, or the baseline is
+moved on purpose (the next upstream move). Copied modules are laid over the baseline as
+they are today, as before: their content changes by design and has its own tests.
+
+The 8.12.0 baseline (apply.sh at 8055781 against apply.py at v1.2.28) is frozen history in
+test_baseline_812_history.py.
+
+Run with: VM_SRC=<dir holding pristine voice-mode 9.2.0 sources> pytest tests/test_apply_py.py
 """
 import io
 import json
@@ -22,7 +30,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
-BASELINE = "8055781"  # last apply.sh that did the work itself
+BASELINE = "f8da2cc"  # the finished 9.2.0 port (B6, 2026-11-29)
+BASELINE_VERSION = "9.2.0"  # the pristine voice-mode the baseline is compared on
 
 sys.path.insert(0, str(PATCHES))
 import apply as apply_py  # noqa: E402
@@ -54,6 +63,16 @@ def _src():
     return Path(raw)
 
 
+def _baseline_src():
+    """VM_SRC, which must be the voice-mode the baseline was taken on."""
+    src = _src()
+    version = src / "__version__.py"
+    if not version.is_file() or f'__version__ = "{BASELINE_VERSION}"' not in version.read_text(encoding="utf-8"):
+        pytest.fail(f"VM_SRC={src} is not pristine voice-mode {BASELINE_VERSION}: the baseline "
+                    f"{BASELINE} is compared on that version only")
+    return src
+
+
 def make_venv(root: Path, pyver: str = "python3.12") -> Path:
     """A venv-shaped dir: bin/python is this interpreter, voice_mode is pristine."""
     pkg = root / "venv" / "lib" / pyver / "site-packages" / "voice_mode"
@@ -77,20 +96,22 @@ def state(pkg: Path) -> dict:
 
 
 def baseline_patches(dest: Path) -> Path:
+    """patches/ at BASELINE, with the files its copy steps reach outside it (../ui/pill,
+    ../pill-windows.ps1), then today's copied modules laid over it."""
     if not (REPO / ".git").exists():
-        pytest.skip("not a git checkout: the baseline apply.sh cannot be read")
-    r = subprocess.run(["git", "-C", str(REPO), "archive", BASELINE, "patches"],
-                       capture_output=True)
+        pytest.skip("not a git checkout: the baseline apply.py cannot be read")
+    r = subprocess.run(["git", "-C", str(REPO), "archive", BASELINE, "patches", "ui/pill",
+                        "pill-windows.ps1"], capture_output=True)
     assert r.returncode == 0, f"baseline {BASELINE} missing: {r.stderr.decode()}"
     with tarfile.open(fileobj=io.BytesIO(r.stdout)) as tf:
-        tf.extractall(dest, filter="data") if hasattr(tarfile, "data_filter") else tf.extractall(dest)
+        tf.extractall(dest, filter="data")
     return current_modules(dest / "patches")
 
 
 def current_modules(old):
     """Lay today's copied modules (manifest.json "copy" steps) over an old patches/ tree.
-    These byte tests check the patching mechanism; a module's content changes by design
-    (main's 5a6cb8d changed voice_pill_state.py) and is covered by its own tests."""
+    These byte tests check the patching mechanism and the patch steps' output; a module's
+    content changes by design and is covered by its own tests."""
     steps = json.loads((PATCHES / "manifest.json").read_text(encoding="utf-8"))["steps"]
     for name in {s["copy"] for s in steps if "copy" in s}:
         (old / name).parent.mkdir(parents=True, exist_ok=True)  # "../ui/pill/..." leave patches/
@@ -98,46 +119,13 @@ def current_modules(old):
     return old
 
 
-# Patches added to manifest.json on purpose since the baseline, each applied to the
-# baseline's output so everything else must still match to the byte. Extend this list,
-# never loosen the comparison.
-INTENDED_SINCE_BASELINE = [
-    ("patch_ptt_instant.py", ["control_channel.py", "control_socket.py", "tools/converse.py"]),
-    ("patch_conch_wakers.py", ["tools/converse.py", "conch_notify.py", "conch_queue.py", "conch.py"]),   # 2026-11-11
-    ("patch_session_name.py", ["tools/converse.py"]),   # 2026-11-11: adds the Copilot chat title step
-    ("patch_conch_fairness.py", ["tools/converse.py"]),   # 2026-11-11: fair holds, progress
-    ("patch_env_allowlist.py", ["config.py", "tools/configuration_management.py"]),   # 2026-11-12: Talos C1
-    ("patch_env_provider_keys.py", ["config.py", "tools/configuration_management.py"]),   # 2026-11-12: optional
-    ("patch_simple_failover.py", ["simple_failover.py"]),   # 2026-11-13: TTS timeout knob (edit 3)
-    ("patch_git_timeout.py", ["config.py"]),   # 2026-11-13: transcript-saving git call bounded (5 s, stdin closed)
-    ("patch_tts_chunks.py", ["simple_failover.py"]),   # 2026-11-14: long replies in parts
-    ("patch_tts_no_double_synthesis.py", ["core.py", "streaming.py"]),   # 2026-11-14: no second request after a timeout
-    ("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py", "voice_profiles.py"]),   # 2026-11-17: uninstalled voice; voice_profiles.py 2026-11-29 (9.2.0 B2)
-    ("patch_stt_language.py", ["simple_failover.py"]),   # 2026-11-17: STT language follows the pill
-    ("patch_load_scipy_early.py", ["tools/converse.py"]),   # 2026-11-17: scipy.signal loaded before the stall backstop starts
-    ("patch_vad_override.py", ["tools/converse.py"]),   # 2026-11-18: VAD aggressiveness and silence length resolved per recording
-    ("patch_audio_recover.py", ["tools/converse.py"]),   # 2026-11-18: a failed stream start is retried once; the fallback ends on cancel
-    ("patch_audio_deadline.py", ["core.py", "tools/converse.py", "control_socket.py"]),   # 2026-11-27: FELIX #2095
-    ("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]),   # 2026-11-28: FELIX #2107 per-turn numbers
-    ("patch_pill_done.py", ["control_channel.py", "control_socket.py"]),   # 2026-11-28: Talos #2104 atomic Done
-    ("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]),   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
-    ("patch_local_voice_discovery.py", ["provider_discovery.py", "voice_profiles.py"]),   # 2026-11-29 (9.2.0 B2): local voices resolve
-    ("patch_heard_text_switch.py", ["heard.py"]),   # 2026-11-29 (9.2.0 B2): VOICEMODE_SAVE_CONVERSATION_TEXT, no fcntl needed
-]
-# Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).
-INTENDED_COPIES_SINCE_BASELINE = ["session_wake.py"]
-# 2026-11-10: the voice server starts the pill window itself (pill_autostart).
-INTENDED_COPIES_SINCE_BASELINE += ["pill_autostart.py", "pill-windows.ps1", "voice_pill_mac.py",
-                                   "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js",
-                                   "ui/pill/pill.css"]
-INTENDED_COPIES_SINCE_BASELINE += ["conch_wakers.py"]   # 2026-11-11
-INTENDED_COPIES_SINCE_BASELINE += ["conch_hold.py", "mcp_progress.py"]   # 2026-11-11
-INTENDED_COPIES_SINCE_BASELINE += ["audio_deadline.py"]   # 2026-11-27: FELIX #2095
-INTENDED_COPIES_SINCE_BASELINE += ["turn_stats.py"]   # 2026-11-28: FELIX #2107
-INTENDED_COPIES_SINCE_BASELINE += ["tts_chunks.py"]   # 2026-11-14
-INTENDED_COPIES_SINCE_BASELINE += ["voice_languages.py", "voice_fallback.py"]   # 2026-11-17
-INTENDED_COPIES_SINCE_BASELINE += ["voice_sensitivity.py"]   # 2026-11-18
-INTENDED_COPIES_SINCE_BASELINE += ["conversation_text.py"]   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
+# Patch steps added to manifest.json on purpose since BASELINE, each applied to the
+# baseline's output so everything else must still match to the byte:
+# (script, targets, the "(...)" tag its log lines carry). Extend this list, never loosen
+# the comparison. Empty at the baseline.
+INTENDED_SINCE_BASELINE: list = []
+# Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
+INTENDED_COPIES_SINCE_BASELINE: list = []
 
 
 def apply_intended(pkg: Path) -> None:
@@ -146,7 +134,7 @@ def apply_intended(pkg: Path) -> None:
     for name in INTENDED_COPIES_SINCE_BASELINE:
         (pkg / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(PATCHES / sources[name], pkg / name)
-    for script, targets in INTENDED_SINCE_BASELINE:
+    for script, targets, _tag in INTENDED_SINCE_BASELINE:
         for rel in targets:
             r = subprocess.run([sys.executable, str(PATCHES / script), str(pkg / rel)],
                                capture_output=True, text=True, env=dict(os.environ, PYTHONUTF8="1"))
@@ -155,10 +143,9 @@ def apply_intended(pkg: Path) -> None:
 
 def without_intended_log(out: str) -> str:
     copied = tuple(f"[patches] installed {name}" for name in INTENDED_COPIES_SINCE_BASELINE)
+    tags = tuple(tag for _script, _targets, tag in INTENDED_SINCE_BASELINE)
     return "".join(line for line in out.splitlines(keepends=True)
-                   if "(ptt instant)" not in line and "(tts timeout knob)" not in line
-                   and "(tts chunks)" not in line and "(tts no double synthesis)" not in line
-                   and "(voice fallback)" not in line and "(stt language)" not in line and "(vad override)" not in line and "(audio recover)" not in line and "(save conversation text)" not in line and "(local voice discovery)" not in line and not line.strip().startswith(copied))
+                   if not any(tag in line for tag in tags) and not line.strip().startswith(copied))
 
 
 def hardlink_core(venv: Path, outside: Path) -> None:
@@ -167,17 +154,17 @@ def hardlink_core(venv: Path, outside: Path) -> None:
 
 @pytest.fixture(scope="module")
 def baseline(tmp_path_factory):
+    _baseline_src()
     root = tmp_path_factory.mktemp("baseline")
     venv = make_venv(root)
     old = baseline_patches(root / "old")
-    hardlink_core(venv, root / "core_link.py")
-    r = subprocess.run(["bash", str(old / "apply.sh"), str(venv)], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, str(old / "apply.py"), str(venv)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     apply_intended(pkg_of(venv))
     return root, venv, r.stdout
 
 
-def test_apply_py_is_byte_identical_to_the_baseline_apply_sh(baseline, tmp_path):
+def test_apply_py_is_byte_identical_to_the_baseline(baseline, tmp_path):
     _, old_venv, _ = baseline
     venv = make_venv(tmp_path)
     r = subprocess.run([sys.executable, str(PATCHES / "apply.py"), str(venv)],
@@ -191,7 +178,6 @@ def test_apply_py_is_byte_identical_to_the_baseline_apply_sh(baseline, tmp_path)
 def test_delegating_apply_sh_is_byte_identical_to_the_baseline(baseline, tmp_path):
     _, old_venv, old_out = baseline
     venv = make_venv(tmp_path)
-    hardlink_core(venv, tmp_path / "core_link.py")
     r = subprocess.run(["bash", str(PATCHES / "apply.sh"), str(venv)], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout + r.stderr
     assert state(pkg_of(old_venv)) == state(pkg_of(venv))
@@ -199,10 +185,8 @@ def test_delegating_apply_sh_is_byte_identical_to_the_baseline(baseline, tmp_pat
     assert without_intended_log(r.stdout).replace(str(venv), "<venv>") == old_out.replace(str(old_venv), "<venv>")
 
 
-def test_hardlinks_are_broken_before_patching(baseline, tmp_path):
-    root, old_venv, _ = baseline
+def test_hardlinks_are_broken_before_patching(tmp_path):
     pristine_core = (_src() / "core.py").read_bytes()
-    assert (root / "core_link.py").read_bytes() == pristine_core  # the baseline kept it private
     venv = make_venv(tmp_path)
     link = tmp_path / "core_link.py"
     hardlink_core(venv, link)

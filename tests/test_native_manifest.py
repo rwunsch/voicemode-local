@@ -2,10 +2,15 @@
 
 Native Windows has no ffmpeg, so it adds FELIX's no-ffmpeg patches (no_ffmpeg_gate,
 no_ffmpeg_warning) in FELIX's order relative to ours. FELIX's third, load_scipy_early, was
-retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1). WSL and Mac
-keep ffmpeg and patches/manifest.json, whose output must not change by one byte.
+retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1). WSL and Mac keep ffmpeg and
+patches/manifest.json.
 
-Run with: VM_SRC=<dir holding pristine voice-mode sources, server.py included>
+Both manifest files, and what each produces on pristine voice-mode 9.2.0, must not change
+by one byte against BASELINE (the finished 9.2.0 port), but for the steps listed as added
+since. The 8.12.0 pair (d30ec68 against v1.2.28) is frozen history in
+test_baseline_812_history.py.
+
+Run with: VM_SRC=<dir holding pristine voice-mode 9.2.0 sources, server.py included>
 """
 import json
 import os
@@ -21,7 +26,8 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
-BEFORE = "d30ec68"  # the last commit before the native list existed
+BASELINE = "f8da2cc"  # the finished 9.2.0 port (B6, 2026-11-29)
+BASELINE_VERSION = "9.2.0"
 FELIX_THREE = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py", "patch_load_scipy_early.py"]
 # The two of FELIX's three we still carry. load_scipy_early was retired for 9.2.0, whose
 # record_audio_with_silence_detection imports scipy.signal before the stream opens (VM-2254,
@@ -76,22 +82,33 @@ def _files(pkg):
             for p in sorted(pkg.rglob("*")) if p.is_file() and "__pycache__" not in p.parts}
 
 
+def _baseline_src():
+    src = _src()
+    version = src / "__version__.py"
+    if not version.is_file() or f'__version__ = "{BASELINE_VERSION}"' not in version.read_text(encoding="utf-8"):
+        pytest.fail(f"VM_SRC={src} is not pristine voice-mode {BASELINE_VERSION}: the baseline "
+                    f"{BASELINE} is compared on that version only")
+    return src
+
+
 def _patches_at(commit, dest):
-    data = subprocess.run(["git", "-C", str(REPO), "archive", commit, "patches"],
-                          capture_output=True, check=True).stdout
+    """patches/ at commit, with what its copy steps reach outside it, then today's copied
+    modules laid over it."""
+    data = subprocess.run(["git", "-C", str(REPO), "archive", commit, "patches", "ui/pill",
+                           "pill-windows.ps1"], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         archive.extractall(dest, filter="data")
     return current_modules(dest / "patches")
 
 
 def current_modules(old):
-    """Lay today's copied modules (manifest.json "copy" steps) over an old patches/ tree.
-    These byte tests check the patching mechanism; a module's content changes by design
-    (main's 5a6cb8d changed voice_pill_state.py) and is covered by its own tests."""
-    steps = json.loads((PATCHES / "manifest.json").read_text(encoding="utf-8"))["steps"]
-    for name in {s["copy"] for s in steps if "copy" in s}:
-        (old / name).parent.mkdir(parents=True, exist_ok=True)  # "../ui/pill/..." leave patches/
-        shutil.copyfile(PATCHES / name, old / name)
+    """Lay today's copied modules ("copy" steps of both manifests) over an old patches/ tree.
+    These byte tests check the patching mechanism and the patch steps' output; a module's
+    content changes by design and is covered by its own tests."""
+    for manifest in ("manifest.json", "manifest.windows.json"):
+        for name in {s["copy"] for s in _steps(manifest) if "copy" in s}:
+            (old / name).parent.mkdir(parents=True, exist_ok=True)  # "../ui/pill/..." leave patches/
+            shutil.copyfile(PATCHES / name, old / name)
     return old
 
 
@@ -99,142 +116,56 @@ def _steps(name):
     return json.loads((PATCHES / name).read_text(encoding="utf-8"))["steps"]
 
 
-# -- WSL and Mac: unchanged but for the patches added on purpose ------------
+# -- both lists: unchanged since BASELINE but for the steps added on purpose --------
 
-# Steps added to manifest.json since BEFORE, each by design; the rest stays byte-identical.
-INTENDED_STEP_LINES = [
-    b'    {"patch": "patch_ptt_instant.py",\n'
-    b'     "targets": ["control_channel.py", "control_socket.py", "tools/converse.py"],\n'
-    b'     "why": "push-to-talk cuts TTS generation, records at once, a stop clears the hold; '
-    b'needs hold, barge and pill"},\n',
-]
-INTENDED_PATCHES = [("patch_ptt_instant.py", ["control_channel.py", "control_socket.py", "tools/converse.py"])]
-# 2026-11-07: session_wake.py, copied in after voice_pill_state.py.
-INTENDED_STEP_LINES.append(
-    b'    {"copy": "session_wake.py", "to": "session_wake.py", "why": "wake an idle Claude Code '
-    b'session: push-to-talk hold and the pill\'s Play"},\n')
-INTENDED_COPIES = ["session_wake.py"]
-# 2026-11-10: the voice server starts the pill window itself (pill_autostart).
-INTENDED_STEP_LINES.append(b'    {"copy": "pill_autostart.py", "to": "pill_autostart.py", "why": "the voice server starts the pill window itself"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "../pill-windows.ps1", "to": "pill-windows.ps1", "why": "the Windows pill window, for pill_autostart"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "voice_pill_mac.py", "to": "voice_pill_mac.py", "why": "the macOS pill window, for pill_autostart"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "../ui/pill/index.html", "to": "ui/pill/index.html"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "../ui/pill/app.js", "to": "ui/pill/app.js"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "../ui/pill/model.js", "to": "ui/pill/model.js"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "../ui/pill/pill.css", "to": "ui/pill/pill.css"},\n')
-INTENDED_COPIES += ["pill_autostart.py", "pill-windows.ps1", "voice_pill_mac.py",
-                    "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css"]
-# 2026-11-11: per-harness conch wakers (callback is served as wait where none can reach).
-INTENDED_STEP_LINES.append(b'    {"copy": "conch_wakers.py", "to": "conch_wakers.py", "why": "per-harness wakers for the conch queue\'s callback mode"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_conch_wakers.py", "targets": ["tools/converse.py", "conch_notify.py", "conch_queue.py", "conch.py"], "why": "callback is served as wait where no waker can reach the session; wakers before upstream\'s tmux push"},\n')
-INTENDED_PATCHES.append(("patch_conch_wakers.py", ["tools/converse.py", "conch_notify.py", "conch_queue.py", "conch.py"]))
-INTENDED_PATCHES.append(("patch_session_name.py", ["tools/converse.py"]))   # 2026-11-11: Copilot chat title step
-INTENDED_COPIES += ["conch_wakers.py"]
-# 2026-11-11: fair holds, MCP progress heartbeat, a cancelled wait is logged.
-INTENDED_STEP_LINES.append(b'    {"copy": "conch_hold.py", "to": "conch_hold.py", "why": "fair holds: a hold does not starve a waiting session"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "mcp_progress.py", "to": "mcp_progress.py", "why": "MCP progress heartbeat so a 180 s client timeout does not cancel converse"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_conch_fairness.py", "targets": ["tools/converse.py"], "why": "fair holds, progress heartbeat, a cancelled wait is logged; needs conch_hold.py and mcp_progress.py"},\n')
-INTENDED_PATCHES.append(("patch_conch_fairness.py", ["tools/converse.py"]))
-# 2026-11-12 (Talos C1): only voice settings travel from voicemode.env into the environment.
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_env_allowlist.py", "targets": ["config.py", "tools/configuration_management.py"], "why": "only voice settings travel from voicemode.env into the environment; update_config refuses other keys"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_git_timeout.py", "targets": ["config.py"], "why": "the transcript-saving git call is bounded (5 s, stdin closed): it froze the voice server for 176 s on Windows"},\n')   # 2026-11-13: bounded git call
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_env_provider_keys.py", "targets": ["config.py", "tools/configuration_management.py"], "why": "optional: the two provider keys upstream reads may also come from voicemode.env; not in the Windows manifest or FELIX"}\n')
-INTENDED_PATCHES.append(("patch_env_allowlist.py", ["config.py", "tools/configuration_management.py"]))
-INTENDED_PATCHES.append(("patch_env_provider_keys.py", ["config.py", "tools/configuration_management.py"]))
-INTENDED_PATCHES.append(("patch_git_timeout.py", ["config.py"]))   # 2026-11-13: bounded git call
-INTENDED_PATCHES.append(("patch_simple_failover.py", ["simple_failover.py"]))   # 2026-11-13: TTS timeout knob (edit 3)
-INTENDED_COPIES += ["conch_hold.py", "mcp_progress.py"]
-# 2026-11-14: long replies in parts, and a timed-out local TTS request is not sent twice.
-INTENDED_STEP_LINES.append(b'    {"copy": "tts_chunks.py", "to": "tts_chunks.py", "why": "a long reply is spoken in parts, one TTS request each (VOICEMODE_TTS_CHUNK_CHARS, default 300)"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_tts_chunks.py", "targets": ["simple_failover.py"], "why": "simple_tts_failover speaks a long reply in parts; needs tts_chunks.py"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_tts_no_double_synthesis.py", "targets": ["core.py", "streaming.py"], "why": "a timed-out local TTS request is not sent again buffered, so the server never generates the same speech twice"},\n')
-INTENDED_PATCHES.append(("patch_tts_chunks.py", ["simple_failover.py"]))
-INTENDED_PATCHES.append(("patch_tts_no_double_synthesis.py", ["core.py", "streaming.py"]))
-INTENDED_COPIES += ["tts_chunks.py"]
-# 2026-11-17: an uninstalled voice is spoken with an installed one of its language, never a 500.
-INTENDED_STEP_LINES.append(b'    {"copy": "voice_languages.py", "to": "voice_languages.py", "why": "which language a local voice speaks, and ISO codes of language names"},\n')
-INTENDED_STEP_LINES.append(b'    {"copy": "voice_fallback.py", "to": "voice_fallback.py", "why": "an uninstalled voice is spoken with an installed voice of its language"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_voice_fallback.py", "targets": ["simple_failover.py", "tools/converse.py", "voice_profiles.py"], "why": "an uninstalled voice is spoken with an installed one of its language, never a 500, and converse says so; on 9.x also where the resolver refuses it; needs voice_fallback.py"},\n')
-INTENDED_PATCHES.append(("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py", "voice_profiles.py"]))   # voice_profiles.py: 2026-11-29 (9.2.0 B2)
-INTENDED_COPIES += ["voice_languages.py", "voice_fallback.py"]
-# 2026-11-17: STT language follows the pill (its echo-labels sibling was deleted for 9.2.0: VM-2442).
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_stt_language.py", "targets": ["simple_failover.py"], "why": "the STT request passes the pill\'s language for the session; needs voice_pill_state.py and voice_languages.py"},\n')
-INTENDED_PATCHES.append(("patch_stt_language.py", ["simple_failover.py"]))
-# 2026-11-17: scipy.signal is imported at start on WSL/Mac too (a cold import outlasts the stall backstop).
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_load_scipy_early.py", "targets": ["tools/converse.py"],\n'
-                           b'     "why": "import scipy.signal at start, not mid-recording: a cold import outlasts the 5 s stall backstop (voicemode#545)"},\n')
-INTENDED_PATCHES.append(("patch_load_scipy_early.py", ["tools/converse.py"]))
-# 2026-11-18: the voice_sensitivity override, resolved at each recording.
-INTENDED_STEP_LINES.append(b'    {"copy": "voice_sensitivity.py", "to": "voice_sensitivity.py", "why": "the voice_sensitivity tool\'s override of VAD aggressiveness and silence length (<base dir>/sensitivity.json)"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_vad_override.py", "targets": ["tools/converse.py"], "why": "each recording resolves VAD aggressiveness and silence length: converse argument, else the override, else config; needs voice_sensitivity.py"},\n')
-INTENDED_PATCHES.append(("patch_vad_override.py", ["tools/converse.py"]))
-INTENDED_COPIES += ["voice_sensitivity.py"]
-# 2026-11-18: a mic stream that fails to start is retried once; the fallback ends on cancel.
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_audio_recover.py", "targets": ["tools/converse.py"], "why": "a mic stream that fails to start (Wait timed out, -9987) is re-initialised and retried once with silence detection; the fixed-length fallback ends on cancel and VOICEMODE_FALLBACK_RECORD_MAX_S caps it"},\n')
-INTENDED_PATCHES.append(("patch_audio_recover.py", ["tools/converse.py"]))
-# 2026-11-27 (FELIX #2095): audio-device calls get a deadline; a stuck voice server exits.
-INTENDED_STEP_LINES.append(b'    {"copy": "audio_deadline.py", "to": "audio_deadline.py"},\n')
-INTENDED_STEP_LINES.append(
-    b'    {"patch": "patch_audio_deadline.py", "targets": ["core.py", "tools/converse.py", "control_socket.py"],\n'
-    b'     "why": "audio-device calls off the event loop with a deadline; loop watchdog exits a stuck server (FELIX #2095)"},\n')
-INTENDED_PATCHES.append(("patch_audio_deadline.py", ["core.py", "tools/converse.py", "control_socket.py"]))
-INTENDED_COPIES += ["audio_deadline.py"]
-# 2026-11-28 (FELIX #2107): RECORDING_END carries per-turn numbers and how the recording ended.
-INTENDED_STEP_LINES.append(b'    {"copy": "turn_stats.py", "to": "turn_stats.py"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_turn_stats.py", "targets": ["tools/converse.py", "control_socket.py"], "why": "RECORDING_END carries per-turn numbers and how the recording ended, no audio or text; the status reply carries listening_since for the pill (FELIX #2107); needs turn_stats.py"},\n')
-INTENDED_PATCHES.append(("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]))
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill\'s Done in one exchange: skip_forward only while a recording runs, decided under the control state\'s lock (Talos on FELIX #2104); needs voice pill and voice barge"},\n')
-INTENDED_PATCHES.append(("patch_pill_done.py", ["control_channel.py", "control_socket.py"]))
-INTENDED_COPIES += ["turn_stats.py"]
-# 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
-INTENDED_STEP_LINES.append(b'    {"copy": "conversation_text.py", "to": "conversation_text.py", "why": "whether conversation text may be stored: VOICEMODE_SAVE_CONVERSATION_TEXT, default true"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text\'s length only, no transcription files; default unchanged; needs conversation_text.py"},\n')
-INTENDED_PATCHES.append(("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]))
-INTENDED_COPIES += ["conversation_text.py"]
-# 2026-11-29 (9.2.0 B2): VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log; heard.py without fcntl.
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_heard_text_switch.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false keeps heard and spoken text out of the heard log; heard.py works without fcntl (native Windows)"},\n')
-INTENDED_PATCHES.append(("patch_heard_text_switch.py", ["heard.py"]))
-# 2026-11-29 (9.2.0 B2): the resolver accepts a voice a configured local endpoint lists.
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_local_voice_discovery.py", "targets": ["provider_discovery.py", "voice_profiles.py"], "why": "the resolver accepts a voice a configured local endpoint lists at /audio/voices (Piper p_de_thorsten, dm_martin); asked only for a name the Kokoro seed lacks, once per endpoint"},\n')
-INTENDED_PATCHES.append(("patch_local_voice_discovery.py", ["provider_discovery.py", "voice_profiles.py"]))
-# Text edits those additions force on lines that were already there: (now, before).
-INTENDED_EDITS = [
-    # The unshare list: conch_*.py left with B1 (9.2.0); the conversation-text switch patches
-    # conversation_logger.py; 9.2.0 B2 patches heard.py, provider_discovery.py and voice_profiles.py.
-    (b'    "streaming.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "conversation_logger.py",\n    "heard.py",\n    "provider_discovery.py",\n    "voice_profiles.py"\n', b'    "streaming.py"\n'),
-    (b'"why": "MCP tool for switching voice barge-in"},\n', b'"why": "MCP tool for switching voice barge-in"}\n'),
-]
+# Per manifest file, what was added on purpose since BASELINE; everything else stays
+# byte-identical, the file and its output. Extend these lists, never loosen the comparison.
+# A change to an existing step's output is not listed: it fails until it is made a new
+# step, or the baseline is moved on purpose (the next upstream move). Empty at the baseline.
+#   step_lines: the step's line(s) in the manifest file, exactly
+#   patches:    (script, targets), applied to the baseline's output
+#   copies:     "to" names of added copy steps
+#   edits:      (now, before) text edits those additions force on lines already there
+INTENDED = {
+    "manifest.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
+    "manifest.windows.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
+}
+LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
 
-def test_default_manifest_file_is_unchanged():
-    old = subprocess.run(["git", "-C", str(REPO), "show", f"{BEFORE}:patches/manifest.json"],
+@pytest.mark.parametrize("manifest", sorted(INTENDED))
+def test_manifest_file_is_unchanged_since_the_baseline(manifest):
+    old = subprocess.run(["git", "-C", str(REPO), "show", f"{BASELINE}:patches/{manifest}"],
                          capture_output=True, check=True).stdout
-    now = (PATCHES / "manifest.json").read_bytes()
-    for lines in INTENDED_STEP_LINES:
+    now = (PATCHES / manifest).read_bytes()
+    for lines in INTENDED[manifest]["step_lines"]:
         assert now.count(lines) == 1
         now = now.replace(lines, b"")
-    for after, before in INTENDED_EDITS:
+    for after, before in INTENDED[manifest]["edits"]:
         assert now.count(after) == 1
         now = now.replace(after, before)
     assert now == old
 
 
-def test_default_output_is_byte_identical_to_before(tmp_path):
-    old = _patches_at(BEFORE, tmp_path / "old")
+@pytest.mark.parametrize("manifest", sorted(INTENDED))
+def test_output_is_byte_identical_to_the_baseline(tmp_path, manifest):
+    _baseline_src()
+    old = _patches_at(BASELINE, tmp_path / "old")
     before, now = _tree(tmp_path / "a"), _tree(tmp_path / "b")
-    _apply(old / "apply.py", before)
-    for script, targets in INTENDED_PATCHES:
+    _apply(old / "apply.py", before, *LISTS[manifest])
+    for script, targets in INTENDED[manifest]["patches"]:
         for rel in targets:
             r = subprocess.run([sys.executable, str(PATCHES / script), str(before / rel)],
                                capture_output=True, text=True, env=dict(os.environ, PYTHONUTF8="1"))
             assert r.returncode == 0, r.stdout + r.stderr
-    sources = {s["to"]: s["copy"] for s in _steps("manifest.json") if "copy" in s}
-    for name in INTENDED_COPIES:
+    sources = {s["to"]: s["copy"] for s in _steps(manifest) if "copy" in s}
+    for name in INTENDED[manifest]["copies"]:
         (before / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(PATCHES / sources[name], before / name)
-    _apply(PATCHES / "apply.py", now)
+    _apply(PATCHES / "apply.py", now, *LISTS[manifest])
     assert _files(now) == _files(before)
-    assert "FELIX: NO FFMPEG" not in (now / "tools/converse.py").read_text(encoding="utf-8")
+    converse = (now / "tools/converse.py").read_text(encoding="utf-8")
+    assert ("FELIX: NO FFMPEG" in converse) == (manifest == "manifest.windows.json")
 
 
 # -- native Windows ---------------------------------------------------------

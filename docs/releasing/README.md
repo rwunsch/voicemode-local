@@ -12,11 +12,12 @@ by another session does not count.
 
 1. **Full suite on the branch**, with the pristine-source checks on:
    ```bash
-   VM_SRC=<pristine voice-mode 9.2.0 dir> VOICEMODE_RELEASE_CHECK=1 \
+   VM_SRC=<pristine voice-mode 9.2.0 dir> VM_HISTORY_SRC=<pristine 8.12.0 dir> VOICEMODE_RELEASE_CHECK=1 \
      .venv/bin/python -m pytest tests -q -p no:cacheprovider
    ```
    `VM_SRC` (old name `VM812_SRC`, still accepted) is a flat folder of pristine 9.2.0 files,
-   `tools/X.py` stored as `X.py`, with the installed package beside it in `../pkg`. Keep
+   `tools/X.py` stored as `X.py`, with the installed package beside it in `../pkg`.
+   `VM_HISTORY_SRC` is the same for 8.12.0 (`vm812`), for the frozen 8.12.0 baselines. Keep
    it outside /tmp (a cleared /tmp took it on 2026-11-16) and build it like this. The core
    package must win name collisions (`conch.py`, `providers.py`, `statistics.py` exist in both
    `voice_mode/` and `voice_mode/tools/`); copying `tools/` last made the tests patch the MCP

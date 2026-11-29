@@ -4,7 +4,8 @@ Tests that need the pristine voice-mode sources (9.2.0 on this branch) skip when
 not set ("VM_SRC not set ..."; on Windows "VML_APPLY_SRC ... not set", which the runner
 derives from VM_SRC). VM812_SRC, its name while it held 8.12.0, is still accepted: it is
 copied to VM_SRC right here, before any test module reads it. A skipped patch check looks
-like a passed run, so:
+like a passed run, so (the same for VM_HISTORY_SRC, the pristine 8.12.0 sources of the
+frozen baselines in test_baseline_812_history.py):
 
   VOICEMODE_RELEASE_CHECK=1   each such skip becomes a failure with a clear message
   otherwise                   the skips stay, and a loud warning ends the run
@@ -35,7 +36,8 @@ atexit.register(shutil.rmtree, _ISOLATION_ROOT, ignore_errors=True)
 if not os.environ.get("VM_SRC") and os.environ.get("VM812_SRC"):
     os.environ["VM_SRC"] = os.environ["VM812_SRC"]
 
-_NEEDS_SOURCES = ("VM_SRC not set", "VM812_SRC not set", "VML_APPLY_SRC / VML_APPLY_EXPECTED not set")
+_NEEDS_SOURCES = ("VM_SRC not set", "VM812_SRC not set", "VML_APPLY_SRC / VML_APPLY_EXPECTED not set",
+                  "VM_HISTORY_SRC not set")
 _skipped_for_sources = []
 
 
@@ -49,23 +51,25 @@ def pytest_runtest_makereport(item, call):
     report = outcome.get_result()
     if not report.skipped or not any(text in str(report.longrepr) for text in _NEEDS_SOURCES):
         return
-    _skipped_for_sources.append(item.nodeid)
+    var = "VM_HISTORY_SRC" if "VM_HISTORY_SRC" in str(report.longrepr) else "VM_SRC"
+    _skipped_for_sources.append((item.nodeid, var))
     if _release_check():
         report.outcome = "failed"
         report.longrepr = (
-            f"{item.nodeid}: VOICEMODE_RELEASE_CHECK=1 but VM_SRC is not set. This test "
+            f"{item.nodeid}: VOICEMODE_RELEASE_CHECK=1 but {var} is not set. This test "
             "checks the patches against pristine voice-mode sources and must run "
-            "before a release: set VM_SRC to the folder that holds them.")
+            f"before a release: set {var} to the folder that holds them.")
 
 
 def pytest_terminal_summary(terminalreporter):
     if not _skipped_for_sources or _release_check():
         return
     count = len(_skipped_for_sources)
-    terminalreporter.write_sep("!", f"WARNING: {count} test(s) skipped because VM_SRC is not set",
+    names = " / ".join(sorted({var for _, var in _skipped_for_sources}))
+    terminalreporter.write_sep("!", f"WARNING: {count} test(s) skipped because {names} is not set",
                                red=True, bold=True)
     terminalreporter.write_line("The patch checks against pristine voice-mode sources did NOT run. "
-                                "Set VM_SRC, or VOICEMODE_RELEASE_CHECK=1 to make this fail.",
+                                f"Set {names}, or VOICEMODE_RELEASE_CHECK=1 to make this fail.",
                                 red=True, bold=True)
 
 
