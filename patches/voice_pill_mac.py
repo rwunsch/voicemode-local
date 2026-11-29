@@ -28,12 +28,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 WIDTH, MARGIN, DEFAULT_H = 350, 16, 68
 MIN_WIDTH, MAX_WIDTH = 320, 640
-TAB_W, TAB_H, RAIL_W, MINI_SIZE = 22, 64, 76, 68
+TAB_W, TAB_H, RAIL_W = 22, 64, 76
 ORB_ROW = 56
 ORB_OPEN_WIDTH = 328
 ORB_DOCK_MARGIN = 14
-ORB_SURFACES = {"compact": (ORB_ROW, ORB_ROW), "strip": (ORB_OPEN_WIDTH, ORB_ROW),
-                "menu": (ORB_OPEN_WIDTH, 180), "settings": (ORB_OPEN_WIDTH, 433)}
+# As ui/pill/orb-pill.css draws them (each shape fills its window; tests/test_orb_hosts.py).
+ORB_SURFACES = {"compact": (ORB_ROW, ORB_ROW), "strip": (ORB_OPEN_WIDTH, 90),
+                "menu": (ORB_OPEN_WIDTH, 340), "settings": (ORB_OPEN_WIDTH, 650)}
+ACTIVATE_IGNORING_OTHER_APPS = 1 << 1  # NSApplicationActivateIgnoringOtherApps
 ORB_MODES = ("orb-docked", "orb-floating")
 BACKOFF_CAP_S = 30
 NONACTIVATING_PANEL = 1 << 7  # NSWindowStyleMaskNonactivatingPanel
@@ -213,7 +215,7 @@ def geometry(state, area, pos=None):
         h = TAB_H if state.mode == "tab" else state.css_height
         cy = ay + ah // 2 if state.dock_y is None else state.dock_y
         return (ax if state.side == "left" else ax + aw - w, max(ay, min(cy - h // 2, ay + ah - h)), w, h)
-    w, h = (MINI_SIZE, MINI_SIZE) if state.mode == "mini" else (state.css_width, state.css_height)
+    w, h = state.css_width, state.css_height
     x, y = pos if pos else (ax + aw - w - MARGIN, ay + ah - DEFAULT_H - MARGIN)
     return (max(ax, min(x, ax + aw - w)), max(ay, min(y, ay + ah - h)), w, h)
 
@@ -238,9 +240,10 @@ def slide_steps(start, end, n=10):
 
 
 def parse_saved_position(text):
-    """'x y [width [dock_y]]' -> ((x, y) or None, width or None, dock_y or None). '-' means not set."""
+    """'x y [width [dock_y [cx cy]]]' -> ((x, y) or None, width or None, dock_y or None).
+    '-' means not set. cx cy (the docked Orb's display) are read by parse_dock_display."""
     p = text.split()
-    if len(p) < 2 or len(p) > 4:
+    if len(p) < 2 or len(p) > 6 or len(p) == 5:
         return None, None, None
     try:
         pos = None if p[0] == "-" else (int(p[0]), int(p[1]))
@@ -251,10 +254,76 @@ def parse_saved_position(text):
     return pos, width, dock
 
 
-def top_left_area(frame, visible):
-    """Cocoa (y up) screen frame + visible frame, each (x, y, w, h) -> (area, full_height)."""
-    full_h = frame[3]
+def parse_dock_display(text):
+    """The centre (Cocoa) of the display the Orb was docked on, or None."""
+    p = text.split()
+    if len(p) != 6:
+        return None
+    try:
+        return int(p[4]), int(p[5])
+    except ValueError:
+        return None
+
+
+def format_position(pos, width, dock_y, dock_display):
+    text = f"{pos[0]} {pos[1]}" if pos else "- -"
+    text += f" {width} {'-' if dock_y is None else dock_y}"
+    return text + (f" {dock_display[0]} {dock_display[1]}" if dock_display else "")
+
+
+def top_left_area(frame, visible, primary_h=None):
+    """Cocoa (y up) screen frame + visible frame, each (x, y, w, h) -> (area, full_height).
+    Top-left coordinates are measured from the primary display's top, for every display:
+    pass the primary's height for any other display."""
+    full_h = frame[3] if primary_h is None else primary_h
     return (visible[0], full_h - (visible[1] + visible[3]), visible[2], visible[3]), full_h
+
+
+def display_index(point, frames):
+    """The display (Cocoa frame x, y, w, h) holding a Cocoa point, or None."""
+    x, y = point
+    for i, (fx, fy, fw, fh) in enumerate(frames):
+        if fx <= x < fx + fw and fy <= y < fy + fh:
+            return i
+    return None
+
+
+def choose_area(screens, state, dock_display, pos):
+    """(area, primary height) for the window. screens: [(frame, visible)], Cocoa, primary
+    first. The Orb uses the display it was docked on, or the one under its position; the
+    classic pill stays on the primary display, as before."""
+    primary_h = screens[0][0][3]
+    i = None
+    if state.mode == "orb-docked" and dock_display:
+        i = display_index(dock_display, [s[0] for s in screens])
+    elif state.mode in ORB_MODES and pos:
+        i = display_index((pos[0], primary_h - pos[1]), [s[0] for s in screens])
+    frame, visible = screens[i or 0]
+    return top_left_area(frame, visible, primary_h=primary_h)
+
+
+def drop_target(screens, point):
+    """(side, display centre) when a floating Orb is dropped at a display's side edge, on
+    any display (PR #8 review: only the primary was checked); else (None, None)."""
+    frames = [s[0] for s in screens]
+    i = display_index(point, frames)
+    if i is None:
+        return None, None
+    side = orb_drop_side(point[0], point[1], frames[i])
+    if side is None:
+        return None, None
+    fx, fy, fw, fh = frames[i]
+    return side, (int(fx + fw / 2), int(fy + fh / 2))
+
+
+def release_keyboard(previous_app, nsapp):
+    """Give the keyboard back after the pill's keyboard controls (Escape): reactivate the app
+    that had it, else deactivate ours. resignKeyWindow() does not move key status."""
+    if previous_app is not None and not previous_app.isTerminated():
+        previous_app.activateWithOptions_(ACTIVATE_IGNORING_OTHER_APPS)
+        return "reactivated"
+    nsapp.deactivate()
+    return "deactivated"
 
 
 def to_cocoa(rect, full_h):
@@ -519,6 +588,8 @@ class App:
         self.backend = backend
         self.state = WindowState()
         self.pos = None
+        self.dock_display = None  # Cocoa centre of the display the Orb is docked on
+        self.keyboard_previous = None  # the app that had the keyboard before Keyboard controls
         self.lock = threading.Lock()
         self.proc = self.stdin = self.win = self.tray = self.tray_target = None
         self.orb_menu_monitor = None
@@ -533,7 +604,9 @@ class App:
         self.repause = False  # the watchdog killed a paused backend: pause the next one
         self.label = state_label(self.state)
         try:
-            self.pos, width, self.state.dock_y = parse_saved_position(self.pos_file.read_text())
+            saved = self.pos_file.read_text()
+            self.pos, width, self.state.dock_y = parse_saved_position(saved)
+            self.dock_display = parse_dock_display(saved)
             if width:
                 self.state.css_width = width
         except OSError:
@@ -756,14 +829,19 @@ class App:
         return i.webview if i else None
 
     def screen(self):
-        from AppKit import NSScreen
-
         def read():
-            s = NSScreen.screens()[0]  # the primary screen only
-            f, v = s.frame(), s.visibleFrame()
-            return top_left_area((f.origin.x, f.origin.y, f.size.width, f.size.height),
-                                 (v.origin.x, v.origin.y, v.size.width, v.size.height))
+            return choose_area(self.displays(), self.state, self.dock_display, self.pos)
         return run_on_main(read)
+
+    def displays(self):
+        """[(frame, visible)] of every display, Cocoa, the primary first. Main thread."""
+        from AppKit import NSScreen
+        out = []
+        for s in NSScreen.screens():
+            f, v = s.frame(), s.visibleFrame()
+            out.append(((f.origin.x, f.origin.y, f.size.width, f.size.height),
+                        (v.origin.x, v.origin.y, v.size.width, v.size.height)))
+        return out
 
     def apply(self):
         from AppKit import NSMakeRect
@@ -828,6 +906,10 @@ class App:
             if enabled:
                 if not self.state.on_screen:
                     return
+                from AppKit import NSWorkspace
+                front = NSWorkspace.sharedWorkspace().frontmostApplication()
+                if front is not None and front.processIdentifier() != os.getpid():
+                    self.keyboard_previous = front
                 native._pill_keyboard = True
                 native.makeKeyWindow()
                 wv = self.webview()
@@ -835,9 +917,10 @@ class App:
                     native.makeFirstResponder_(wv)
                     wv.evaluateJavaScript_completionHandler_("window.pillFocusControls?.()", None)
             elif getattr(native, "_pill_keyboard", False):
+                from AppKit import NSApp
                 native._pill_keyboard = False
-                if native.isKeyWindow():
-                    native.resignKeyWindow()
+                previous, self.keyboard_previous = self.keyboard_previous, None
+                self.log(f"keyboard controls: given back ({release_keyboard(previous, NSApp)})")
         run_on_main(change)
 
     def set_surface_visible(self, visible):
@@ -908,7 +991,7 @@ class App:
         threading.Thread(target=self.drag_loop, args=(from_orb,), daemon=True).start()
 
     def drag_loop(self, from_orb=False):
-        from AppKit import NSEvent, NSMakePoint, NSScreen
+        from AppKit import NSEvent, NSMakePoint
         from PyObjCTools import AppHelper
         moved = False
 
@@ -939,9 +1022,7 @@ class App:
                 edge = None
                 if from_orb and self.state.mode == "orb-floating":
                     pointer = NSEvent.mouseLocation()
-                    bounds = run_on_main(lambda: NSScreen.screens()[0].frame())
-                    edge = orb_drop_side(pointer.x, pointer.y, (
-                        bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height))
+                    edge, display = drop_target(run_on_main(self.displays), (pointer.x, pointer.y))
                 time.sleep(0.05)  # let the last move land
                 fr = run_on_main(lambda: native.frame())
                 o, size = fr.origin, fr.size
@@ -958,6 +1039,7 @@ class App:
                     self.pos = (int(anchor_x), int(top))
                     if edge:
                         self.state.dock_y = int(top + ORB_ROW / 2)
+                        self.dock_display = display
                         self.state.mode, self.state.side = "orb-docked", edge
                         notify("window.pillOrbDocked?.(" + json.dumps(edge) + ")")
                 self.save_position()
@@ -969,11 +1051,9 @@ class App:
 
     def save_position(self):
         try:
-            pos = f"{self.pos[0]} {self.pos[1]}" if self.pos else "- -"
-            dock = "-" if self.state.dock_y is None else self.state.dock_y
             path = self.pos_file
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"{pos} {self.state.css_width} {dock}")
+            path.write_text(format_position(self.pos, self.state.css_width, self.state.dock_y, self.dock_display))
         except OSError as e:
             self.log(f"position not saved: {e}")
 

@@ -87,13 +87,101 @@ def test_geometry_per_mode():
     assert m.geometry(s, AREA) == (0, 325, 350, 200)
 
 
-def test_mini_orb_preserves_the_window_position_and_saved_width():
+def test_switching_between_classic_and_orb_resizes_the_window():
+    """Robert, 2026-11-29: the Appearance switch is live; the window takes each look's frame."""
     s = m.WindowState(visible=True, css_width=411, css_height=102)
-    assert s.on_window({"mode": "mini"}) == "changed"
-    assert m.geometry(s, AREA, pos=(100, 100)) == (100, 100, 68, 68)
-    assert not s.in_tray and s.on_screen
-    assert s.on_window({"mode": "pill"}) == "changed"
     assert m.geometry(s, AREA, pos=(100, 100)) == (100, 100, 411, 102)
+    assert s.on_window({"mode": "orb-docked", "side": "right", "surface": "strip"}) == "changed"
+    assert s.on_window({"height": 300}) is None        # the Orb's sizes are its surfaces'
+    x, y, w, h = m.geometry(s, AREA)
+    assert (w, h) == m.ORB_SURFACES["strip"] and x + w == AREA[0] + AREA[2]
+    assert s.on_window({"mode": "pill", "side": None}) == "changed"
+    assert m.geometry(s, AREA, pos=(100, 100)) == (100, 100, 411, 102)   # classic as it was
+    assert s.on_window({"height": 150}) == "changed"
+    assert m.geometry(s, AREA, pos=(100, 100)) == (100, 100, 411, 150)
+
+
+# Two displays, Cocoa coordinates (y up, origin at the primary's bottom left): the primary
+# 1440x900 (menu bar 25, Dock 80), a second 1920x1080 to its right, its bottom at y=-100.
+PRIMARY = ((0, 0, 1440, 900), (0, 80, 1440, 795))
+SECOND = ((1440, -100, 1920, 1080), (1440, -100, 1920, 1055))
+
+
+def test_the_display_under_a_point():
+    frames = [PRIMARY[0], SECOND[0]]
+    assert m.display_index((10, 10), frames) == 0
+    assert m.display_index((2000, 500), frames) == 1
+    assert m.display_index((2000, -50), frames) == 1
+    assert m.display_index((-5, 10), frames) is None
+
+
+def test_areas_on_a_second_display_share_the_primarys_coordinates():
+    area, full_h = m.top_left_area(*SECOND, primary_h=900)
+    assert full_h == 900
+    assert area == (1440, 900 - (-100 + 1055), 1920, 1055)   # top = -55: above the primary's top
+    assert m.top_left_area(*PRIMARY) == ((0, 25, 1440, 795), 900)   # unchanged without primary_h
+
+
+def test_a_docked_orb_stays_on_the_display_it_was_docked_on():
+    screens = [PRIMARY, SECOND]
+    docked = m.WindowState(mode="orb-docked", side="right")
+    assert m.choose_area(screens, docked, dock_display=(2400, 440), pos=None) == m.top_left_area(*SECOND, primary_h=900)
+    assert m.choose_area(screens, docked, dock_display=None, pos=None) == m.top_left_area(*PRIMARY)
+    assert m.choose_area(screens, docked, dock_display=(9999, 9999), pos=None) == m.top_left_area(*PRIMARY)  # unplugged
+    floating = m.WindowState(mode="orb-floating")
+    # a top-left position on the second display (y down from the primary's top)
+    assert m.choose_area(screens, floating, dock_display=None, pos=(2000, 300)) == m.top_left_area(*SECOND, primary_h=900)
+    assert m.choose_area(screens, m.WindowState(mode="pill"), dock_display=None, pos=(100, 100)) == m.top_left_area(*PRIMARY)
+
+
+def test_a_drop_at_a_second_displays_edge_docks_there():
+    screens = [PRIMARY, SECOND]
+    assert m.drop_target(screens, (3358, 400)) == ("right", (2400, 440))
+    assert m.drop_target(screens, (1441, 400)) == ("left", (2400, 440))
+    assert m.drop_target(screens, (2400, 400)) == (None, None)
+    assert m.drop_target(screens, (2, 400)) == ("left", (720, 450))
+    assert m.drop_target(screens, (-500, 400)) == (None, None)
+
+
+def test_the_dock_display_is_saved_and_read_back():
+    text = m.format_position((10, 20), 400, 300, (2400, 440))
+    assert text == "10 20 400 300 2400 440"
+    assert m.parse_saved_position(text) == ((10, 20), 400, 300)
+    assert m.parse_dock_display(text) == (2400, 440)
+    assert m.parse_dock_display("10 20 400 300") is None
+    assert m.format_position(None, 400, None, None) == "- - 400 -"
+
+
+class _App:
+    def __init__(self, terminated=False):
+        self.terminated, self.activated = terminated, []
+
+    def isTerminated(self):
+        return self.terminated
+
+    def activateWithOptions_(self, options):
+        self.activated.append(options)
+        return True
+
+
+class _NSApp:
+    def __init__(self):
+        self.deactivated = 0
+
+    def deactivate(self):
+        self.deactivated += 1
+
+
+def test_escape_gives_the_keyboard_back_to_the_app_that_had_it():
+    """PR #8 review: resignKeyWindow() does not move key status (AppKit says not to call it)."""
+    previous, nsapp = _App(), _NSApp()
+    assert m.release_keyboard(previous, nsapp) == "reactivated"
+    assert previous.activated == [m.ACTIVATE_IGNORING_OTHER_APPS] and nsapp.deactivated == 0
+    gone = _App(terminated=True)
+    assert m.release_keyboard(gone, nsapp) == "deactivated" and gone.activated == []
+    assert m.release_keyboard(None, nsapp) == "deactivated" and nsapp.deactivated == 2
+    src = (REPO / "patches/voice_pill_mac.py").read_text()
+    assert "resignKeyWindow()" not in src.split("def focus_controls", 1)[1].split("def set_surface_visible", 1)[0]
 
 
 def test_saved_position_is_clamped_onto_the_screen():
@@ -640,7 +728,12 @@ def test_panel_is_nonactivating_and_allows_explicit_keyboard_focus():
 
 
 def test_nothing_hands_focus_back_any_more():
-    assert "activateWithOptions_" not in (REPO / "patches/voice_pill_mac.py").read_text()
+    """bc03928: the app no longer activates at start and then hands focus back; it never
+    takes it. The one hand-back left is Escape after the person chose Keyboard controls
+    (PR #8 review), in release_keyboard only."""
+    src = (REPO / "patches/voice_pill_mac.py").read_text()
+    body = src[src.index("def release_keyboard("):src.index("def release_keyboard(") + 600]
+    assert src.count("activateWithOptions_") == 1 and "activateWithOptions_" in body
 
 
 def test_window_joins_all_spaces_but_not_full_screen():
