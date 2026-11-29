@@ -31,6 +31,9 @@ SOURCES = {
     "server.py": "server.py", "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
     "conch_queue.py": "conch_queue.py", "conch.py": "conch.py", "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "provider_discovery.py": "provider_discovery.py",
+    "voice_profiles.py": "voice_profiles.py",
+    "heard.py": "heard.py",
 }
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_tts_chunks import LONG  # noqa: E402  the 1,178-character reply
