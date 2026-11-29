@@ -1347,10 +1347,17 @@ def reroll_voice(pid, base=None, home=None, pool=None):
 
 async def _assign_at_start(pid, voice, base):
     """At a session's first turn, unless it is the only live session: a random voice. Never
-    allowed to cost the turn."""
+    allowed to cost the turn.
+
+    An explicit caller voice wins (Robert, 2026-11-29): sessions pass a fixed voice per
+    product, so a voice that is not the install's default is the session's and none is
+    assigned. converse passes TTS_VOICES[0] when the caller gave none, so no voice and the
+    default voice cannot be told apart here; both get a random one."""
     try:
         if not voice_per_chat():
             return
+        if voice and voice != _install_default():
+            return  # the caller's own voice
         if not any(s["pid"] != pid for s in live_sessions(base)):
             return  # the first live session keeps the default voice, or the last pick
         await asyncio.to_thread(assign_voice, pid, voice, base)
