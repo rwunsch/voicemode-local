@@ -38,7 +38,8 @@
   var HINTS = { pause: "Pause: hold voice; the mic closes and the reply waits",
     resume: "Resume: continue the voice turn", done: "Done: send what you said now",
     voiceoff: "Voice off: continue in text", resumevoice: "Resume voice: listen to you again",
-    pausemic: "Pause mic: close the mic and discard what was said; voice stays on" };
+    mute: "Mute mic: keep the microphone closed; replies still play",
+    unmute: "Unmute mic: listen to you again" };
   function closeHint(platform) {
     return platform === "mac" ? "Minimize; click the dot to quit"
       : "Minimize; right-click the icon to quit";
@@ -206,8 +207,9 @@
       side: mode === "docked" || mode === "rail" || mode === "tab" ? (ui.side === "left" ? "left" : "right") : null,
       primary: primary,
       end: end,
-      // Panel only (Robert 2026-11-27): while you talk, Pause is the mute for an interruption.
-      mic: phase === "listening" ? button("pausemic", "pause", "Pause mic", PAUSE, floorOn) : HIDDEN,
+      // Panel only: the Orb's one Mute, same words and command (Robert's review 2026-11-29:
+      // "keep Pause and one clearly named Mute"; it replaced the old mic pause).
+      mic: muteButton(s, true),
       // The close button shrinks to the tray / menu bar; Quit is in that icon's menu.
       close: { action: "minimize", hint: closeHint(s.platform) },
       indicator: indicatorFor(phase, name, interrupted),
@@ -233,9 +235,22 @@
     };
   }
 
+  // Mute mic / Unmute mic, the one Mute of both looks: a toggle of the persistent input-only
+  // mute (set_mic_muted). on = the state a click asks for. Disabled until the backend says
+  // whether the mic is muted (an older backend has no mute).
+  function muteButton(s, connected) {
+    var known = typeof s.mic_muted === "boolean", muted = s.mic_muted === true;
+    return button(muted ? "unmute" : "mute", "set_mic_muted", muted ? "Unmute mic" : "Mute mic", "",
+      !!connected && known, { on: !muted, toggle: true, pressed: muted });
+  }
+
   // The message a button sends. Voice off and Done carry the floor pid the page saw, so a
-  // click that lands after the floor moved to another chat is dropped (voice_pill.py).
-  function commandFor(cmd, snapshot) {
+  // click that lands after the floor moved to another chat is dropped (voice_pill.py). The
+  // Mute carries the state it asks for (b.on).
+  function commandFor(cmd, snapshot, b) {
+    if (cmd === "set_mic_muted") {
+      return b && typeof b.on === "boolean" ? { cmd: cmd, on: b.on } : { cmd: cmd };
+    }
     var floor = snapshot && snapshot.floor;
     return (cmd === "stop" || cmd === "done") && floor && typeof floor.pid === "number"
       ? { cmd: cmd, pid: floor.pid } : { cmd: cmd };
@@ -243,12 +258,10 @@
 
   // The Orb's controls and texts: the classic pill's, under the same words (PR #8 review,
   // Robert 2026-11-28/29). Left spot = the classic primary (Pause, Done, Resume, Wake, Resume
-  // voice); right spot = Voice off; one Mute beside them (instead of classic's Pause mic).
+  // voice); right spot = Voice off; one Mute beside them, the classic panel's Mute (muteButton).
   function orbView(vm, snapshot) {
-    var s = snapshot || {}, known = typeof s.mic_muted === "boolean", muted = s.mic_muted === true;
-    var mute = button(muted ? "unmute" : "mute", "set_mic_muted", muted ? "Unmute mic" : "Mute mic", "",
-      !!vm.connected && known, { on: !muted, toggle: true, pressed: muted,
-        hint: muted ? "Unmute mic: listen to you again" : "Mute mic: keep the microphone closed; replies still play" });
+    var s = snapshot || {};
+    var mute = muteButton(s, vm.connected);
     var floating = !!(s.ui && s.ui.orbDocked === false);
     return {
       primary: vm.primary, end: vm.end, mute: mute,

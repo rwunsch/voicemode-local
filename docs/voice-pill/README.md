@@ -185,9 +185,13 @@ run: a native converse turn through Claude Code, and macOS.
   that never takes focus shows no native tooltip and a tooltip would be cut off by the small
   window: the Mac wrapper reports the pointer (`pillHover`), elsewhere `mouseover` does; the
   `title` stays for Windows and Linux. The push-to-talk hint reads "tap: voice off, hold: talk".
-  **Pause mic** (Robert 2026-11-27): while listening the expanded panel adds a third button
-  between Done and Voice off (compact stays at two): it sends `pause`, which closes the mic and
-  discards what was said, voice stays on (a phone call, someone walking in).
+  **Mute mic** / **Unmute mic**: the expanded panel has a third button between the left one
+  and Voice off (compact stays at two), the Orb's Mute under the same words and command
+  (`set_mic_muted`): it keeps the microphone closed, discards what it caught, and replies still
+  play (a phone call, someone walking in). **Behaviour change (2026-11-29, Robert's review:
+  "keep Pause and one clearly named Mute"):** this button was **Pause mic**, shown only while
+  listening, which sent `pause` for that turn; it is now the persistent Mute, shown in every
+  connected state. Pause itself is unchanged. There is no setting for the old button.
   **Minimize only, Quit is in the menu** (Robert 2026-11-27, Stefan's "discoverable resume
   path"): the pill has one window button, `_`, which minimizes to the tray (Windows) or menu
   bar (Mac). The ✕ is gone: it had come to do the same as `_` (Robert: "remove the X and keep
@@ -731,7 +735,7 @@ follows.
   uses a control, Escape returns to your app (on the Mac the app that had the keyboard is
   activated again). The help lists the push-to-talk keys.
 - **Mute** closes the microphone only; replies still play. It is kept per install, across
-  sessions and a closed pill. Without the Orb: **Unmute mic** in the classic pill,
+  sessions and a closed pill. Without the Orb: **Mute mic** / **Unmute mic** in the classic panel (Unmute mic also in the compact pill while muted),
   `voicemode-switch mute off`, or the `voice_mute` tool.
 - **Docking**: the Orb sits at the screen edge. **Undock** lets you drag it; dropping it at the
   side edge of any display docks it there again, at that height.

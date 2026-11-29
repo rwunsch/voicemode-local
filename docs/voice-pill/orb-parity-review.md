@@ -14,7 +14,7 @@ from the code and fails when one has no Orb equivalent.
 | **Voice off**, not End voice, with Voice off's behaviour (no hiding); `end_voice` removed | yes | `test_voice_pill.py::test_end_voice_is_gone_and_does_nothing`, `pill_orb_model.test.mjs` "the Orb's stop is Voice off" |
 | **Wake** / **Resume voice**, not Start voice | yes | `pill_orb_model.test.mjs` "left button follows the phase" |
 | **Beeps**, not Feedback sounds | yes | `pill_orb_page.test.mjs` "the gear menu" (no old word in the Orb's markup) |
-| **Pause** and one **Mute mic** / **Unmute mic**; no Pause mic in the Orb | yes | `pill_orb_model.test.mjs` "one Mute" |
+| **Pause** and one **Mute mic** / **Unmute mic**, the same words and command in the Orb and the classic panel (the classic Pause mic was renamed to it, 2026-11-29) | yes | `pill_orb_model.test.mjs` "one Mute", `pill_model.test.mjs` "the panel's mic button is the Orb's Mute", parity test |
 | Existing words: Dock / Undock, Minimize to system tray | yes | `pill_orb_model.test.mjs` "Quit, Dock and the tray" |
 
 ## Functions that must stay reachable in the Orb
@@ -26,7 +26,7 @@ from the code and fails when one has no Orb equivalent.
 | Session name, +N waiting, the queue | status line; Voice settings, Chats | `pill_orb_model.test.mjs` "queue, waiting count" |
 | N interruptions today | Voice settings, under Interrupt by voice | same |
 | Push-to-talk hint | Keyboard controls help | `pill_orb_page.test.mjs` "the gear menu" |
-| Pause mic, or its replacement | Mute mic | parity test |
+| Mute mic / Unmute mic (classic panel) | Mute mic / Unmute mic, the same control | parity test |
 | Quit | gear, Quit pill (Windows and Mac); Windows tray menu too | `pill_orb_page.test.mjs` "the gear menu" |
 | Language, voice, Preview, Interrupt by voice, Beeps | Voice settings | parity test |
 | Appearance switch | Voice settings, Appearance: Orb / Classic | `pill_orb_page.test.mjs` "Appearance" |

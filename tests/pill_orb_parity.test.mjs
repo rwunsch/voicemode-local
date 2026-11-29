@@ -24,7 +24,7 @@ const orbJs = fs.readFileSync(path.join(UI, "orb-pill.js"), "utf8");
 const ORB_EQUIVALENT = {
   main: ["orbPrimary"], ctlPause: ["orbPrimary"],          // Pause / Done / Resume / Wake / Resume voice
   pause: ["orbEnd"], ctlMain: ["orbEnd"],                  // Voice off
-  ctlMic: ["orbMute"],                                     // Pause mic -> one Mute (Robert, 2026-11-28)
+  ctlMic: ["orbMute"],                                     // the one Mute, same words in both (Robert, 2026-11-29)
   classicUnmute: ["orbMute"],                              // Unmute mic
   voice: ["orbVoice"], language: ["orbLanguage"], preview: ["orbPreview"],
   barge: ["orbBarge"], beeps: ["orbBeeps"],
@@ -110,9 +110,14 @@ test("in every classic state the Orb shows the same words and offers the same ac
       const o = orb[spot];
       if (!o.visible || o.cmd !== b.cmd || o.text !== b.text || o.enabled !== b.enabled) gaps.push(`${tag}: ${spot} ${b.text}`);
     }
-    // Pause mic (classic, panel only while listening) -> the Orb's Mute.
-    if (vm.mic.visible && !(orb.mute.visible && orb.mute.enabled === (vm.mic.enabled && typeof s.mic_muted === "boolean"))) {
-      gaps.push(`${tag}: Pause mic has no Mute`);
+    // The classic panel's Mute and the Orb's Mute are one control: same words, command,
+    // value and state wherever the pill is connected (Robert's review, 2026-11-29).
+    if (connected) {
+      const c = vm.mic, o = orb.mute;
+      if (!c.visible || !o.visible || c.text !== o.text || c.cmd !== o.cmd || c.on !== o.on ||
+          c.enabled !== o.enabled || c.pressed !== o.pressed) {
+        gaps.push(`${tag}: Mute differs (classic ${c.visible ? c.text : "hidden"}, Orb ${o.text})`);
+      }
     }
     // Classic's Unmute mic (shown while muted) -> the Orb's Unmute mic.
     if (connected && s.mic_muted && orb.mute.text !== "Unmute mic") gaps.push(`${tag}: no Unmute mic`);

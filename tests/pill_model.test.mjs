@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import model from "../ui/pill/model.js";
 const { viewModel, VOICES, GERMAN_VOICES, LANGUAGES, nextHidden } = model;
+const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui", "pill");
 
 const snap = (o = {}) => ({
   visible: true, phase: "speaking", floor: { pid: 1, label: "a" },
@@ -616,16 +620,31 @@ test("keyboard hint says voice off, not stop", () => {
   assert.equal(mac[1].text, "voice off");
 });
 
-// Robert 2026-11-27 (1a): Pause stays reachable while you talk, in the panel only: it closes
-// the mic and throws away what was said (a phone call, someone walking in), voice stays on.
-test("listening: the panel offers Pause mic; other phases do not", () => {
-  const m = viewModel(snap({ phase: "listening" }), 0, 0).mic;
-  assert.deepEqual([m.visible, m.cmd, m.text, m.enabled], [true, "pause", "Pause mic", true]);
-  assert.match(m.hint, /discard|throw/i);
-  for (const phase of ["speaking", "paused", "working", "stopped"]) {
-    assert.equal(viewModel(snap({ phase }), 0, 0).mic.visible, false, phase);
+// Robert's review (2026-11-29): "keep Pause and one clearly named Mute". The classic panel's
+// mic button is the Orb's Mute, under the same words and the same command: it replaced Pause
+// mic (2026-11-27), so each meaning has one name in both looks. Mute also discards what the
+// mic caught across the toggle (patch_mic_mute.py), which is what Pause mic was for.
+test("the panel's mic button is the Orb's Mute: Mute mic / Unmute mic, set_mic_muted", () => {
+  for (const phase of ["listening", "speaking", "holding", "paused", "working", "idle", "stopped"]) {
+    const m = viewModel(snap({ phase, mic_muted: false }), 0, 0).mic;
+    assert.deepEqual([m.visible, m.kind, m.cmd, m.text, m.on, m.enabled],
+      [true, "mute", "set_mic_muted", "Mute mic", true, true], phase);
   }
+  const u = viewModel(snap({ phase: "mic-muted", mic_muted: true }), 0, 0).mic;
+  assert.deepEqual([u.visible, u.kind, u.text, u.on, u.pressed], [true, "unmute", "Unmute mic", false, true]);
+  assert.equal(viewModel(snap({ phase: "listening", mic_muted: undefined }), 0, 0).mic.enabled, false);  // no mute in the backend
   assert.equal(viewModel(null, null, 5).mic.visible, false);
+  assert.deepEqual(model.commandFor("set_mic_muted", snap(), u), { cmd: "set_mic_muted", on: false });
+  assert.deepEqual(model.commandFor("set_mic_muted", snap(), { on: true }), { cmd: "set_mic_muted", on: true });
+});
+
+test("no Pause mic is left in the classic pill; its button shows the model's words", () => {
+  const read = (f) => fs.readFileSync(path.join(UI, f), "utf8");
+  for (const f of ["index.html", "model.js", "app.js", "pill.css"]) {
+    assert.doesNotMatch(read(f), /Pause mic|pausemic/i, f);
+  }
+  assert.match(read("index.html"), /<span id="ctlMicText">Mute mic<\/span>/);
+  assert.match(read("app.js"), /\$\("ctlMicText"\)\.textContent = /);
 });
 
 // Robert 2026-11-27 (1b): the close button shrinks the pill to the tray / menu bar while a

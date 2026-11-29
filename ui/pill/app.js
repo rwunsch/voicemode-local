@@ -49,7 +49,10 @@
     var shown = b.visible ? b.kind : null;   // appearing counts as a change for the click guard
     if (shownKind.mic !== shown) { shownKind.mic = shown; changedAt.mic = Date.now(); }
     el.hidden = !b.visible; el.disabled = !b.enabled;
+    el.dataset.kind = b.kind || "";
     el.dataset.hint = b.hint || ""; el.title = b.hint || ""; el.setAttribute("aria-label", b.hint || b.text || "");
+    if (b.toggle) el.setAttribute("aria-pressed", String(!!b.pressed)); else el.removeAttribute("aria-pressed");
+    $("ctlMicText").textContent = b.text || "";
   }
   function setSpot(icon, ctl, ctlIcon, ctlText, b) {
     var which = icon.id === "main" ? "primary" : "end";
@@ -151,7 +154,7 @@
     // #pause and #ctlMain the right one.
     setSpot($("main"), $("ctlPause"), $("ctlPauseIcon"), $("ctlPauseText"), vm.primary);
     setSpot($("pause"), $("ctlMain"), $("ctlMainIcon"), $("ctlMainText"), vm.end);
-    setPanelOnly($("ctlMic"), vm.mic);   // Pause mic while listening, panel only
+    setPanelOnly($("ctlMic"), vm.mic);   // Mute mic / Unmute mic, panel only (the Orb's Mute)
     $("minimize").dataset.hint = vm.close.hint; $("minimize").title = vm.close.hint;
     $("minimize").setAttribute("aria-label", vm.close.hint);
     $("expand").setAttribute("aria-expanded", String(vm.mode === "expanded" || vm.mode === "docked"));
@@ -236,7 +239,7 @@
       var b = M.viewModel(snapshot, lastSeen, Date.now())[which];
       if (!b.visible || !b.enabled || !b.cmd) return;
       if (Date.now() - (changedAt[which] || 0) < M.GUARD_MS) return;
-      send(M.commandFor(b.cmd, snapshot));   // Voice off and Done name the floor they were aimed at
+      send(M.commandFor(b.cmd, snapshot, b));   // Voice off and Done name the floor; Mute its state
     };
   }
   $("main").onclick = press("primary"); $("ctlPause").onclick = press("primary");
