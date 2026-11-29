@@ -361,6 +361,62 @@ when the service then fails to start; if it starts and runs on the CPU instead, 
 until setup runs again. FELIX copies this design (`dependencies.windows.json`), so the setting has
 a general name.
 
+## Piper TTS, the German voices (added 2026-11-29)
+
+**Why.** Kokoro and Piper are wanted on every platform. WSL/Linux and native Mac had Piper;
+native Windows did not: `install.ps1` hands windows-native to `voicemode_native.py` and exits, so
+its `piper-tts` line never ran for that mode (it is gone now), and the launcher had no Piper.
+
+**What runs.** `piper-proxy.py`, the same OpenAI-compatible server as on Linux, copied into
+`runtime\services` with `services\piper-voices.json`, which lists only the installed voices
+(`p_de_thorsten`, de_DE-thorsten-high, and `p_de_eva`, de_DE-eva_k-x_low), so it never offers or
+downloads another. It is a third service of the profile (`piper`, readiness `/health` answering
+`{"status": "ok"}`), started, watched, restarted and stopped by the voice host like TTS and STT,
+on `127.0.0.1` only, on the first free port of **28900-28919**, or `VOICEMODE_NATIVE_PIPER_PORT`
+first. That range avoids 8880-8882, 2022, 9000, FELIX's 18880-18899 and 12022-12041, and our TTS
+and STT ranges. voice-mode gets `VOICEMODE_TTS_BASE_URLS` with Kokoro first, then Piper: each voice
+goes to the first server that has it. A Piper that does not start is said once
+(`Piper TTS did not start (see run\piper.log); speech uses Kokoro only.`) and the launch goes on with
+Kokoro alone.
+
+**Setup.** Setup downloads the four Piper files (pinned in `dependencies.json` with size and
+SHA-256, `"feature": "piper"`), links them into `runtime\models\piper`, imports `piper`, and
+synthesises "Kurzer Test." with each voice into a WAV in memory (nothing is played). A failure is
+`piper_check_failed: Piper voice <id> (<model>): <error>` with the way out (set up without Piper).
+`.complete.json` records `"piper": true|false`; only a runtime set up with Piper, with the setting
+on, starts it, so an older runtime still starts without it. `status` prints a `Piper TTS:` line.
+
+| Item | Bytes | How measured |
+|---|---|---|
+| `de_DE-thorsten-high.onnx` | 113,895,201 | downloaded and hashed 2026-11-29; SHA-256 equal to Hugging Face's `X-Linked-ETag` |
+| `de_DE-thorsten-high.onnx.json` | 4,875 | downloaded and hashed |
+| `de_DE-eva_k-x_low.onnx` | 20,628,813 | as thorsten-high |
+| `de_DE-eva_k-x_low.onnx.json` | 4,158 | downloaded and hashed |
+| **Models total** | **134,533,047** | sum of the four |
+| `piper_tts-1.8.0-cp39-abi3-win_amd64.whl` | 34,119,688 | PyPI's listed size; installed size on Windows not measured |
+| `pathvalidate-3.3.1-py3-none-any.whl` | 24,305 | PyPI's listed size |
+
+The models come from `huggingface.co/rhasspy/piper-voices/resolve/v1.0.0`, the files
+`piper-proxy.py` downloads on Linux. `piper-tts==1.8.0` and its one new dependency `pathvalidate`
+are a voicemode-local addition to the lock, not in FELIX's; regenerating it added only those two
+pins and changed no other.
+
+**Turning it off.** `VOICEMODE_NATIVE_PIPER=false` (the environment or `~/.voicemode/voicemode.env`;
+any other value, or none, is on), then run setup again: no Piper model is downloaded, no Piper
+service starts, and `VOICEMODE_TTS_BASE_URLS` is Kokoro's alone, as before. `install.ps1 -NoPiper`
+in windows-native runs `setup --no-piper`, which writes that line to `voicemode.env` first (written,
+not only passed, because every launch reads it too). The setting is part of the runtime digest, so
+changing it makes the runtime out of date until setup runs. There is one lock for both: with Piper
+off the piper-tts wheel is still installed (about 34 MB download), unused.
+
+**Not verified on Windows** (2026-11-29, written on Linux): that the win_amd64 wheel loads its
+bundled espeak-ng there, the setup check, the service under the voice host, and the time Piper
+needs before `/health` answers (it loads and warms up the default voice first; on Linux the warm-up
+took 4.9 s, n=1). On Linux the setup check passed with the real wheel and both models (n=1), and
+`piper-proxy.py` with the runtime's arguments answered `/health`, listed the two voices, spoke
+`p_de_eva` (200, 55,340 bytes) and refused a voice not in the file with 404 (n=1).
+`tests/test_voicemode_native_windows.py` checks the install and a German request on Windows.
+
 ## How to recreate
 
 ```powershell
