@@ -3,7 +3,8 @@
 scripts/windows/voicemode_native.py builds this profile (personal_profile) and hands it to the
 package, which starts, leases, watches and stops the processes. The values are the launcher's own
 from before Task 8, unchanged: ports 28880-28899 (TTS) and 22022-22041 (STT), never the WSL and
-Docker setup's 8880, 8881, 8882, 2022 and 9000 nor FELIX's 18880-18899 and 12022-12041; the lease
+Docker setup's 8880, 8881, 8882, 2022 and 9000 nor FELIX's 18880-18899 and 12022-12041; since
+2026-11-29 also Piper on 28900-28919 (piper=True, the default: VOICEMODE_NATIVE_PIPER); the lease
 markers `voicemode_native.py launch|serve`; the services' Job Object name, so a running install's
 job is still found; 60 s to start, 5 s to stop, a look every 3 s, at most 3 restarts in 300 s.
 
@@ -46,8 +47,9 @@ LOOPBACK = "127.0.0.1"
 
 TTS_PORTS = (28880, 28899)
 STT_PORTS = (22022, 22041)
+PIPER_PORTS = (28900, 28919)   # piper-proxy.py, the German voices; FELIX has no Piper
 FELIX_PORTS = (*range(18880, 18900), *range(12022, 12042))
-PORTS_FILE = "ports.json"   # in run_dir: {"tts": port, "stt": port}, the launcher's port settings
+PORTS_FILE = "ports.json"   # in run_dir: {"tts": port, "stt": port, "piper": port}, the launcher's port settings
 MODES_FILE = "modes.json"   # in run_dir: {"barge": mode, "ptt": mode}, the latest decision
 MODE_SETTINGS = {"barge": "VOICEMODE_VOICE_BARGE", "ptt": "VOICEMODE_PTT_ENABLED"}
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
@@ -155,8 +157,10 @@ def optional_command(kind, runtime, root=None, windows=WINDOWS):
     return command, str(script)
 
 
-def service_specs(runtime, windows=WINDOWS) -> dict:
-    """Kokoro and whisper.cpp on loopback; `--port {port}` as two arguments, so procs.owned matches."""
+def service_specs(runtime, windows=WINDOWS, piper=True) -> dict:
+    """Kokoro and whisper.cpp on loopback, and with piper piper-proxy.py (the runtime's copy, its
+    voices file listing only the installed voices); `--port {port}` as two arguments, so
+    procs.owned matches."""
     runtime = Path(runtime)
     script = runtime / "services/kokoro-onnx-server.py"
     tts = ServiceSpec([str(venv_program(runtime, "python", windows)), str(script), "--host", LOOPBACK,
@@ -170,7 +174,17 @@ def service_specs(runtime, windows=WINDOWS) -> dict:
     stt = ServiceSpec([whisper, "--host", LOOPBACK, "--port", "{port}", "-m", str(model), "-l", "auto",
                        "--inference-path", "/v1/audio/transcriptions"],
                       str(model), STT_PORTS, "/health", "whisper")
-    return {"tts": tts, "stt": stt}
+    specs = {"tts": tts, "stt": stt}
+    if piper:
+        proxy = runtime / "services/piper-proxy.py"
+        # -u: unbuffered, so its log is written as it happens (a block-buffered print looked like
+        # a silent service once, 2026-09-06).
+        specs["piper"] = ServiceSpec([str(venv_program(runtime, "python", windows)), "-u", str(proxy),
+                                      "--host", LOOPBACK, "--port", "{port}",
+                                      "--voices-file", str(runtime / "services/piper-voices.json"),
+                                      "--models-dir", str(runtime / "models/piper")],
+                                     str(proxy), PIPER_PORTS, "/health", "piper")
+    return specs
 
 
 def helper_specs(root, runtime, windows=WINDOWS) -> dict:
@@ -184,9 +198,10 @@ def helper_specs(root, runtime, windows=WINDOWS) -> dict:
 
 
 def personal_profile(root: Path, runtime: Path, *, env: dict | None = None, allow_outside: bool = False,
-                     windows: bool = WINDOWS, watch_python: str | None = None) -> HostProfile:
+                     windows: bool = WINDOWS, watch_python: str | None = None, piper: bool = True) -> HostProfile:
     """The install at root, running the runtime folder `runtime`. env is what services and helpers
-    get (the launcher passes runtime_environment + tool_selection + voice_mode_settings)."""
+    get (the launcher passes runtime_environment + tool_selection + voice_mode_settings). piper:
+    whether the Piper service is one of them (the launcher decides: setting and runtime)."""
     root, runtime = Path(root), Path(runtime)
     python = venv_program(runtime, "python", windows)
     flag = [ALLOW_FLAG] if allow_outside else []
@@ -198,7 +213,7 @@ def personal_profile(root: Path, runtime: Path, *, env: dict | None = None, allo
         python=python,
         working_dir=root / "voice-mode",
         env=allowed_env(env or {}, windows),
-        services=service_specs(runtime, windows),
+        services=service_specs(runtime, windows, piper),
         helpers=helper_specs(root, runtime, windows),
         reserved_ports=FELIX_PORTS,
         port_override=PortOverride("file", root / "run" / PORTS_FILE),
@@ -308,10 +323,16 @@ def read_mode(profile: dict, kind: str):
 def environment(profile: dict, runtime: str, ports: dict, modes: dict) -> dict:
     """The hook: see the module docstring."""
     env = {str(k): str(v) for k, v in (profile.get("env") or {}).items()}
-    for kind, name in (("tts", "VOICEMODE_TTS_BASE_URLS"), ("stt", "VOICEMODE_STT_BASE_URLS")):
+
+    def address(kind):
         port = ports.get(kind)
-        if isinstance(port, int) and not isinstance(port, bool):
-            env[name] = f"http://{LOOPBACK}:{port}/v1"
+        return f"http://{LOOPBACK}:{port}/v1" if isinstance(port, int) and not isinstance(port, bool) else None
+
+    # Kokoro first, then Piper when it runs: each voice goes to the first server that has it.
+    if address("tts"):
+        env["VOICEMODE_TTS_BASE_URLS"] = ",".join(a for a in (address("tts"), address("piper")) if a)
+    if address("stt"):
+        env["VOICEMODE_STT_BASE_URLS"] = address("stt")
     for kind, mode in modes.items():
         name = MODE_SETTINGS.get(kind)
         if name and isinstance(mode, str) and mode != "off":

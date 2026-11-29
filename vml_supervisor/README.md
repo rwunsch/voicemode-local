@@ -24,7 +24,7 @@ return shapes, what is loaded from `hook_paths`) is the module docstring of `hoo
 | `root`, `run_dir`, `runtime_dir`, `working_dir` | The install, the folder for state files (leases, state, pids, logs), the runtime the processes run from, and their working folder. |
 | `python` | The interpreter that runs the helpers and the host. |
 | `env` | The environment services and helpers get. |
-| `services` | `{"tts": ServiceSpec, "stt": ServiceSpec}`: argv (with `{port}`), ownership marker, port range, readiness path and kind (`kokoro` or `whisper`). |
+| `services` | `{"tts": ServiceSpec, "stt": ServiceSpec}`, and any further service (voicemode-local's `piper`): argv (with `{port}`), ownership marker, port range, readiness path and kind (`kokoro`, `whisper` or `piper`). |
 | `helpers` | `{"barge": HelperSpec, "ptt": HelperSpec}`: argv, marker, log, platforms, whether a mode decides it, optional status command. |
 | `reserved_ports` | Ports no range may contain, added to the stack's own (8880, 8881, 8882, 2022, 9000). |
 | `port_override` | `PortOverride`: `file` (a JSON `{kind: port}`), `env` (variable names for tts, stt) or `none`. |
@@ -70,7 +70,7 @@ Windows' process service, and the Job Object keep everything outside every chat.
 
 `HostProfile.validate()` runs at every start (`ensure`, `ensure_services`, `host_main`): both
 `tts` and `stt` present, each range `1 <= first <= last <= 65535`, no reserved port in a range,
-no two ranges overlapping, `ready_kind` one of `kokoro` and `whisper`. Any of these refuses the
+no two ranges overlapping, `ready_kind` one of `kokoro`, `whisper` and `piper`. Any of these refuses the
 start (`profile.BLOCKING`); an unknown hook name is reported and ignored.
 
 ## Entry points
@@ -152,7 +152,7 @@ Every operation returns `Result(code, detail, data)` objects instead of raising.
 | `profile_malformed` | The profile file is unreadable or not a profile. |
 | `profile_schema_unsupported` | The profile file's schema is newer than this package supports. |
 | `psutil_missing` | `psutil` is not installed (needed on Windows for process lookups and stops). |
-| `ready_kind_unknown` | A service's `ready_kind` is not `kokoro` or `whisper`; the start is refused. |
+| `ready_kind_unknown` | A service's `ready_kind` is not `kokoro`, `whisper` or `piper`; the start is refused. |
 | `restart_limit_reached` | A service died too often in the window; not restarted. |
 | `restart_port_taken` | A service died and its port is now taken; not restarted there. |
 | `resume_failed` | A suspended Windows process could not be resumed and was killed. |

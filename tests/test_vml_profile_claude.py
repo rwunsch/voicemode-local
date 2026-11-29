@@ -320,3 +320,57 @@ def test_new_helper_problems_in_helpers_json_are_said_once(fresh_said, capsys, t
     (run / "helpers.json").write_text("{not json")
     claude.helper_problems(run)   # the host may be writing it: nothing to say, nothing raised
     assert capsys.readouterr().err == ""
+
+
+# -- Piper (native Windows, 2026-11-29) -------------------------------------------
+
+WSL_PORTS = {8880, 8881, 8882, 2022, 9000}
+
+
+def test_piper_is_on_by_default_on_its_own_loopback_range(tmp_path):
+    p = _profile(tmp_path, windows=True)
+    assert set(p.services) == {"tts", "stt", "piper"}
+    piper = p.services["piper"]
+    runtime = p.runtime_dir
+    script = runtime / "services/piper-proxy.py"
+    assert piper.port_range == claude.PIPER_PORTS == (28900, 28919)
+    assert (piper.ready_path, piper.ready_kind) == ("/health", "piper")
+    assert piper.marker == str(script)
+    argv = piper.argv
+    assert argv[0] == str(p.python) and str(script) in argv
+    assert argv[argv.index("--host") + 1] == "127.0.0.1"
+    assert argv[argv.index("--port") + 1] == "{port}"
+    assert argv[argv.index("--models-dir") + 1] == str(runtime / "models/piper")
+    assert argv[argv.index("--voices-file") + 1] == str(runtime / "services/piper-voices.json")
+    assert p.validate() == []
+
+
+def test_without_piper_the_services_are_tts_and_stt_as_before(tmp_path):
+    p = _profile(tmp_path, windows=True, piper=False)
+    assert set(p.services) == {"tts", "stt"}
+    assert set(claude.service_specs(p.runtime_dir, windows=True, piper=False)) == {"tts", "stt"}
+    assert p.validate() == []
+
+
+def test_the_piper_range_collides_with_nothing():
+    piper = set(range(claude.PIPER_PORTS[0], claude.PIPER_PORTS[1] + 1))
+    assert len(piper) == 20 and min(piper) >= 1024 and max(piper) <= 65535
+    for other in (WSL_PORTS, set(claude.FELIX_PORTS), set(range(claude.TTS_PORTS[0], claude.TTS_PORTS[1] + 1)),
+                  set(range(claude.STT_PORTS[0], claude.STT_PORTS[1] + 1))):
+        assert not piper & other
+
+
+def test_the_environment_hook_lists_kokoro_then_piper(tmp_path):
+    p = _profile(tmp_path, env={"VOICEMODE_TTS_BASE_URLS": "http://127.0.0.1:28880/v1"}).to_dict()
+    out = claude.environment(p, str(tmp_path), {"tts": 28885, "stt": 22030, "piper": 28903}, {})
+    assert out["VOICEMODE_TTS_BASE_URLS"] == "http://127.0.0.1:28885/v1,http://127.0.0.1:28903/v1"
+    out = claude.environment(p, str(tmp_path), {"tts": 28885, "stt": 22030}, {})
+    assert out["VOICEMODE_TTS_BASE_URLS"] == "http://127.0.0.1:28885/v1"   # no Piper: Kokoro alone
+
+
+def test_a_profile_with_piper_survives_the_file_the_host_reads(tmp_path):
+    p = _profile(tmp_path, env={"A": "1"})
+    path = tmp_path / "host-profile.json"
+    p.to_file(path)
+    again, problems = load_profile(path)
+    assert problems == [] and again == p and "piper" in again.services

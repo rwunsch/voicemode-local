@@ -870,3 +870,27 @@ def test_a_service_that_exits_at_once_is_seen_from_its_pid(world, monkeypatch):
     exited = [r for r in results if r.code == "service_exited"]
     assert sorted(r.data["service"] for r in exited) == ["stt", "tts"]
     release(world.profile, world.connector.pid)
+
+
+@pytest.mark.parametrize("answer,ok", [
+    ({"status": "ok"}, True),
+    ({"status": "loading"}, False),
+    ({}, False),
+    ([], False),
+    ({"data": [{"id": "piper"}]}, False),
+])
+def test_piper_readiness_is_its_health_answer(monkeypatch, answer, ok):
+    """piper-proxy.py answers /health with {"status": "ok"}; check_service's default path for the
+    piper kind is /health, never Kokoro's /v1/models."""
+    asked = []
+
+    def response(url):
+        asked.append(url)
+        stream = io.BytesIO(json.dumps(answer).encode())
+        stream.status = 200
+        return stream
+    monkeypatch.setattr(services, "local_get", response)
+    assert valid_response("piper", answer) is ok
+    assert check_service("piper", 7) is ok
+    assert asked == ["http://127.0.0.1:7/health"]
+    assert valid_response("kokoro", {"status": "ok"}) is False   # Kokoro's shape is still its own
