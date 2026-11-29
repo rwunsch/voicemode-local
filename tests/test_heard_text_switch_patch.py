@@ -96,6 +96,8 @@ def test_off_still_refuses_a_bad_record(patched, tmp_path, monkeypatch):
         heard.append("nonsense", text="x", directory=tmp_path / "logs")
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="pristine heard.py imports fcntl, which Windows lacks: the reason for this patch")
 @pytest.mark.parametrize("on", [None, "true", "1", "yes", "on", ""])
 def test_on_writes_as_upstream(pristine, patched, tmp_path, monkeypatch, on):
     if on is None:
