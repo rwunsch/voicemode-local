@@ -302,7 +302,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert json.loads(json.dumps(s)) == s
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
-                      "voices_by_language", "orb", "audio_level", "playback_id", "mic_muted",
+                      "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
                       "still_listening"}
     assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
@@ -1930,3 +1930,37 @@ def test_still_listening_setting(monkeypatch, tmp_path):
         assert vp.still_after(tmp_path) == 30.0
     monkeypatch.setenv("VOICEMODE_PILL_STILL_LISTENING_S", "0")
     assert vp.still_after(tmp_path) == 0.0
+
+
+# Robert, 2026-11-29: both appearances stay; the Orb is the default; a switch in each UI's
+# settings changes it live and is kept with the pill's other UI state (save_ui). A valid
+# VOICEMODE_PILL_APPEARANCE wins over that choice and locks the switch (FELIX pins classic).
+@pytest.mark.parametrize("setting,ui,expected", [
+    (None, {}, ("orb", False)),
+    ("", {}, ("orb", False)),
+    ("", {"appearance": "classic"}, ("classic", False)),
+    ("", {"appearance": "orb"}, ("orb", False)),
+    ("", {"appearance": "rainbow"}, ("orb", False)),
+    ("classic", {"appearance": "orb"}, ("classic", True)),
+    (" ORB ", {"appearance": "classic"}, ("orb", True)),
+    ("rainbow", {"appearance": "classic"}, ("classic", False)),   # not a value: as if unset
+    ("", None, ("orb", False)),
+])
+def test_appearance_precedence(setting, ui, expected):
+    value, locked = expected
+    assert vp.appearance(setting, ui) == {"value": value, "locked": locked}
+
+
+def test_snapshot_carries_the_appearance_and_the_orb_flag():
+    s = vp.build_snapshot({}, [], {})
+    assert s["appearance"] == {"value": "orb", "locked": False} and s["orb"] is True
+    s = vp.build_snapshot({}, [], {}, appearance={"value": "classic", "locked": True})
+    assert s["appearance"] == {"value": "classic", "locked": True} and s["orb"] is False
+
+
+def test_gather_reads_the_setting_and_the_saved_choice(ctx, monkeypatch):
+    monkeypatch.delenv("VOICEMODE_PILL_APPEARANCE", raising=False)
+    st.save_ui({"appearance": "classic"}, ctx.base)
+    assert vp.pill_appearance(ctx) == {"value": "classic", "locked": False}
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    assert vp.pill_appearance(ctx) == {"value": "orb", "locked": True}

@@ -483,10 +483,30 @@ def _stuck(status) -> bool:
 STILL_LISTENING_DEFAULT = 30.0
 
 
+# The pill's two looks (Robert, 2026-11-29): the Orb by default, the classic pill on request.
+APPEARANCES = ("orb", "classic")
+APPEARANCE_DEFAULT = {"value": "orb", "locked": False}
+
+
+def appearance(setting, ui) -> dict:
+    """Which look the pill shows. A valid VOICEMODE_PILL_APPEARANCE ("orb" or "classic") wins
+    and locks the switch in the pill's settings; anything else counts as unset. Then the
+    choice saved with the pill's UI state (save_ui's "appearance"), then the Orb."""
+    pinned = (setting or "").strip().lower()
+    if pinned in APPEARANCES:
+        return {"value": pinned, "locked": True}
+    chosen = ui.get("appearance") if isinstance(ui, dict) else None
+    return {"value": chosen if chosen in APPEARANCES else "orb", "locked": False}
+
+
+def pill_appearance(ctx) -> dict:
+    return appearance(st.setting("VOICEMODE_PILL_APPEARANCE", "", ctx.home), st.load_ui(ctx.base))
+
+
 def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=False,
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
-                   german=True, ptt_listener=None, german_list=None, voices=None, orb=True,
+                   german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
                    mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
@@ -545,7 +565,9 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
         level = None
     playback_id = status.get("pill_playback_id") if phase == "speaking" else None
     return {"visible": visible, "phase": phase, "floor": floor, "sessions": rows,
-            "orb": orb, "mic_muted": mic_muted, "audio_level": level,
+            "orb": (appearance or APPEARANCE_DEFAULT)["value"] == "orb",
+            "appearance": dict(appearance or APPEARANCE_DEFAULT),
+            "mic_muted": mic_muted, "audio_level": level,
             "playback_id": playback_id if isinstance(playback_id, str) else None,
             "still_listening": bool(still),
             "voice": voice, "language": language,
@@ -668,7 +690,7 @@ def gather(ctx) -> dict:
         play={"label": play.label} if play else None, wake=wake_view(ctx), platform=platform,
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
-        orb=(st.setting("VOICEMODE_PILL_APPEARANCE", "", ctx.home) or "").lower().strip() != "classic",
+        appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home))
 
 
