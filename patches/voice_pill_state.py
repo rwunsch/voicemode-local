@@ -26,11 +26,13 @@ is ignored, so a crashed pill can never leave every voice session hanging.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import logging
 import math
 import os
+import random
 import re
 import shutil
 import socket
@@ -40,6 +42,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 _MAX_INTERRUPTION_BYTES = 64 * 1024
@@ -415,6 +419,15 @@ def touch_session(pid: int, voice: str | None = None, base=None,
     _write_json(path, s)
 
 
+def set_session_label(pid: int, label: str, base=None) -> None:
+    """The session's label now (voice_session_name), without counting as a voice turn."""
+    path = _session_path(pid, base)
+    s = _read_json(path)
+    if s and isinstance(label, str) and label and s.get("label") != label:
+        s["label"] = label
+        _write_json(path, s)
+
+
 def mark_stopped(pid: int, stopped: bool, base=None) -> None:
     """A stopped session stays listed: the pill closes only when its server exits."""
     path = _session_path(pid, base)
@@ -428,6 +441,7 @@ def unregister_session(pid: int, base=None) -> None:
     _unlink(_session_path(pid, base))
     _unlink(_barge_told_path(pid, base))  # voice again: say it again, as before
     _unlink(_helpers_told_path(pid, base))
+    _unlink(_voice_asked_path(pid, base))
 
 
 def live_sessions(base=None) -> list[dict]:
@@ -451,6 +465,7 @@ def live_sessions(base=None) -> list[dict]:
                 take_stop(pid, base)
                 _unlink(_barge_told_path(pid, base))
                 _unlink(_helpers_told_path(pid, base))
+                _unlink(_voice_asked_path(pid, base))
             continue
         out.append({k: s.get(k) for k in
                     ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")})
@@ -600,13 +615,19 @@ def _override_path(pid, base) -> Path:
     return _base(base) / f"override-{int(pid)}.json"
 
 
-def set_override(pid: int, voice: str | None, language: str | None, base=None) -> None:
+def set_override(pid: int, voice: str | None, language: str | None, base=None,
+                 assigned: str | None = None, ask: bool = False) -> None:
     """Recorded with the process start, so a reused pid cannot inherit the choice: voice_stop
-    unregisters the session but leaves the override, and the session may come back."""
+    unregisters the session but leaves the override, and the session may come back.
+
+    assigned="random" marks a voice the server picked (per chat), ask=True that the session
+    should ask the user once whether it suits; a choice the user makes is written without
+    them. get_override returns voice and language only."""
     path = _override_path(pid, base)
     data = {k: v for k, v in (("voice", voice), ("language", language)) if v}
     if data:
-        _write_json(path, {**data, "start": process_start(pid)})
+        extra = {"assigned": assigned, "ask": bool(ask)} if assigned else {}
+        _write_json(path, {**data, **extra, "start": process_start(pid)})
     else:
         _unlink(path)
 
@@ -920,7 +941,8 @@ def result_note(pid: int, base=None, already: str = "") -> str:
     note = language_note(pid, base) + _KEPT_NOTES.pop(pid, "")
     if _read_json(_session_path(pid, base)).get("stopped") and STOPPED_MESSAGE not in already:
         note += "\n\n" + STOPPED_MESSAGE
-    return note + _barge_note_once(pid, base) + _helpers_note_once(pid, base)
+    return (note + _barge_note_once(pid, base) + _helpers_note_once(pid, base)
+            + _voice_question_once(pid, base))
 
 
 # -- entering a voice turn --------------------------------------------------
@@ -973,9 +995,12 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
     Returns a message for the agent if this session was stopped, else None.
     """
     began = time.time()
-    voice = effective_voice(pid, voice, base)
     current = _read_json(_session_path(pid, base))
-    if not current or current.get("start") != process_start(pid):
+    first_turn = not current or current.get("start") != process_start(pid)
+    if first_turn:
+        await _assign_at_start(pid, voice, base)  # per chat: before the voice is resolved
+    voice = effective_voice(pid, voice, base)
+    if first_turn:
         # Before registering: is anyone else still here? If not, voice restarts from scratch.
         if not any(s["pid"] != pid for s in live_sessions(base)):
             set_pill_closed(False, base)
@@ -1001,6 +1026,267 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
         return STOPPED_MESSAGE
     mark_stopped(pid, False, base)
     return None
+
+
+# -- per-chat voices and names (2026-11-29) -----------------------------------
+# docs/voice-pill/per-chat-interface.md, decided by Robert. VOICEMODE_VOICE_PER_CHAT (default
+# true): the first live session keeps the default voice (or the pill's last pick); each new
+# session gets a random voice of its language that no other live session uses, stored in its
+# own override (assigned="random"), and asks the user once whether it suits. Each session's
+# name is spoken before its first spoken turn and whenever another session spoke last; the
+# last speaker is a file under the base dir, because every chat has its own voice server.
+# Off: one voice for all and no names, as before.
+
+VOICE_PER_CHAT_SETTING = "VOICEMODE_VOICE_PER_CHAT"
+LOCAL_TTS_HOSTS = ("127.0.0.1", "localhost")
+POOL_TIMEOUT_S = 1.0
+POOL_CACHE_S = 60.0
+VOICE_POOL = None   # callable(home) -> {language: [voice ids]}: replaces the local servers' list
+_POOL_CACHE = {}    # VOICEMODE_TTS_BASE_URLS value -> (monotonic time, {language: [ids]})
+_VOICE_LANGUAGES = None
+VOICE_QUESTION = ("This chat was given the voice {voice} ({language}) at random, so that each "
+                  "chat sounds different. Ask the user once, in a few words, whether this voice "
+                  "is good or another random one should be picked; to change it, call the "
+                  "voice_session_voice tool with \"random\" or a voice id.")
+
+
+def voice_per_chat(home=None) -> bool:
+    """VOICEMODE_VOICE_PER_CHAT: on unless false, 0, no or off."""
+    return _setting_on(VOICE_PER_CHAT_SETTING, home)
+
+
+def _voice_languages():
+    """The voice_languages module (beside this file, or in the package), or None."""
+    global _VOICE_LANGUAGES
+    if _VOICE_LANGUAGES is None:
+        _VOICE_LANGUAGES = False
+        try:
+            if __package__:
+                from . import voice_languages as mod
+            else:
+                path = Path(__file__).with_name("voice_languages.py")
+                spec = importlib.util.spec_from_file_location("_vml_voice_languages_pool", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+            _VOICE_LANGUAGES = mod
+        except Exception:  # noqa: BLE001 - no table: no voices known, nothing assigned
+            _warn_once("per-chat voice: voice_languages not found; no voice is assigned")
+    return _VOICE_LANGUAGES or None
+
+
+def _fetch_voices(url):
+    """The JSON a local TTS server answers at url, without any proxy."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=POOL_TIMEOUT_S) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def voice_pool(home=None) -> dict:
+    """{language: [voice ids]} the local TTS servers in VOICEMODE_TTS_BASE_URLS list, in server
+    order. Only 127.0.0.1 / localhost endpoints are asked: a cloud voice is never assigned. A
+    server that is down is skipped; a non-empty answer is kept for POOL_CACHE_S."""
+    if VOICE_POOL is not None:
+        return VOICE_POOL(home)
+    raw = setting("VOICEMODE_TTS_BASE_URLS", "", home) or ""
+    hit = _POOL_CACHE.get(raw)
+    if hit is not None and time.monotonic() - hit[0] < POOL_CACHE_S:
+        return {k: list(v) for k, v in hit[1].items()}
+    languages = _voice_languages()
+    out = {}
+    for item in raw.split(","):
+        item = item.strip()
+        try:
+            host = urllib.parse.urlsplit(item).hostname
+        except ValueError:
+            continue
+        if host not in LOCAL_TTS_HOSTS or languages is None:
+            continue
+        try:
+            pairs = languages.voice_pairs(_fetch_voices(item.rstrip("/") + "/audio/voices"))
+        except Exception:  # noqa: BLE001 - one server's trouble must not stop the rest
+            continue
+        for voice, language in pairs:
+            ids = out.setdefault(language, [])
+            if voice not in ids:
+                ids.append(voice)
+    if out:
+        _POOL_CACHE[raw] = (time.monotonic(), out)
+    return {k: list(v) for k, v in out.items()}
+
+
+def voices_in_use(base=None, exclude=None) -> dict:
+    """{voice: pid} of the live sessions other than exclude: each one's override (assigned or
+    chosen), else the voice its last turn spoke with."""
+    out = {}
+    for s in live_sessions(base):
+        if s["pid"] == exclude:
+            continue
+        voice = get_override(s["pid"], base).get("voice") or s.get("voice")
+        if voice:
+            out.setdefault(voice, s["pid"])
+    return out
+
+
+def pick_voice(pool, in_use, current=None, fallback=False):
+    """A random voice of pool that is not in use and not current; with fallback and none free,
+    a random one of pool (a language with one voice gives that voice). None when nothing fits."""
+    free = [v for v in pool if v not in in_use and v != current]
+    if free:
+        return random.choice(free)
+    return random.choice(list(pool)) if fallback and pool else None
+
+
+@contextlib.contextmanager
+def _pick_lock(base, wait_s=1.0, stale_s=10.0):
+    """Two sessions starting together must not pick the same free voice. A directory made
+    atomically on every system; one older than stale_s is left over from a crash. After
+    wait_s it goes on without the lock: a shared voice is better than a lost turn."""
+    path = _base(base) / "voice_pick.lock"
+    deadline = time.monotonic() + wait_s
+    got = False
+    while True:
+        try:
+            os.mkdir(path)
+            got = True
+            break
+        except FileExistsError:
+            try:
+                if time.time() - path.stat().st_mtime > stale_s:
+                    os.rmdir(path)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        except OSError:
+            break
+    try:
+        yield
+    finally:
+        if got:
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+
+
+def session_voice(pid, base=None, home=None):
+    """(voice, language) the session speaks: its choice in force (override, else the pill's
+    last pick), else its last turn's voice, else the install's default."""
+    choice = pill_choice(pid, base, home)
+    voice = choice.get("voice") or _read_json(_session_path(pid, base)).get("voice") or _install_default()
+    return voice, choice.get("language") or _language_from_id(voice)
+
+
+def assign_voice(pid, voice, base=None, home=None):
+    """A new session's random voice: of the language of its choice in force, else of the voice
+    it was called with; not used by another live session. Stored as its override, marked to ask
+    once when the language has more than one voice. Nothing when per chat is off, the session
+    already has an override (the user's choice wins), or no local voice speaks its language."""
+    if not voice_per_chat(home) or get_override(pid, base):
+        return None
+    choice = pill_choice(pid, base, home)
+    language = choice.get("language") or _language_from_id(
+        choice.get("voice") or voice or _install_default())
+    if not language:
+        return None
+    pool = voice_pool(home).get(language) or []
+    if not pool:
+        return None
+    with _pick_lock(base):
+        pick = pick_voice(pool, voices_in_use(base, exclude=pid), fallback=True)
+        if pick:
+            set_override(pid, pick, choice.get("language"), base, assigned="random", ask=len(pool) > 1)
+    return pick
+
+
+def reroll_voice(pid, base=None, home=None, pool=None):
+    """Another random free voice of the session's language, kept as its override (no question:
+    the user asked for it). None, and nothing changed, when no other voice is free."""
+    voice, language = session_voice(pid, base, home)
+    ids = (pool if pool is not None else voice_pool(home)).get(language) or []
+    with _pick_lock(base):
+        pick = pick_voice(ids, voices_in_use(base, exclude=pid), current=voice)
+        if pick:
+            set_override(pid, pick, pill_choice(pid, base, home).get("language"), base,
+                         assigned="random", ask=False)
+    return pick
+
+
+async def _assign_at_start(pid, voice, base):
+    """At a session's first turn, unless it is the only live session: a random voice. Never
+    allowed to cost the turn."""
+    try:
+        if not voice_per_chat():
+            return
+        if not any(s["pid"] != pid for s in live_sessions(base)):
+            return  # the first live session keeps the default voice, or the last pick
+        await asyncio.to_thread(assign_voice, pid, voice, base)
+    except Exception as e:  # noqa: BLE001
+        _warn_once(f"per-chat voice: could not assign a voice: {e}")
+
+
+def _voice_asked_path(pid, base) -> Path:
+    return _sub(base, "voice_asked") / str(int(pid))
+
+
+def _voice_question_once(pid: int, base) -> str:
+    """The one-time question about a randomly assigned voice, kept like the barge notice: a
+    marker holding the session's start token."""
+    if not voice_per_chat() or not get_override(pid, base):
+        return ""
+    data, status = _read_json_state(_override_path(pid, base))
+    if status != "ok" or data.get("assigned") != "random" or data.get("ask") is not True:
+        return ""
+    s = _read_json(_session_path(pid, base))
+    if not s:
+        return ""
+    token = json.dumps(s.get("start"))
+    marker = _voice_asked_path(pid, base)
+    try:
+        if _read_policy(marker).decode("utf-8", "replace") == token:
+            return ""
+    except OSError:
+        pass
+    _write_atomic(marker, token)
+    voice = data.get("voice")
+    language = data.get("language") or _language_from_id(voice) or "its language"
+    return "\n\n" + VOICE_QUESTION.format(voice=voice, language=language)
+
+
+def _last_speaker_path(base) -> Path:
+    return _base(base) / "last_speaker.json"
+
+
+def name_prefix(pid: int, base=None) -> str:
+    """"<name>: " to say before this session's message when its name is due: it has not spoken
+    since another session did (or ever). The name is its label (the resolved session name). ""
+    when per chat is off or the session is not registered."""
+    if not voice_per_chat():
+        return ""
+    s = _read_json(_session_path(pid, base))
+    label = s.get("label") if s else None
+    if not isinstance(label, str):
+        return ""
+    last = _read_json(_last_speaker_path(base))
+    if last and last.get("pid") == s.get("pid") and last.get("start") == s.get("start"):
+        return ""
+    name = " ".join(label.split())[:64].rstrip(" :.,;")
+    return f"{name}: " if name else ""
+
+
+def mark_spoken(pid: int, base=None) -> None:
+    """This session spoke last (after a spoken turn). Written only when it changes."""
+    if not voice_per_chat():
+        return
+    s = _read_json(_session_path(pid, base))
+    if not s:
+        return
+    record = {"pid": int(pid), "start": s.get("start")}
+    path = _last_speaker_path(base)
+    if _read_json(path) != record:
+        _write_json(path, record)
 
 
 # -- interruptions (append-only log of timestamps) --------------------------

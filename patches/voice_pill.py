@@ -507,7 +507,8 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
                    german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
-                   mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None) -> dict:
+                   mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None,
+                   voice_per_chat=True) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -551,13 +552,24 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             state, pos = "waiting", positions[pid]
         else:
             state, pos = "working", None
-        rows.append({"pid": pid, "label": s.get("label"), "state": state, "position": pos})
+        # Per chat (docs/voice-pill/per-chat-interface.md): the voice it speaks, and its language.
+        own = overrides.get(pid, {}).get("voice") or s.get("voice")
+        rows.append({"pid": pid, "label": s.get("label"), "state": state, "position": pos,
+                     "voice": own,
+                     "language": overrides.get(pid, {}).get("language") or language_from_id(own)})
     voice = language = None
     if floor:
         voice = _floor_voice(floor, is_holder, sessions, conch, overrides)
         language = overrides.get(floor["pid"], {}).get("language")
+        floor = {**floor, "voice": voice, "language": language or language_from_id(voice)}
     voice = voice or default_voice          # nobody has chosen: the configured default
     language = language or voice_language(voice)
+    in_use = {}
+    for row in rows:
+        if row["voice"]:
+            in_use.setdefault(row["voice"], row["pid"])
+    choices = [{"id": v, "in_use_by": in_use.get(v)}
+               for v in (voices or {}).get((floor or {}).get("language") or language, [])]
     platform = platform or detect_platform()
     levels = status.get("pill_levels")
     level = levels.get(phase) if isinstance(levels, dict) and phase in ("speaking", "listening") else None
@@ -577,7 +589,8 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             "play": play, "wake": wake, "german_available": bool(german),
             "german_voices": list(german_list) if german_list is not None else list(GERMAN_VOICES),
             "ptt": (platform != "mac") if ptt_listener is None else bool(ptt_listener),
-            "voices_by_language": dict(voices or {})}
+            "voices_by_language": dict(voices or {}),
+            "voice_per_chat": bool(voice_per_chat), "voice_choices": choices}
 
 
 def _barge_enabled(home) -> bool:
@@ -691,7 +704,7 @@ def gather(ctx) -> dict:
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
-        still_after_s=still_after(ctx.home))
+        still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
 
 
 STILL_LISTENING_SETTING = "VOICEMODE_PILL_STILL_LISTENING_S"
@@ -1027,6 +1040,12 @@ def handle_command(msg, ctx=None):
                     change["voice"] = (GERMAN_VOICE if msg[key] == "German" else
                                        default if voice_language(default) == "English" else st.FALLBACK_VOICE)
             _set_override(ctx, floor, **change)
+    elif cmd == "random_voice":
+        # Per chat: another random free voice of the floor's language; a no-op when none is free.
+        floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
+                          st._read_json(ctx.base / "last_floor.json"))
+        if floor:
+            st.reroll_voice(floor["pid"], ctx.base, ctx.home, pool=voices_by_language(ctx.home, wait=False))
     elif cmd in ("wake", "play"):   # "play" is the old name; keep it working
         if sw is not None:
             _play(ctx)

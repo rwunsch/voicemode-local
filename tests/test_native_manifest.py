@@ -139,11 +139,22 @@ ORB_STEP_LINES = [f'    {{"copy": "../{path}", "to": "{path}"}},\n'.encode() for
 ORB_PATCHES = [("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
                                        "streaming.py", "audio_player.py", "core.py"]),
                ("patch_mic_mute.py", ["tools/converse.py"])]
+# Per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29): two converse steps, in both lists,
+# after the Orb's.
+PER_CHAT_LINES = [
+    b'    {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},\n',
+    b'    {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session\'s name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},\n',
+]
+PER_CHAT_PATCHES = [("patch_session_label_override.py", ["tools/converse.py"]),
+                    ("patch_spoken_name.py", ["tools/converse.py"])]
+ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
-    "manifest.json": {"step_lines": ORB_STEP_LINES, "patches": ORB_PATCHES, "copies": ORB_COPIES,
-                      "edits": [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES, "patches": ORB_PATCHES, "copies": ORB_COPIES,
-                              "edits": [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]},
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES,
+                      "patches": ORB_PATCHES + PER_CHAT_PATCHES, "copies": ORB_COPIES,
+                      "edits": ORB_EDITS},
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES,
+                              "patches": ORB_PATCHES + PER_CHAT_PATCHES, "copies": ORB_COPIES,
+                              "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

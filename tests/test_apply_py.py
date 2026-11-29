@@ -130,6 +130,9 @@ INTENDED_SINCE_BASELINE: list = [
     ("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
                             "streaming.py", "audio_player.py", "core.py"], "(voice orb)"),
     ("patch_mic_mute.py", ["tools/converse.py"], "(mic mute)"),
+    # per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29)
+    ("patch_session_label_override.py", ["tools/converse.py"], "(session label override)"),
+    ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = [
