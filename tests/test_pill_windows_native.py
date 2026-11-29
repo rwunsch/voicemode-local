@@ -211,5 +211,8 @@ def test_native_mode_without_a_backend_is_refused_and_never_falls_to_wsl(tmp_pat
 def test_csharp_never_starts_wsl_for_a_native_start():
     # The script refuses native mode without -BackendExe before Run; Run itself decides
     # native by a non-empty exe, so the two agree only with that refusal in place.
-    assert re.search(r'if \(\$Native -and -not \$BackendExe\) \{ Refuse "native mode needs -BackendExe', TEXT)
+    # -CompileOnly may skip the refusal only because it exits before Run (compile check, PR #8).
+    assert re.search(r'if \(\$Native -and -not \$BackendExe( -and -not \$CompileOnly)?\) \{ Refuse "native mode needs -BackendExe', TEXT)
+    if "-and -not $CompileOnly) { Refuse" in TEXT:
+        assert TEXT.index('if ($CompileOnly) { Write-Output "Voice Pill C# compiled"; exit 0 }') < TEXT.index("[VmlPill]::Run(")
     assert TEXT.index("native mode needs -BackendExe") < TEXT.index("if ($PrintNames)")
