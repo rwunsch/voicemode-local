@@ -1196,6 +1196,25 @@ def voices_in_use(base=None, exclude=None) -> dict:
     return out
 
 
+def keep_other_chats(exclude, base=None, home=None) -> None:
+    """Per chat, before the pill writes a new last choice: every other live session without an
+    override of its own follows the last choice, so a pick made for one chat would move them
+    too (review, 2026-11-29). Each is given an override holding what it follows now (the old
+    last choice, else the voice its last turn spoke with, else the install's default), marked
+    assigned="kept". A session
+    not registered yet is left alone: a new chat's first turn still takes the remembered
+    choice (#1901). Off per chat: nothing, one voice for all."""
+    if not voice_per_chat(home):
+        return
+    for s in live_sessions(base):
+        if s["pid"] == exclude or get_override(s["pid"], base):
+            continue
+        now = pill_choice(s["pid"], base, home)
+        voice = now.get("voice") or s.get("voice") or _install_default()
+        if voice or now.get("language"):
+            set_override(s["pid"], voice, now.get("language"), base, assigned="kept")
+
+
 def pick_voice(pool, in_use, current=None, fallback=False):
     """A random voice of pool that is not in use and not current; with fallback and none free,
     a random one of pool (a language with one voice gives that voice). None when nothing fits."""

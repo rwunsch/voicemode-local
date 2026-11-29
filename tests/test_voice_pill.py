@@ -434,7 +434,9 @@ def test_set_voice_and_language_apply_to_floor_only(ctx, child):
     vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
     # German never keeps an English voice: the voice moves with the language
     assert st.get_override(child.pid, ctx.base) == {"voice": "dm_martin", "language": "German"}
-    assert st.get_override(os.getpid(), ctx.base) == {}
+    # The other session keeps the voice it spoke (per chat it is pinned, review 2026-11-29)
+    assert st.effective_voice(os.getpid(), None, ctx.base) == st._install_default()
+    assert st.language_note(os.getpid(), ctx.base) == ""
     s = vp.gather(ctx)
     assert (s["voice"], s["language"]) == ("dm_martin", "German")
     vp.handle_command({"cmd": "set_language", "language": ""}, ctx)

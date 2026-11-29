@@ -817,8 +817,10 @@ def _set_override(ctx, floor, **change):
     cur.update(change)
     st.set_override(floor["pid"], cur.get("voice"), cur.get("language"), ctx.base)
     # Also the machine's last choice: a new chat's first call resolves its voice before this
-    # pill (started by that call) can send anything (FELIX-MAC, 2026-11-18).
+    # pill (started by that call) can send anything (FELIX-MAC, 2026-11-18). Per chat, the
+    # other live chats are kept on their voice first: the pick is for this chat only.
     try:
+        st.keep_other_chats(floor["pid"], ctx.base, ctx.home)
         st.set_last_choice(cur.get("voice"), cur.get("language"), ctx.base)
     except OSError as e:
         print(f"voice_pill: could not remember the choice: {e}", file=sys.stderr, flush=True)

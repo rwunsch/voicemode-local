@@ -205,3 +205,46 @@ def test_random_voice_in_the_pill_uses_the_pills_filter(ctx, other, monkeypatch,
         (d / "models" / "kokoro-de-martin" / name).write_bytes(b"x")
     vp.handle_command({"cmd": "random_voice"}, ctx)
     assert st.get_override(PID, ctx.base)["voice"] == "dm_martin"
+
+
+# -- a pick for one chat changes only that chat (review, 2026-11-29) ----------------------------
+# _set_override also writes the machine's last choice, and a session without an override of its
+# own follows the last choice: a pick made for B moved A's voice. Per chat, the live sessions
+# without an override are now kept on the voice they speak before the last choice is written.
+
+def test_a_pick_for_one_chat_leaves_another_chats_voice(ctx, other):
+    st.register_session(other, "a", "af_sky", ctx.base)        # A: no override, speaks af_sky
+    _floor(ctx, "am_puck")
+    st.set_override(PID, "am_puck", None, ctx.base, assigned="random")   # B: its random voice
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    assert st.effective_voice(PID, None, ctx.base) == "bf_emma"
+    assert st.effective_voice(other, None, ctx.base) == "af_sky"
+    assert st.effective_voice(other, "af_sky", ctx.base) == "af_sky"
+
+
+def test_a_pinned_chat_keeps_the_old_remembered_choice(ctx, other):
+    st.set_last_choice("am_puck", "English", ctx.base)         # A follows this now
+    st.register_session(other, "a", "am_puck", ctx.base)
+    _floor(ctx, "bf_emma")
+    st.set_override(PID, "bf_emma", None, ctx.base, assigned="random")
+    vp.handle_command({"cmd": "set_voice", "voice": "af_sky"}, ctx)
+    assert st.effective_voice(other, None, ctx.base) == "am_puck"
+    assert "Write your next messages in English." in st.language_note(other, ctx.base)
+
+
+def test_after_a_pick_a_new_chat_still_starts_with_the_remembered_choice(ctx, other):
+    """#1901 / FELIX-MAC 2026-11-18: the remembered choice serves a NEW chat's first turn."""
+    st.register_session(other, "a", "af_sky", ctx.base)
+    _floor(ctx, "am_puck")
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    new = 999999                                               # not registered, no override
+    assert st.pill_choice(new, ctx.base, ctx.home) == {"voice": "bf_emma"}
+
+
+def test_per_chat_off_a_pick_still_moves_every_chat(ctx, other, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_VOICE_PER_CHAT", "false")
+    st.register_session(other, "a", "af_sky", ctx.base)
+    _floor(ctx, "am_puck")
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    assert st.get_override(other, ctx.base) == {}
+    assert st.effective_voice(other, None, ctx.base) == "bf_emma"   # one voice for all, as before
