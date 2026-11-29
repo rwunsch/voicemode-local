@@ -141,3 +141,12 @@ test("voice menu: an older backend without the per-chat fields degrades to today
   const off = snap({ voice_per_chat: false, voice_choices: [{ id: "af_sky", in_use_by: null }] });
   assert.equal(voiceMenu(viewModel(off, 0, 0), off).another.visible, false);
 });
+
+test("commandFor: Voice off and Done name the floor session they were aimed at; others do not", () => {
+  const s = snap({ floor: { pid: 7, label: "a" } });
+  assert.deepEqual(model.commandFor("stop", s), { cmd: "stop", pid: 7 });
+  assert.deepEqual(model.commandFor("done", s), { cmd: "done", pid: 7 });
+  assert.deepEqual(model.commandFor("pause", s), { cmd: "pause" });
+  assert.deepEqual(model.commandFor("wake", s), { cmd: "wake" });
+  assert.deepEqual(model.commandFor("stop", snap({ floor: null })), { cmd: "stop" });
+});
