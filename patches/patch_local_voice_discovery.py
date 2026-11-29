@@ -16,8 +16,9 @@ What it changes
 ===============
 provider_discovery.py, appended at the end:
 * endpoint_voice_listing(url): GET {url}/audio/voices, synchronously, with a 2 s timeout
-  (VOICE_LISTING_TIMEOUT); the ids from {"voices": [...]} or a bare list, items either ids or
-  {"id": ...}, as _discover_voices reads them. Remembered per endpoint: an answer for 300 s
+  (VOICE_LISTING_TIMEOUT); the ids from {"voices": [...]} or a bare list, as _discover_voices
+  reads them, or from {"data": [...]} (OpenAI-style; our Kokoro servers before 79fa5ef), items
+  either ids or {"id": ...}. Remembered per endpoint: an answer for 300 s
   (VOICE_LISTING_TTL), no answer for 30 s (VOICE_LISTING_RETRY), so an endpoint that is down
   costs one short wait, and one that starts later is found.
 * endpoint_lists_voice(name): does a configured TTS endpoint other than OpenAI and Cartesia
@@ -58,10 +59,14 @@ _voice_listings: Dict[str, tuple] = {}   # url -> (time.monotonic(), frozenset o
 
 
 def _voice_ids(data) -> Optional[List[str]]:
-    """Voice ids from a /audio/voices answer, read as _discover_voices reads it:
-    {"voices": [...]} or a bare list, each item an id or {"id": ...}. None otherwise."""
+    """Voice ids from a /audio/voices answer: {"voices": [...]} or a bare list, as
+    _discover_voices reads it, and also {"data": [...]}, the OpenAI-style list (our Kokoro
+    servers before 79fa5ef send only that). "voices" wins when both are lists. Each item an
+    id or {"id": ...}. None otherwise."""
     if isinstance(data, dict) and isinstance(data.get("voices"), list):
         items = data["voices"]
+    elif isinstance(data, dict) and isinstance(data.get("data"), list):
+        items = data["data"]
     elif isinstance(data, list):
         items = data
     else:

@@ -68,7 +68,8 @@ This change asks the endpoints, but only when it has to. When a name is not in
 `provider_discovery.endpoint_lists_voice(name)`. That function asks each configured TTS
 endpoint other than OpenAI and Cartesia for `GET {base_url}/audio/voices`, reading the answer
 the same way `_discover_voices()` does (`{"voices": [...]}` or a bare list, items either ids or
-`{"id": ...}`), and says whether any of them lists the name.
+`{"id": ...}`), and also the OpenAI-style `{"data": [...]}` (`"voices"` wins when both are
+lists), and says whether any of them lists the name.
 
 - **No change for known voices.** A voice in the seed resolves exactly as before, with no
   network call.
@@ -105,7 +106,8 @@ xx_nonexistent   -> Unresolvable: ...
 (The other four lines are unchanged.) Note for us, not for the PR: dm_martin stayed refused in
 that run because the two Kokoro servers then running on :8880 and :8882 were started on
 2026-11-28, before our kokoro-onnx-server.py added the `"voices"` key next to `"data"`
-(79fa5ef, 2026-11-29); they answered `{"object": "list", "data": [...]}` only, which neither
-upstream's `_discover_voices` nor this change reads. With a restarted server the unit tests'
-`{"voices": [...]}` case applies (not re-run live). Whether the PR should also read the OpenAI
-list shape (`"data"`) is a question for the maintainer.
+(79fa5ef, 2026-11-29); they answered `{"object": "list", "data": [...]}` only, which
+upstream's `_discover_voices` does not read. Since B3 (2026-11-29) our patch also reads
+`"data"`; re-run live against the same two servers, dm_martin resolves (n=1). Whether the PR
+should read the OpenAI list shape too, or leave it to `_discover_voices`' two shapes, is a
+question for the maintainer; the PR text above says it does.

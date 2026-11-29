@@ -193,15 +193,35 @@ def test_a_truly_unknown_voice_still_raises(make_package, endpoints):
 
 
 @pytest.mark.parametrize("body", [{"voices": ["p_de_thorsten"]}, ["p_de_thorsten"],
-                                  [{"id": "p_de_thorsten"}], PIPER], ids=["voices", "list", "list-of-ids", "ours"])
-def test_both_listing_shapes(make_package, endpoints, body):
+                                  [{"id": "p_de_thorsten"}], PIPER, {"data": [{"id": "p_de_thorsten"}]}],
+                         ids=["voices", "list", "list-of-ids", "ours", "data-only"])
+def test_every_listing_shape(make_package, endpoints, body):
     vp, _ = make_package([endpoints.url("piper", body=body)])
     assert _resolves(vp, "p_de_thorsten")[0] == "provider"
 
 
-@pytest.mark.parametrize("body", [{"data": [{"id": "p_de_thorsten"}]}, {"voices": "p_de_thorsten"}, "nonsense",
+# Our Kokoro servers started before 79fa5ef answer {"object": "list", "data": [...]} only, as
+# OpenAI-style servers do (the two running here on 2026-11-29 did). Their voices resolve too.
+KOKORO_DATA_ONLY = {"object": "list", "data": [{"id": "af_sky", "language": "en"},
+                                               {"id": "dm_martin", "language": "de", "language_name": "German"}]}
+
+
+def test_a_server_answering_with_data_only_resolves_its_voices(make_package, endpoints):
+    vp, _ = make_package([endpoints.url("kokoro", body=KOKORO_DATA_ONLY)])
+    assert _resolves(vp, "dm_martin")[0] == "provider"
+    with pytest.raises(vp.Unresolvable):
+        vp.resolve_voice("xx_nonexistent")
+
+
+def test_voices_wins_over_data_when_both_are_lists(make_package, endpoints):
+    vp, _ = make_package([endpoints.url("piper", body={"voices": ["p_de_eva"], "data": [{"id": "p_de_thorsten"}]})])
+    assert _resolves(vp, "p_de_eva")[0] == "provider"
+    assert _resolves(vp, "p_de_thorsten") == "Unresolvable"
+
+
+@pytest.mark.parametrize("body", [{"data": "p_de_thorsten"}, {"voices": "p_de_thorsten"}, "nonsense",
                                   {"voices": [{"name": "p_de_thorsten"}, 7, None]}],
-                         ids=["data-only", "voices-string", "string", "no-ids"])
+                         ids=["data-string", "voices-string", "string", "no-ids"])
 def test_an_odd_answer_changes_nothing(make_package, endpoints, body):
     vp, _ = make_package([endpoints.url("piper", body=body)])
     assert _resolves(vp, "p_de_thorsten") == "Unresolvable"
