@@ -398,16 +398,22 @@ def _session_path(pid, base) -> Path:
     return _sub(base, "sessions") / f"{int(pid)}.json"
 
 
-def register_session(pid: int, label: str, voice: str | None, base=None) -> None:
+_UNSET = object()
+
+
+def register_session(pid: int, label: str, voice: str | None, base=None, own=_UNSET) -> None:
+    """own: the voice the session passed itself (per chat; None for none or the install's
+    default), recorded as "own_voice" only when given."""
     _write_json(_session_path(pid, base), {
         "pid": int(pid), "label": label, "voice": voice,
         **_identity(pid), "started_at": time.time(),
         "last_voice_at": None,
+        **({} if own is _UNSET else {"own_voice": own}),
     })
 
 
 def touch_session(pid: int, voice: str | None = None, base=None,
-                  label: str | None = None) -> None:
+                  label: str | None = None, own=_UNSET) -> None:
     path = _session_path(pid, base)
     s = _read_json(path)
     if not s:
@@ -417,7 +423,15 @@ def touch_session(pid: int, voice: str | None = None, base=None,
         s["voice"] = voice
     if label is not None:
         s["label"] = label
+    if own is not _UNSET:
+        s["own_voice"] = own
     _write_json(path, s)
+
+
+def own_voice(pid: int, base=None) -> str | None:
+    """The voice the session passed itself on its last turn (per chat), else None."""
+    voice = _read_json(_session_path(pid, base)).get("own_voice")
+    return voice if isinstance(voice, str) and voice else None
 
 
 def set_session_label(pid: int, label: str, base=None) -> None:
@@ -801,14 +815,31 @@ def get_last_choice(base=None) -> dict:
     return {k: data[k] for k in ("voice", "language") if isinstance(data.get(k), str) and data[k]}
 
 
-def pill_choice(pid: int, base=None, home=None) -> dict:
-    """This session's override; without one, the pill's last choice (unless
-    VOICEMODE_PILL_REMEMBER_LAST=false). The one resolver for the voice, the language note,
-    the speech-recognition language, the window and a partial change in the pill."""
+def _choice(pid, base, home, own: bool) -> dict:
+    """own: per chat, the session passes a voice of its own (Robert, 2026-11-29). Then only a
+    choice made for it counts: an override kept for it by keep_other_chats (a copy of what it
+    followed) is not, and the pill's last choice is not."""
     override = get_override(pid, base)
+    if own:
+        kept = override and _read_json(_override_path(pid, base)).get("assigned") == "kept"
+        return {} if kept else override
     if override or not _setting_on(REMEMBER_LAST_SETTING, home):
         return override
     return get_last_choice(base)
+
+
+def pill_choice(pid: int, base=None, home=None) -> dict:
+    """This session's override; without one, the pill's last choice (unless
+    VOICEMODE_PILL_REMEMBER_LAST=false). Per chat, a session that passed a voice of its own on
+    its last turn follows only a choice made for it, never the last choice. The one resolver
+    for the voice, the language note, the speech-recognition language, the window and a
+    partial change in the pill."""
+    return _choice(pid, base, home, voice_per_chat(home) and own_voice(pid, base) is not None)
+
+
+def _explicit(voice) -> bool:
+    """A voice the caller chose: converse passes TTS_VOICES[0] when it was given none."""
+    return bool(voice) and voice != _install_default()
 
 
 def _language_from_id(voice):
@@ -850,11 +881,21 @@ def effective_voice(pid: int, voice: str | None, base=None) -> str | None:
     none or one of the same language; also when either language is unknown. A caller voice
     of another language is kept (the voice follows the language of the text), the install's
     default included, and the turn's result says so. Replace always:
-    VOICEMODE_PILL_VOICE_FOLLOWS_LANGUAGE=false."""
+    VOICEMODE_PILL_VOICE_FOLLOWS_LANGUAGE=false.
+
+    Per chat, a caller voice other than the install's default is the session's own (Robert,
+    2026-11-29): the pill's last choice never replaces it, a choice made in the pill for this
+    session does. A choice with a language is the user's switch of this session's language
+    and wins outright; a voice-only choice still gives way to a caller voice of another
+    language, as above."""
     _KEPT_NOTES.pop(pid, None)
-    pinned = pill_choice(pid, base).get("voice")
+    own = voice_per_chat() and _explicit(voice)
+    choice = _choice(pid, base, None, own)
+    pinned = choice.get("voice")
     if not pinned:
         return voice
+    if own and choice.get("language"):
+        return pinned
     if not voice or voice == pinned or not _setting_on(FOLLOWS_LANGUAGE_SETTING):
         return pinned
     own, chosen = _language_from_id(voice), _language_from_id(pinned)
@@ -1118,9 +1159,11 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
         # Per chat, the voice is assigned before it is resolved; both, the check whether anyone
         # else is still here (if not, voice restarts from scratch) and registering, under one lock.
         voice = await asyncio.to_thread(_start_session, pid, label, voice, base)
+        touch_session(pid, voice, base, label=label)
     else:
+        own = voice if _explicit(voice) else None
         voice = effective_voice(pid, voice, base)
-    touch_session(pid, voice, base, label=label)
+        touch_session(pid, voice, base, label=label, own=own)
     hook = autostart_hook if autostart_hook is not None else _default_autostart()
     if hook is not None:
         # On its own thread: the hook waits for a middle process (POSIX detach), and this is
@@ -1379,8 +1422,8 @@ def keep_other_chats(exclude, base=None, home=None) -> None:
     if not voice_per_chat(home):
         return
     for s in live_sessions(base):
-        if s["pid"] == exclude or get_override(s["pid"], base):
-            continue
+        if s["pid"] == exclude or get_override(s["pid"], base) or own_voice(s["pid"], base):
+            continue   # its own choice, or its own voice: the last choice does not move it
         now = pill_choice(s["pid"], base, home)
         voice = now.get("voice") or s.get("voice") or _install_default()
         if voice or now.get("language"):
@@ -1515,7 +1558,7 @@ def _start_session(pid, label, voice, base):
         resolved = effective_voice(pid, voice, base)
         if alone:  # nobody else is here: voice restarts from scratch
             set_pill_closed(False, base)
-        register_session(pid, label, resolved, base)
+        register_session(pid, label, resolved, base, own=voice if _explicit(voice) else None)
     return resolved
 
 

@@ -295,3 +295,144 @@ def test_a_command_without_a_pid_still_applies(ctx):
     _floor(ctx)
     vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
     assert st.get_override(PID, ctx.base)["language"] == "German"
+
+
+# -- voice precedence per chat (Robert, 2026-11-29) ---------------------------------------------
+# "The own session's voice, and the selector in the pill should change to that voice. If I switch
+# the voice while the session talks or I answer to it (while I am engaged with the session) - I
+# can switch the session's voice to another voice or language." Per chat: a voice the session
+# passes (not the install's default) beats the pill's remembered last pick; a pick in the pill for
+# that session beats the session's own voice; the last pick only seeds a session that passes none.
+# The pill shows each session's actual voice. From the reviewer's probe (t1/explicit.py).
+
+import asyncio  # noqa: E402
+
+PRECEDENCE_POOL = {"English": ["af_sky", "am_adam", "af_heart", "am_echo", "af_bella"],
+                   "German": ["p_de_thorsten"]}
+
+
+@pytest.fixture
+def per_chat(ctx, monkeypatch):
+    for mod in ("voice_mode.config", "voice_mode.tools.converse"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)   # the install default is af_sky
+    monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in PRECEDENCE_POOL.items()})
+    monkeypatch.setattr(st, "autostart_hook", lambda b: None)
+    monkeypatch.setattr(vp, "voices_by_language",
+                        lambda home=None, wait=True: {k: list(v) for k, v in PRECEDENCE_POOL.items()})
+    st._KEPT_NOTES.clear()
+    assert st._install_default() == "af_sky"
+    return ctx
+
+
+@pytest.fixture
+def two():
+    procs = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2)]
+    yield [p.pid for p in procs]
+    for p in procs:
+        p.kill()
+        p.wait()
+
+
+def _turn(ctx, pid, label, voice):
+    """One converse turn's voice handling: what the session then speaks."""
+    asyncio.run(st.enter(pid, label, voice, base=ctx.base))
+    return st._read_json(st._session_path(pid, ctx.base))["voice"]
+
+
+def _engage(ctx, pid, label):
+    st._write_json(ctx.base / "last_floor.json", {"pid": pid, "label": label})
+
+
+def _rows(ctx):
+    return {r["pid"]: r["voice"] for r in vp.gather(ctx)["sessions"]}
+
+
+def test_an_explicit_voice_beats_the_remembered_pick(per_chat, two):
+    stack, forum = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "af_heart"
+    assert _turn(per_chat, forum, "FORUM", "am_echo") == "am_echo"
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "af_heart"   # later turns too
+    assert st.effective_voice(forum, "am_echo", per_chat.base) == "am_echo"
+    assert st.get_override(stack, per_chat.base) == st.get_override(forum, per_chat.base) == {}
+
+
+def test_a_session_passing_no_voice_gets_the_remembered_pick_first(per_chat, two):
+    first, second = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    assert _turn(per_chat, first, "a", None) == "am_adam"            # #1901
+    got = _turn(per_chat, second, "b", "af_sky")                       # the install default
+    assert got in PRECEDENCE_POOL["English"] and got != "am_adam"     # a random free one
+
+
+def test_a_pill_pick_for_the_engaged_session_changes_only_it(per_chat, two):
+    stack, forum = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _turn(per_chat, forum, "FORUM", "am_echo")
+    _engage(per_chat, stack, "STACK")
+    vp.handle_command({"cmd": "set_voice", "voice": "af_bella", "pid": stack}, per_chat)
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "af_bella"   # the pick beats its own
+    assert _turn(per_chat, forum, "FORUM", "am_echo") == "am_echo"     # the other is untouched
+
+
+def test_a_language_switch_for_the_engaged_session_moves_its_voice(per_chat, two):
+    stack, forum = two
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _turn(per_chat, forum, "FORUM", "am_echo")
+    _engage(per_chat, stack, "STACK")
+    vp.handle_command({"cmd": "set_language", "language": "German", "pid": stack}, per_chat)
+    spoken = _turn(per_chat, stack, "STACK", "af_heart")
+    assert vp.voice_language(spoken) == "German"
+    assert "Write your next messages in German." in st.language_note(stack, per_chat.base)
+    assert _turn(per_chat, forum, "FORUM", "am_echo") == "am_echo"
+    assert st.language_note(forum, per_chat.base) == ""
+
+
+def test_the_snapshot_shows_each_sessions_actual_voice(per_chat, two):
+    stack, forum = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _turn(per_chat, forum, "FORUM", "am_echo")
+    _engage(per_chat, forum, "FORUM")
+    s = vp.gather(per_chat)
+    assert _rows(per_chat) == {stack: "af_heart", forum: "am_echo"}
+    assert (s["floor"]["voice"], s["voice"]) == ("am_echo", "am_echo")
+    _engage(per_chat, stack, "STACK")
+    vp.handle_command({"cmd": "set_voice", "voice": "af_bella", "pid": stack}, per_chat)
+    s = vp.gather(per_chat)
+    assert (s["floor"]["voice"], s["voice"]) == ("af_bella", "af_bella")   # before its next turn
+    assert _rows(per_chat) == {stack: "af_bella", forum: "am_echo"}
+
+
+def test_a_pick_for_one_chat_does_not_pin_an_explicit_chat(per_chat, two):
+    """keep_other_chats used to give an explicit chat a 'kept' override holding the old last
+    pick; such an override must not beat the voice the chat passes."""
+    stack, forum = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _turn(per_chat, forum, "FORUM", "am_echo")
+    _engage(per_chat, stack, "STACK")
+    vp.handle_command({"cmd": "set_voice", "voice": "af_bella", "pid": stack}, per_chat)
+    st.set_override(forum, "am_adam", None, per_chat.base, assigned="kept")   # from before the fix
+    assert _turn(per_chat, forum, "FORUM", "am_echo") == "am_echo"
+    assert _rows(per_chat)[forum] == "am_echo"
+
+
+def test_per_chat_off_the_pick_still_replaces_a_voice_of_the_same_language(per_chat, two, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_VOICE_PER_CHAT", "false")
+    stack, _ = two
+    st.set_last_choice("am_adam", None, per_chat.base)
+    assert _turn(per_chat, stack, "STACK", "af_heart") == "am_adam"   # today's behaviour
+
+
+def test_a_voice_only_pick_still_gives_way_to_a_voice_of_another_language(per_chat, two):
+    """Kept from FELIX #1910: a pick without a language is a voice, not a language switch; a
+    caller voice of another language (Spanish text) is still kept, and the agent told."""
+    stack, _ = two
+    _turn(per_chat, stack, "STACK", "af_heart")
+    _engage(per_chat, stack, "STACK")
+    vp.handle_command({"cmd": "set_voice", "voice": "af_bella", "pid": stack}, per_chat)
+    assert st.get_override(stack, per_chat.base) == {"voice": "af_bella"}
+    assert st.effective_voice(stack, "em_alex", per_chat.base) == "em_alex"
+    assert "em_alex (Spanish)" in st.result_note(stack, base=per_chat.base)

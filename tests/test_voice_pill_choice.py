@@ -50,6 +50,22 @@ def base(tmp_path, monkeypatch):
 PID = os.getpid()
 
 
+@pytest.fixture
+def one_voice(monkeypatch):
+    """VOICEMODE_VOICE_PER_CHAT=false: one voice for all, the behaviour these tests were
+    written for. Per chat, a caller's own voice is no longer replaced by the last choice
+    (Robert, 2026-11-29; tests/test_per_chat_pill.py, "voice precedence per chat")."""
+    monkeypatch.setenv("VOICEMODE_VOICE_PER_CHAT", "false")
+
+
+@pytest.fixture
+def per_chat(monkeypatch):
+    monkeypatch.setenv("VOICEMODE_VOICE_PER_CHAT", "true")
+    for mod in ("voice_mode.config", "voice_mode.tools.converse"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)   # the install default is am_puck
+    monkeypatch.setattr(st, "autostart_hook", lambda b: None)   # enter() starts no real pill
+
+
 # -- the last choice ----------------------------------------------------------------------
 
 def test_last_choice_round_trips(base):
@@ -69,12 +85,18 @@ def test_a_corrupt_last_choice_reads_as_none(base, raw):
     assert st.effective_voice(PID, "am_puck", base=base) == "am_puck"
 
 
-def test_a_first_call_without_an_override_uses_the_last_choice(base):
+def test_a_first_call_without_an_override_uses_the_last_choice(base, one_voice):
     st.set_last_choice("dm_martin", "German", base=base)
     assert st.get_override(PID, base=base) == {}
     assert st.effective_voice(PID, None, base=base) == "dm_martin"
     assert st.effective_voice(PID, "p_de_eva", base=base) == "dm_martin"   # same language
     assert "Write your next messages in German." in st.result_note(PID, base=base)
+
+
+def test_per_chat_a_first_call_with_its_own_voice_keeps_it(base, per_chat):
+    st.set_last_choice("dm_martin", "German", base=base)
+    assert st.effective_voice(PID, None, base=base) == "dm_martin"
+    assert st.effective_voice(PID, "p_de_eva", base=base) == "p_de_eva"   # its own voice
 
 
 def test_without_a_last_choice_a_first_call_is_unchanged(base):
@@ -114,7 +136,7 @@ def test_a_same_language_caller_voice_is_replaced(base):
     assert "Spoken with your voice" not in st.result_note(PID, base=base)
 
 
-def test_a_caller_voice_of_another_language_is_kept_and_the_agent_told(base):
+def test_a_caller_voice_of_another_language_is_kept_and_the_agent_told(base, one_voice):
     st.set_override(PID, "dm_martin", "German", base=base)
     assert st.effective_voice(PID, "em_alex", base=base) == "em_alex"
     note = st.result_note(PID, base=base)
@@ -123,7 +145,7 @@ def test_a_caller_voice_of_another_language_is_kept_and_the_agent_told(base):
     assert "em_alex" not in st.result_note(PID, base=base)   # told once, for that turn
 
 
-def test_a_caller_voice_of_another_language_is_kept_over_the_last_choice(base):
+def test_a_caller_voice_of_another_language_is_kept_over_the_last_choice(base, one_voice):
     st.set_last_choice("dm_martin", "German", base=base)
     assert st.effective_voice(PID, "ef_dora", base=base) == "ef_dora"
     assert "ef_dora (Spanish)" in st.result_note(PID, base=base)
@@ -367,7 +389,7 @@ def test_the_window_ignores_the_saved_choice_with_remember_off(ctx, monkeypatch)
     assert (s["voice"], s["language"]) == ("am_puck", "English")
 
 
-def test_an_explicit_spanish_turn_over_a_remembered_german_agrees_everywhere(ctx):
+def test_an_explicit_spanish_turn_over_a_remembered_german_agrees_everywhere(ctx, one_voice):
     """Talos's scenario: remembered German, no override, the agent passes ef_dora for Spanish
     text. The caller's voice is kept for that turn; the pill's choice stays German, and the
     window, the recognition language and the hint all say German."""
@@ -383,3 +405,17 @@ def test_an_explicit_spanish_turn_over_a_remembered_german_agrees_everywhere(ctx
     assert "ef_dora (Spanish), not the pill's dm_martin (German)" in note
     s = vp.gather(ctx)
     assert (s["voice"], s["language"]) == ("dm_martin", "German")
+
+
+def test_per_chat_an_explicit_spanish_turn_ignores_a_remembered_german(ctx, per_chat):
+    """The same per chat: ef_dora is the session's own voice, so the remembered German is not
+    its choice, and the window, the recognition language and the hint agree on that."""
+    st.set_last_choice("dm_martin", "German", ctx.base)
+    st._write_json(ctx.base / "last_floor.json", {"pid": PID, "label": "felix"})
+    import asyncio
+    asyncio.run(st.enter(PID, "felix", "ef_dora", base=ctx.base))
+    assert st._read_json(st._session_path(PID, ctx.base))["voice"] == "ef_dora"
+    assert st.pill_choice(PID, ctx.base) == {}
+    assert "German" not in st.result_note(PID, base=ctx.base)
+    s = vp.gather(ctx)
+    assert (s["voice"], s["language"]) == ("ef_dora", "Spanish")
