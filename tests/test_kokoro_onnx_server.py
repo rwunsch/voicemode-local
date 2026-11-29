@@ -244,6 +244,15 @@ def test_voices_lists_the_english_model_with_languages(listing_server):
     ]
 
 
+def test_voices_also_carries_the_voices_key_upstream_discovery_reads(listing_server):
+    """voice-mode's provider discovery reads only {"voices": [...]} or a bare list
+    (provider_discovery.py, 9.2.0 :331-334), so a reply with only "data" registered 0 voices.
+    piper-proxy already sends both keys; so does this server now (2026-11-29)."""
+    base, _ = listing_server
+    body = _voices(base)
+    assert body["voices"] == body["data"] and body["voices"]
+
+
 def test_voices_marks_ja_and_zh_experimental_with_a_dated_note(listing_server):
     server = _server()
     for key in ("ja", "cmn"):

@@ -23,7 +23,18 @@ spec.loader.exec_module(apply_py)
 
 
 def _manifest(module="ptt_core.py"):
-    return {"unshare": [], "steps": [{"copy": module, "to": module}]}
+    """A copy step plus a patch step whose target is core.py (the file that can go stale)."""
+    return {"unshare": [], "steps": [{"copy": module, "to": module},
+                                     {"patch": "patch_listen_overrun.py", "targets": ["core.py"]}]}
+
+
+class _Ok:
+    returncode, stdout, stderr = 0, "", ""
+
+
+def _no_patch_runs(monkeypatch):
+    """The guard is what is under test; patch scripts themselves are not run."""
+    monkeypatch.setattr(apply_py.subprocess, "run", lambda *a, **k: _Ok())
 
 
 def _pkg(tmp_path):
@@ -33,7 +44,8 @@ def _pkg(tmp_path):
     return pkg
 
 
-def test_a_pristine_package_is_patched_and_stamped(tmp_path):
+def test_a_pristine_package_is_patched_and_stamped(tmp_path, monkeypatch):
+    _no_patch_runs(monkeypatch)
     pkg = _pkg(tmp_path)
     out = io.StringIO()
     assert apply_py.run(pkg, _manifest(), out=out) == 0, out.getvalue()
@@ -42,14 +54,16 @@ def test_a_pristine_package_is_patched_and_stamped(tmp_path):
     assert not (pkg / apply_py.STAMP_NAME).exists()      # never inside voice_mode/
 
 
-def test_the_same_patch_set_applies_again(tmp_path):
+def test_the_same_patch_set_applies_again(tmp_path, monkeypatch):
+    _no_patch_runs(monkeypatch)
     pkg = _pkg(tmp_path)
     assert apply_py.run(pkg, _manifest(), out=io.StringIO()) == 0
     out = io.StringIO()
     assert apply_py.run(pkg, _manifest(), out=out) == 0, out.getvalue()
 
 
-def test_a_package_patched_by_another_patch_set_is_refused(tmp_path):
+def test_a_package_patched_by_another_patch_set_is_refused(tmp_path, monkeypatch):
+    _no_patch_runs(monkeypatch)
     pkg = _pkg(tmp_path)
     assert apply_py.run(pkg, _manifest("ptt_core.py"), out=io.StringIO()) == 0
     (pkg / "core.py").write_text("x = 1  # voicemode-local old patch\n")
@@ -62,8 +76,9 @@ def test_a_package_patched_by_another_patch_set_is_refused(tmp_path):
     assert not (pkg / "voice_pill_state.py").exists()
 
 
-def test_patches_without_a_stamp_are_refused(tmp_path):
+def test_patches_without_a_stamp_are_refused(tmp_path, monkeypatch):
     """A voice_mode patched before stamps existed: which patch set is unknown."""
+    _no_patch_runs(monkeypatch)
     pkg = _pkg(tmp_path)
     (pkg / "core.py").write_text("x = 1  # voicemode-local something\n")
     out = io.StringIO()
@@ -76,5 +91,17 @@ def test_the_patch_set_id_changes_when_any_listed_file_changes(tmp_path, monkeyp
     other = tmp_path / "patches"
     other.mkdir()
     (other / "ptt_core.py").write_bytes((PATCHES / "ptt_core.py").read_bytes() + b"\n# changed\n")
+    (other / "patch_listen_overrun.py").write_bytes((PATCHES / "patch_listen_overrun.py").read_bytes())
     assert apply_py.patch_set_id(_manifest(), patches=other) != a
     assert apply_py.patch_set_id(_manifest()) == a
+
+
+def test_a_marker_only_in_a_copied_module_is_not_stale(tmp_path, monkeypatch):
+    """Copied modules are overwritten every time, so they cannot keep old text. A tree whose
+    patch targets are pristine but which still holds our copied modules (as a test that copies
+    an installed voice_mode and lays pristine sources over the targets) applies normally."""
+    _no_patch_runs(monkeypatch)
+    pkg = _pkg(tmp_path)
+    (pkg / "ptt_core.py").write_text("# voicemode-local copied module\n")
+    out = io.StringIO()
+    assert apply_py.run(pkg, _manifest(), out=out) == 0, out.getvalue()

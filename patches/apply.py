@@ -91,19 +91,20 @@ def patch_set_id(manifest: dict, patches: Path = HERE) -> str:
     return h.hexdigest()
 
 
-def _carries_patches(pkg: Path) -> bool:
-    for f in pkg.rglob("*.py"):
-        if "__pycache__" in f.parts:
-            continue
+def _carries_patches(pkg: Path, manifest: dict) -> bool:
+    """Does a file a patch step targets already carry a voicemode-local patch? Only patch
+    targets can go stale: copied modules are overwritten on every apply."""
+    targets = {rel for step in manifest["steps"] if "patch" in step for rel in step["targets"]}
+    for rel in sorted(targets):
         try:
-            if MARKER in f.read_text(encoding="utf-8", errors="ignore"):
+            if MARKER in (pkg / rel).read_text(encoding="utf-8", errors="ignore"):
                 return True
         except OSError:
             continue
     return False
 
 
-def _stale(pkg: Path, current: str):
+def _stale(pkg: Path, current: str, manifest: dict):
     """None when pkg may be patched with `current`; else why not."""
     stamp = pkg.parent / STAMP_NAME
     try:
@@ -112,7 +113,7 @@ def _stale(pkg: Path, current: str):
         recorded = None
     if recorded == current:
         return None
-    if not _carries_patches(pkg):
+    if not _carries_patches(pkg, manifest):
         return None          # pristine: safe to patch
     if recorded is None:
         return "it carries voicemode-local patches from an unknown (older) patch set"
@@ -129,7 +130,7 @@ def run(pkg: Path, manifest: dict, python: str = sys.executable, out=None,
             _say(out, f"[patches] ERROR: {name!r} is listed in the manifest but not in {patches}")
             return 1
     current = patch_set_id(manifest, patches)
-    why = _stale(pkg, current)
+    why = _stale(pkg, current, manifest)
     if why:
         _say(out, f"[patches] ERROR: {pkg} was not patched: {why}, and patches already in a file "
                   "are never re-applied, so its old patch text would stay.")
