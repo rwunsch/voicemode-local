@@ -109,6 +109,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from vml_profiles import claude as profile_values  # noqa: E402
+from vml_supervisor import failures as sv_failures  # noqa: E402
 from vml_supervisor import gpu as sv_gpu  # noqa: E402
 from vml_supervisor import helpers as sv_helpers  # noqa: E402
 from vml_supervisor import host as sv_host  # noqa: E402
@@ -136,6 +137,9 @@ SWITCH_TITLES = {"barge": "Interrupt by voice", "pill": "The voice pill", "ptt":
 # into its environment at start, so under a connector only these are real overrides.
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
 BARGE_COMMAND_SETTING = "VOICEMODE_BARGE_CONTROL_COMMAND"
+HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
+# status: one line per optional helper, in this order, each running, off, or not running and why.
+STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice"}
 STOP_WAIT = 5  # seconds a pill window gets to close on its stop event
 
 LAYOUT = 1
@@ -708,6 +712,9 @@ def runtime_environment(runtime, ports=None):
     env[BARGE_COMMAND_SETTING] = json.dumps([python, str(SCRIPT), *flag, "barge"])
     env["VOICEMODE_BARGE_PYTHON"] = python
     env["VOICEMODE_NATIVE_ROOT"] = str(Path(runtime).parent.parent)
+    # Where vml_supervisor.failures keeps why a helper is not running: voice-mode's first turn
+    # of a session names them (patches/voice_pill_state.py, _helpers_note_once).
+    env[HELPER_FAILURES_SETTING] = str(sv_failures.failures_dir(Path(runtime).parent.parent / "run"))
     if ENV_SETTINGS not in env:
         env[ENV_SETTINGS] = ",".join(name for name in SWITCHES.values() if name in os.environ)
     return env
@@ -1253,9 +1260,22 @@ def start_pill(profile, runtime, env, state):
               file=sys.stderr, flush=True)
     Path(profile.working_dir).mkdir(parents=True, exist_ok=True)
     log = run_dir / "pill.log"
-    with log.open("a") as output:
-        process = start_in_job(command, job, env=env, cwd=str(profile.working_dir), stdin=subprocess.DEVNULL,
-                               stdout=output, stderr=output, **procs.background_options())
+    try:
+        with log.open("a") as output:
+            process = start_in_job(command, job, env=env, cwd=str(profile.working_dir), stdin=subprocess.DEVNULL,
+                                   stdout=output, stderr=output, **procs.background_options())
+    except (VoiceError, OSError) as error:
+        # Recorded like a vml_supervisor helper, so status says why the window is missing.
+        cause = getattr(error.__cause__, "result", None)
+        code, reason = (cause.code, cause.detail) if cause is not None else ("helper_failed", str(error))
+        problem = sv_failures.record(run_dir, "pill", code, reason, sv_failures.next_step(code, str(log)),
+                                     str(log), "helper_failed")
+        if problem is not None:
+            say([problem])
+        raise
+    problem = sv_failures.clear(run_dir, "pill")
+    if problem is not None:
+        say([problem])
     state["pill"] = {"pid": process.pid, "port": None, "marker": marker, "log": str(log),
                      "command": [str(c) for c in command], "runtime": str(runtime)}
     try:
@@ -1655,6 +1675,8 @@ def status(root):
     print(f"Installed at {runtime}.")
     print(whisper_summary(whisper_record(runtime)))
     print(piper_summary(runtime))
+    for line in helper_status_lines(root, state, running):
+        print(line)
     use = disk_use(root)
     print(f"Disk: {use['root']:,} bytes in {root} (runtime {use['runtime']:,}, downloads "
           f"{use['downloads']:,}, Python {use['python']:,}; a hard-linked file counted once).")
@@ -1662,6 +1684,51 @@ def status(root):
         print("The runtime is out of date: run setup.")
         return 1
     return 0
+
+
+def pill_backend_alive():
+    """A pill backend started by voice-mode (pill_autostart) has written its pid and still runs:
+    the same check as pill_autostart.backend_alive, on the shared state folder. A check that
+    fails is False: it must never stop status."""
+    try:
+        st = resolver()
+        info = st._read_json(st._base(None) / "backend.json")
+        pid = info.get("pid")
+        return isinstance(pid, int) and bool(st._alive_same(pid, info.get("start"),
+                                                            info.get("start_unknown") is True))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def helper_status_lines(root, state, running):
+    """One line per optional helper (pill, push-to-talk, interrupt by voice): "off" when its
+    setting is off (a failure record of a helper that is off is not news), else running, or not
+    running with the reason and next step vml_supervisor.failures recorded. A record that cannot
+    be read is said as such; it never stops status."""
+    records, problems = sv_failures.read(Path(root) / "run")
+    unreadable = {p.data.get("helper"): p for p in problems}
+    wanted = optional_services()
+    lines = []
+    for kind, title in STATUS_TITLES.items():
+        if kind not in wanted:
+            lines.append(f"{title}: off.")
+            continue
+        entry = running.get(kind)
+        if entry is not None:
+            lines.append(f"{title}: running (process {entry['pid']}).")
+        elif kind == "pill" and pill_backend_alive():
+            lines.append(f"{title}: running.")
+        elif kind in records:
+            record = records[kind]
+            lines.append(f"{title}: not running: {record['reason'].rstrip('.')}. Next step: {record['next_step']}")
+        elif kind in unreadable:
+            lines.append(f"{title}: not running; its failure record could not be read "
+                         f"({unreadable[kind].detail}).")
+        elif any(kind in running for kind in SPEECH):
+            lines.append(f"{title}: not running; no reason was recorded (see {Path(root) / 'run' / 'watch.log'}).")
+        else:
+            lines.append(f"{title}: not running; it starts with the voice connector.")
+    return lines
 
 
 def protected_folders():

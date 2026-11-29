@@ -80,8 +80,9 @@ start (`profile.BLOCKING`); an unknown hook name is reported and ignored.
 | `ensure(profile, connector_pid)` | `host` | A connector's entry: `validate()`, then the `resolve_runtime`, `environment`, `prepare_home` and `pre_start` hooks before any lease; then lease, services and (off Windows) helpers. Every Result goes to `on_result` once. Returns `(ports, results)`. |
 | `release(profile, connector_pid)` | `services` | Drop the connector's lease; the last one out stops the services. |
 | `stop(profile)` | `services` | Stop the host, the services and the helpers, whatever leases remain. Writes `run/stopped`, so no host starts again until a connector's `ensure`. |
-| `start_helper(profile, kind, mode, hooks)` | `helpers` | Start one helper in a mode; one `Result`. |
-| `stop_helper(profile, kind, hooks)` | `helpers` | Stop one helper, recorded or not; one `Result`. |
+| `start_helper(profile, kind, mode, hooks)` | `helpers` | Start one helper in a mode; one `Result`. A helper left not running for a reason other than "not wanted" is recorded in `run/helper-failures/<kind>.json` (code, one-line reason, time, next step); a running one clears it. |
+| `stop_helper(profile, kind, hooks)` | `helpers` | Stop one helper, recorded or not; one `Result`. Clears the helper's failure record: off is not failed. |
+| `failures.read(run_dir)` | `failures` | The helpers' failure records, `({kind: record}, problems)`; a corrupt file is a `state_corrupt` problem, never a raise. |
 | `host_main(profile_file)` | `host` | The Windows host's loop (`host <profile file>`). |
 | `watch_main(profile)` | `host` | The POSIX watchdog's loop (`watch <profile file>`). |
 | `load_profile(path)` | `profile` | Read a profile file without raising: `(profile, results)`. |
@@ -103,6 +104,7 @@ Every operation returns `Result(code, detail, data)` objects instead of raising.
 | `driver_too_old` | GPU check: the NVIDIA driver is older than the minimum for the CUDA 12.4 build: 527.41 on Windows and WSL (WSL uses the Windows driver), 525.60.13 on Linux; the detail names it (data: `gpu`, `driver`). The whole version is compared; an unreadable version is `nvidia_smi_failed`, never available. |
 | `helper_command_bad` | A helper's command could not be built or started. |
 | `helper_not_running` | A helper was asked to stop and was not running. |
+| `helper_record_failed` | A helper's failure record (`run/helper-failures/<kind>.json`) could not be written or removed, or the kind is not a plain name. |
 | `helper_not_started` | The host did not start a helper: no connector lease was live under the lock. |
 | `helper_status_failed` | A helper's status command failed or printed nothing. |
 | `helper_stopped` | A helper was stopped. |

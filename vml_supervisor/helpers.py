@@ -31,6 +31,10 @@ Result codes
   recorded; on POSIX it is detached, no child of ours, so data["exit_code"] is None), helper_not_started (only_if said no, under the lock),
   helper_not_for_platform, helper_command_bad (empty marker),
   helper_command_unowned (the marker is not in the command), unknown_helper.
+- Each start_helper and stop_helper Result also keeps or clears the helper's failure record in
+  run_dir/helper-failures (failures.py: recorded for helper_failed, helper_exited,
+  helper_command_bad, helper_command_unowned; cleared when it runs or is stopped); a record that
+  cannot be written is helper_record_failed in data["results"].
 - stop_helper: helper_stopped, helper_not_running, kill_incomplete (the entry is kept, so a later
   stop tries again), state_write_failed (also when run_dir cannot be created or locked),
   unknown_helper.
@@ -52,6 +56,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import failures
 from . import hooks as hook_calls
 from .hooks import Hooks, load_hooks
 from .procs import WINDOWS, alive, background_options, detach, owned, stop_signals_held
@@ -221,8 +226,36 @@ def _lock(stack: contextlib.ExitStack, run_dir, held: bool) -> OSError | None:
     return None
 
 
+def _noted(profile: HostProfile, kind: str, result: Result) -> Result:
+    """Keep or clear the helper's failure record (failures.note); a record that cannot be written
+    is said in data["results"], never raised."""
+    if kind not in profile.helpers:
+        return result
+    problem = failures.note(profile.run_dir, kind, result)
+    if problem is not None:
+        secondary = result.data.get("results") if isinstance(result.data, dict) else None
+        if isinstance(secondary, list):
+            secondary.append(problem)
+        else:
+            result = Result(result.code, result.detail, {**result.data, "results": [problem]})
+    return result
+
+
 def start_helper(profile: HostProfile, kind: str, mode=_FROM_HOOK, hooks: Hooks | None = None,
                  only_if=None) -> Result:
+    """_start_helper, then its failure record: a helper left not running for a reason other than
+    "not wanted" is recorded in run_dir/helper-failures (failures.py), a running one is cleared."""
+    return _noted(profile, kind, _start_helper(profile, kind, mode, hooks, only_if))
+
+
+def stop_helper(profile: HostProfile, kind: str, hooks: Hooks | None = None) -> Result:
+    """_stop_helper, then its failure record is cleared when it is stopped or was not running:
+    a helper that is off is not failed."""
+    return _noted(profile, kind, _stop_helper(profile, kind, hooks))
+
+
+def _start_helper(profile: HostProfile, kind: str, mode=_FROM_HOOK, hooks: Hooks | None = None,
+                  only_if=None) -> Result:
     """Start the helper once per install, as a child of this process in the services' Job Object
     on Windows, through procs.detach on POSIX (no descendant of the connector, which the app would
     kill with a deleted chat), and record it in state.json. Restarted when its mode changed, because a helper
@@ -374,7 +407,7 @@ def start_helper(profile: HostProfile, kind: str, mode=_FROM_HOOK, hooks: Hooks 
                 pid=pid, exit_code=exit_code, mode=mode)
 
 
-def stop_helper(profile: HostProfile, kind: str, hooks: Hooks | None = None) -> Result:
+def _stop_helper(profile: HostProfile, kind: str, hooks: Hooks | None = None) -> Result:
     """Stop the recorded helper and take it off the record, under the lock with stop signals held.
     This install's unrecorded ones are stop_unrecorded's job (it reads every process's command
     line). With a status_argv, detail is the helper's own status line afterwards."""

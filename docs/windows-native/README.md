@@ -420,6 +420,40 @@ after 14 s, listing p_de_thorsten and p_de_eva; `VOICEMODE_TTS_BASE_URLS` was Ko
 4 skipped (no nvidia-smi; no whisper files in `VML_MODEL_SOURCE`). The install used 1.25 GB. Not yet:
 heard by a person, or run through a real MCP client.
 
+## Helpers that cannot start (added 2026-11-29)
+
+**Cause.** When the voice host runs under a parent Windows job that forbids breakaway (seen on a
+Windows VM under a Task Scheduler task, 2026-11-29, n=1), a helper (the push-to-talk listener, the
+interrupt-by-voice trigger, or the pill window started by `pill on`) cannot be put in the
+services' Job Object: `could not put process N in its Job Object ([WinError 5] Access is denied.);
+it was killed before it ran` (`job_assign_failed`). It is killed on purpose, before its first
+instruction, so it can never be left running as an orphan outside the job. That stays.
+
+**What records it.** `start_helper` (and the native switch's pill start) writes
+`<root>\run\helper-failures\<kind>.json` when a helper is left not running for a reason other
+than "not wanted": code, a one-line reason, the time, the next step, the log. A later successful
+start clears it, and so does stopping the helper (off is not failed). See
+`vml_supervisor/failures.py`.
+
+**What `status` shows.** One line per optional helper, always all three, in this order: `Pill:`,
+`Push-to-talk:`, `Interrupt by voice:`. A helper whose setting is off is printed as `off.`, never as
+failed, even if an old record exists. A wanted one is `running (process N).`, or
+`not running: <reason>. Next step: <step>`, or, with no record, `not running; it starts with the
+voice connector.` (no services running) or `not running; no reason was recorded (see
+<root>\run\watch.log).` A corrupt record prints `not running; its failure record could not be
+read (...)` and never stops `status`.
+
+**What the chat hears.** The first turn of a voice session at which a wanted helper has a record
+carries one line naming each such helper and its reason (`patches/voice_pill_state.py`,
+`_helpers_note_once`, kept once per session like the barge notice). `runtime_environment` passes
+the folder in `VOICEMODE_HELPER_FAILURES_DIR`, read from the real environment only.
+
+**Next step for the job refusal.** Start Claude Code (or whichever app runs the voice connector),
+or the voice host, from a normal desktop session, not under a scheduled task or a service whose
+job forbids breakaway; then restart the voice connector.
+
+Tested on Linux with a faked `spawn` only. Not yet run on Windows.
+
 ## How to recreate
 
 ```powershell
@@ -429,7 +463,8 @@ py -3.14 <repo>\scripts\windows\voicemode_native.py status
 # MCP command: <python> <repo>\scripts\windows\voicemode_native.py launch
 ```
 
-Tests, from WSL:
+Tests, from WSL. `tests/test_voicemode_native_windows.py` needs about 2.2 GB free in `%TEMP%`
+(the 2026-11-29 VM run):
 
 ```bash
 VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0> \

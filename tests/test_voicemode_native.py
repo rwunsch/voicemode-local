@@ -2656,3 +2656,143 @@ def test_install_ps1_hands_no_piper_to_native_setup():
     text = (REPO / "install.ps1").read_text(encoding="utf-8-sig")
     native = text.split("function Invoke-NativeInstall", 1)[1].split("\nfunction ", 1)[0]
     assert '"--no-piper"' in native and "$NoPiper" in native
+
+
+# -- helpers that cannot start are said by status (Windows VM, 2026-11-29, n=1) -----------------
+# Under a Task Scheduler task whose job forbids breakaway, a helper was killed before it ran
+# (job_assign_failed) and status said nothing about helpers: the pill, barge or push-to-talk was
+# silently missing. status now prints one line per optional helper: running, off, or not running
+# with the reason and next step from vml_supervisor.failures.
+
+from vml_supervisor import failures as sv_failures  # noqa: E402
+
+DENIED = ("could not put process 4242 in its Job Object ([WinError 5] Access is denied.); "
+          "it was killed before it ran")
+
+
+def _status_world(vn, monkeypatch, tmp_path):
+    root = tmp_path / "root"
+    runtime = root / "runtime" / "abc"
+    runtime.mkdir(parents=True)
+    monkeypatch.setattr(vn, "manifest", lambda choice=None, piper=None: ({}, "m"))
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn, "check_models", lambda runtime: None)
+    monkeypatch.setattr(vn, "disk_use", lambda root: {"root": 1, "runtime": 1, "downloads": 0, "python": 0})
+    monkeypatch.setattr(vn, "pill_backend_alive", lambda: False)
+    return root
+
+
+def _helper_lines(out):
+    return [line for line in out.splitlines() if line.split(":", 1)[0] in ("Pill", "Push-to-talk",
+                                                                          "Interrupt by voice")]
+
+
+def test_status_names_a_helper_killed_by_its_job_with_reason_and_next_step(vn, home, tmp_path,
+                                                                           monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    sv_failures.record(root / "run", "ptt", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    lines = _helper_lines(capsys.readouterr().out)
+    assert lines == ["Pill: off.",
+                     f"Push-to-talk: not running: {DENIED}. Next step: {sv_failures.JOB_STEP}",
+                     "Interrupt by voice: off."]
+    assert "normal desktop session" in sv_failures.JOB_STEP
+
+
+def test_status_says_a_running_helper_runs_and_ignores_an_old_record(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_VOICE_BARGE", "auto")
+    monkeypatch.setenv("VOICEMODE_PILL", "true")
+    monkeypatch.setattr(vn, "pill_backend_alive", lambda: True)
+    monkeypatch.setattr(vn.procs, "owned", lambda entry: isinstance(entry, dict) and entry.get("pid") == 77)
+    sv_state.atomic_json(root / "run" / "state.json", {"barge": {"pid": 77, "port": None, "marker": "m"}})
+    sv_failures.record(root / "run", "barge", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    assert _helper_lines(capsys.readouterr().out) == ["Pill: running.", "Push-to-talk: off.",
+                                                      "Interrupt by voice: running (process 77)."]
+
+
+def test_status_does_not_report_a_helper_that_is_off_as_failed(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    sv_failures.record(root / "run", "ptt", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    out = capsys.readouterr().out
+    assert _helper_lines(out) == ["Pill: off.", "Push-to-talk: off.", "Interrupt by voice: off."]
+    assert DENIED not in out
+
+
+def test_status_survives_a_corrupt_helper_record(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    folder = root / "run" / sv_failures.FAILURES_DIR
+    folder.mkdir(parents=True)
+    (folder / "ptt.json").write_text("{not json")
+    assert vn.status(root) == 0
+    (line,) = [l for l in _helper_lines(capsys.readouterr().out) if l.startswith("Push-to-talk")]
+    assert line.startswith("Push-to-talk: not running; its failure record could not be read")
+    assert "ptt.json" in line
+
+
+def test_status_says_a_wanted_helper_without_a_record_starts_with_the_connector(vn, home, tmp_path,
+                                                                                 monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    assert vn.status(root) == 0
+    assert "Push-to-talk: not running; it starts with the voice connector." in _helper_lines(
+        capsys.readouterr().out)
+
+
+def test_a_pill_that_cannot_join_its_job_leaves_a_record_and_a_later_start_clears_it(vn, home, tmp_path,
+                                                                                    monkeypatch):
+    root = tmp_path / "root"
+    runtime = root / "runtime" / "abc"
+    runtime.mkdir(parents=True)
+    (root / "run").mkdir()   # the caller holds the service lock, which makes it
+    profile = vn.profile_values.personal_profile(root, runtime)
+    monkeypatch.setattr(vn.winjob, "services_job", lambda profile: object())
+    monkeypatch.setattr(vn, "optional_command", lambda kind, runtime, root=None: (["pill.exe"], "pill-marker"))
+
+    def refused(command, job, **kwargs):
+        raise vn.winjob.SpawnError(Result("job_assign_failed", DENIED))
+
+    monkeypatch.setattr(vn.winjob, "spawn", refused)
+    with pytest.raises(vn.VoiceError):
+        vn.start_pill(profile, runtime, {}, {})
+    record = sv_failures.read(root / "run")[0]["pill"]
+    assert record["code"] == "job_assign_failed" and record["reason"] == DENIED
+    assert record["next_step"] == sv_failures.JOB_STEP
+
+    class Started:
+        pid = 55
+
+    monkeypatch.setattr(vn.winjob, "spawn", lambda command, job, **kwargs: (Started(), Result("breakaway")))
+    vn.start_pill(profile, runtime, {}, {})
+    assert sv_failures.read(root / "run") == ({}, [])
+
+
+def test_voice_mode_is_told_where_the_helper_records_are(vn, tmp_path):
+    runtime = tmp_path / "root" / "runtime" / "abc"
+    env = vn.runtime_environment(runtime)
+    assert env["VOICEMODE_HELPER_FAILURES_DIR"] == str(tmp_path / "root" / "run" / sv_failures.FAILURES_DIR)
+
+
+def test_status_survives_a_pill_backend_check_that_fails(vn, home, tmp_path, monkeypatch, capsys):
+    real = vn.pill_backend_alive
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setattr(vn, "pill_backend_alive", real)
+    monkeypatch.setenv("VOICEMODE_PILL", "true")
+
+    resolver = vn.resolver()
+
+    class Broken:
+        def __getattr__(self, name):
+            return getattr(resolver, name)
+
+        def _base(self, base):
+            raise OSError(5, "Access is denied")
+
+    monkeypatch.setattr(vn, "resolver", lambda: Broken())
+    monkeypatch.setattr(vn, "optional_services", lambda: ["pill"])
+    assert vn.status(root) == 0
+    assert "Pill: not running; it starts with the voice connector." in _helper_lines(capsys.readouterr().out)
