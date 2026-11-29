@@ -79,9 +79,10 @@ body[data-orb-layout] #orbContext {
 }
 #orbSend, #orbCancelChat { flex: none; }
 #orbChatToggle { margin-inline-start: auto; min-width: 0; max-width: 46%; }
-#orbChatToggle > span { display: inline-block; vertical-align: middle; }
-#orbChatName { max-width: min(19vw, 100px); margin-inline-end: 4px; }
-@media (min-width: 310px) { #orbChatName { max-width: 103px; } }
+.orb-chat-trigger { display: flex; align-items: center; gap: 5px; }
+#orbChatCaption, #orbChatEmpty { color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); }
+#orbChatName { font-weight: 600; }
+#orbChatEmpty { margin: 2px 0 4px; font-size: 12px; line-height: 1.4; }
 #orbChatChoices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .orb-chat-choice {
   width: 100%; overflow: hidden;

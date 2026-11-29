@@ -747,10 +747,11 @@ document.addEventListener('DOMContentLoaded',function(){
         if (IsOrbMode()) {
             int row = Scale(ORB_ROW), widest = Math.Min(Scale(ORB_OPEN_WIDTH), a.right - a.left);
             bool openOrb = orbSurface == "strip" || orbSurface == "strip-pending" || orbSurface == "menu" ||
-                           orbSurface == "chats" || orbSurface == "settings";
+                           orbSurface == "chats" || orbSurface == "chats-empty" || orbSurface == "settings";
             w = openOrb ? widest : Math.Min(a.right - a.left, row);
             h = Scale(orbSurface == "settings" ? 433 + ORB_CONTEXT + ORB_HANDOFF :
-                      orbSurface == "menu" ? 210 + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "menu" ? 244 + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "chats-empty" ? 188 + ORB_HANDOFF :
                       orbSurface == "chats" ? 260 + ORB_CONTEXT + ORB_HANDOFF :
                       orbSurface == "strip-pending" ? ORB_ROW + ORB_CONTEXT + ORB_HANDOFF :
                       orbSurface == "strip" ? ORB_ROW + ORB_CONTEXT : ORB_ROW);

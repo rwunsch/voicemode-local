@@ -1937,12 +1937,17 @@ def test_send_now_is_hidden_before_threshold_and_never_sent_while_muted(ctx, mon
     holder = {"pid": os.getpid(), "session_id": "chat-a", "label": "Current"}
     monkeypatch.setattr(vp, "read_conch", lambda home: {"holder": holder, "waiters": []})
     monkeypatch.setattr(vp, "still_after", lambda home: 30)
-    status = {"listening": True, "listening_since": time.time() - 10}
+    status = {"listening": True, "listening_since": time.time() - 10,
+              "pill_send_recording_supported": True}
     monkeypatch.setattr(st, "_status", lambda sock: status)
     received = []
     monkeypatch.setattr(st, "request_done", lambda sock, **kw: received.append(kw))
     assert "send_recording" not in vp.gather(ctx)
     status["listening_since"] -= 30
+    status.pop("pill_send_recording_supported")
+    legacy = vp.gather(ctx)
+    assert legacy["still_listening"] and "send_recording" not in legacy
+    status["pill_send_recording_supported"] = True
     token = vp.gather(ctx)["send_recording"]
     vp.handle_command({"cmd": "send_recording", **token}, ctx)
     st.set_mic_muted(True, ctx.base)

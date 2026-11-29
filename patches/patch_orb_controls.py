@@ -14,6 +14,8 @@ ENTER_ARGS = "voice or (TTS_VOICES[0] if TTS_VOICES else None))\n"
 DONE = "    def request_done(self) -> bool:  # voicemode-local pill done\n"
 DONE_COMMAND = '        if isinstance(payload, dict) and payload.get("command") == "vml_done":  # voicemode-local pill done\n'
 LOCAL_LIVE = "                return psutil.pid_exists(pid)\n"
+STATUS = '        "request_id": request_id,\n        "state": snap.state,\n'
+SEND_CAPABILITY = '        "pill_send_recording_supported": True,\n'
 
 EDITS = {
     "converse.py": [
@@ -57,9 +59,12 @@ def apply(target: Path) -> int:
     source = target.read_bytes().decode("utf-8")
     ending = "\r\n" if "\r\n" in source else "\n"
     source = source.replace("\r\n", "\n")
-    if MARKER in source:
+    edits = [] if MARKER in source else EDITS[target.name]
+    if target.name == "control_socket.py" and SEND_CAPABILITY not in source:
+        edits = [*edits, (STATUS, STATUS + SEND_CAPABILITY)]
+    if not edits:
         return 0
-    for old, new in EDITS[target.name]:
+    for old, new in edits:
         if source.count(old) != 1:
             print(f"{target}: Orb controls anchor {old.strip()!r} not found exactly once", file=sys.stderr)
             return 1

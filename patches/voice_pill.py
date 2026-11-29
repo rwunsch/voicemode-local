@@ -668,10 +668,11 @@ def chat_choices(sessions, conch):
     """Only floor owners, real waiters, and registered live voice sessions."""
     holder = conch["holder"] or {}
     sid = holder.get("session_id")
+    waiting = {entry.get("session_id") for entry in conch["waiters"]}
     rows = {}
     for entry in [*conch["waiters"], holder, *(s for s in sessions if not s.get("stopped"))]:
         if key := _chat_id(entry.get("session_id")):
-            rows[key] = {"id": key, "label": str(entry.get("label") or "Voice chat")[:64]}
+            rows[key] = {"id": key, "label": str(entry.get("label") or "Voice chat")[:64], "waiting": key in waiting}
     return {"active": sid, "choices": list(rows.values())}
 
 
@@ -812,7 +813,7 @@ def gather(ctx) -> dict:
         snap["chats"] = chats
         snap["chat_handoff"] = _chat_update(ctx, chats, conch, snap["phase"])
         snap["turn_in_progress"] = bool(conch["holder"] and not conch["holder"].get("reservation"))
-        if snap["still_listening"]:
+        if snap["still_listening"] and status.get("pill_send_recording_supported") is True:
             snap["send_recording"] = {"pid": (conch["holder"] or {}).get("pid"),
                                       "started": status["listening_since"]}
     return snap

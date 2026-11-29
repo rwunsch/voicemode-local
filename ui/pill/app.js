@@ -13,7 +13,7 @@
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
   var hidden = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
-  var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
+  var orbPill = window.setupOrbPill(send, saveUi, card, orbButton, quitPill);
 
   function send(obj) {
     try { if (window.pillTransport) window.pillTransport.send(JSON.stringify(obj)); } catch (e) { /* no transport */ }
@@ -243,8 +243,8 @@
   };
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
   // icon's menu, whose wrapper sends {"cmd":"quit"}: hidden until voice restarts or the pill is asked for.
-  // Quit is only reachable from the tray, so ui.minimized is true then; left so, the next voice
-  // session would come back as a tray icon only (code review of 33d87cb). Un-minimize first,
+  // If quitting from the tray, the next voice session would come back as a tray icon only
+  // if ui.minimized stayed true (code review of 33d87cb). Un-minimize first,
   // without showing the window now: lastMode is set so render does not send the mode.
   function quitPill() {
     ui = Object.assign({}, ui, { minimized: false, mini: false });

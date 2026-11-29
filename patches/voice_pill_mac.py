@@ -36,7 +36,8 @@ ORB_OPEN_WIDTH = 328
 ORB_DOCK_MARGIN = 14
 ORB_SURFACES = {"compact": (ORB_ROW, ORB_ROW), "strip": (ORB_OPEN_WIDTH, ORB_ROW + ORB_CONTEXT),
                 "strip-pending": (ORB_OPEN_WIDTH, ORB_ROW + ORB_CONTEXT + ORB_HANDOFF),
-                "menu": (ORB_OPEN_WIDTH, 180 + ORB_CONTEXT + ORB_HANDOFF),
+                "menu": (ORB_OPEN_WIDTH, 214 + ORB_CONTEXT + ORB_HANDOFF),
+                "chats-empty": (ORB_OPEN_WIDTH, 188 + ORB_HANDOFF),
                 "chats": (ORB_OPEN_WIDTH, 260 + ORB_CONTEXT + ORB_HANDOFF),
                 "settings": (ORB_OPEN_WIDTH, 433 + ORB_CONTEXT + ORB_HANDOFF)}
 ORB_MODES = ("orb-docked", "orb-floating")

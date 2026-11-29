@@ -40,8 +40,8 @@
     <div class="orb-context-row">
       <span id="orbStatus" role="status"></span>
       <sp-action-button id="orbSend" size="s" quiet hidden>Send now</sp-action-button>
-      <sp-action-button id="orbChatToggle" size="s" quiet aria-expanded="false" aria-controls="orbChats" hidden>
-        <span id="orbChatName"></span><span aria-hidden="true">⌄</span>
+      <sp-action-button id="orbChatToggle" size="s" quiet aria-expanded="false" aria-controls="orbChats">
+        <span class="orb-chat-trigger"><span id="orbChatCaption">Voice chats</span><span id="orbChatName" hidden></span><span aria-hidden="true">⌄</span></span>
       </sp-action-button>
     </div>
     <div class="orb-context-row" id="orbHandoff" hidden>
@@ -49,8 +49,9 @@
       <sp-action-button id="orbCancelChat" size="s" quiet>Cancel</sp-action-button>
     </div>
   </div>
-  <section id="orbChats" class="orb-panel" aria-labelledby="orbChatsTitle" hidden>
+  <section id="orbChats" class="orb-panel" aria-labelledby="orbChatsTitle" tabindex="-1" hidden>
     <strong id="orbChatsTitle">Switch voice chat</strong>
+    <p id="orbChatEmpty"></p>
     <div id="orbChatChoices"></div>
   </section>
   <section id="orbMenu" class="orb-panel" aria-label="Orb settings" hidden>
@@ -59,6 +60,8 @@
     <sp-action-button id="orbDock" size="s" quiet>Undock</sp-action-button>
     <sp-action-button id="orbTray" size="s" quiet hidden>Move to system tray</sp-action-button>
     <sp-action-button id="orbKeyboard" size="s" quiet aria-controls="orbKeyboardHelp">Keyboard controls</sp-action-button>
+    <sp-divider size="s"></sp-divider>
+    <sp-action-button id="orbQuit" size="s" quiet>Quit Pill</sp-action-button>
   </section>
   <section id="orbSettings" class="orb-panel" aria-labelledby="orbSettingsTitle" hidden>
     <div class="row between"><strong id="orbSettingsTitle">Voice settings</strong>
