@@ -3,24 +3,15 @@
 
 The gap
 =======
-Upstream's conch payload already carries the right fields -- ``agent``,
-``session_id``, ``project_path``, ``voice`` (``Conch._payload``). But
-``converse.py`` constructs the Conch with a hardcoded ``agent_name="converse"``,
-so every concurrent session reports the same name and ``voicemode conch status``
-cannot tell them apart:
-
-    conch = Conch(  # Named for event logging
-        agent_name="converse",
-        ...
-
-For a single agent that is fine. For the multi-session workflow the conch queue
-exists to serve -- several Claude Code sessions taking FIFO turns on one mic --
-it is the one thing that makes the queue readable. "Who holds the floor?"
-answers "converse", three times.
+voice-mode 9.2.0 names each session in the conch by ``_conch_agent_name`` (#556, our
+PR): ``VOICEMODE_SESSION_NAME``, else the project folder's basename, else ``"converse"``.
+Both the holder (``Conch(agent_name=resolved_agent_name)``) and the queued waiter
+(``agent=resolved_agent_name``) take that name. It does not know the names a session is
+given elsewhere, so two sessions in one repo look alike in ``voicemode conch status``.
 
 The fix
 =======
-Resolve a real label, in priority order:
+Fold our name sources into ``_conch_agent_name``, in priority order:
 
   1. ``VOICEMODE_SESSION_NAME`` -- explicit launch-time override, always wins.
   2. The name the user gave the Claude session, from Claude Code's
@@ -32,19 +23,17 @@ Resolve a real label, in priority order:
   5. The current directory's basename -- a decent default (the repo name).
   6. ``"converse"`` -- upstream's value, if even the cwd is unavailable.
 
-Every step is best-effort and can never raise into the voice path: a bad label
-must not cost you a turn.
+The resolver is our module-level ``_vml_session_name()`` (the voice pill's label uses it
+too, so the pill and the conch say the same name), inserted just above
+``_conch_agent_name``, whose body becomes ``return _vml_session_name()``. Its one caller
+passes ``os.getcwd()`` (or None) as ``project_path``; step 5 reads the cwd itself, so
+nothing is lost. Every step is best-effort and can never raise into the voice path: a bad
+label must not cost you a turn. On native Windows, patch_native_client_folder.py then
+changes step 5's line to prefer VOICEMODE_CLIENT_FOLDER.
 
-This restores a capability voicemode-local had in its own queue
-(``voice_queue.session_project()``) and which upstream's conch does not provide.
-Because the payload field already exists, the upstream change is genuinely this
-small -- drafted as docs/upstream/pr-session-names.md.
-
-Both sites (holder + queued waiter) are upstream PR #556; retire the env/cwd
-steps once it merges and keep only the session_names/ file lookup.
-
-Anchors verified against voice-mode 8.12.0 (2026-09-05; queue site 2026-10-01).
-Idempotent; fails loudly on drift.
+Anchors verified against voice-mode 9.2.0 (2026-11-29). On 8.12.0 (hardcoded
+``agent_name="converse"``, no ``_conch_agent_name``) it reports drift: this branch is for
+9.2.0. Idempotent; fails loudly on drift.
 
 Usage: patch_session_name.py [<path-to-converse.py>]
 """
@@ -52,11 +41,6 @@ import sys
 from pathlib import Path
 
 MARKER = "voicemode-local session name"
-
-# Second site: queued waiters are registered under the same hardcoded name, so
-# `conch status` showed every *waiter* as "converse" even with the holder fixed.
-# Own marker, so venvs patched before this site existed still pick it up.
-QUEUE_MARKER = "voicemode-local queue name"
 
 # Third step: the name the user gave the Claude session (/rename or a launch name), read
 # from Claude Code's own ~/.claude/sessions/<pid>.json, matched by session id. Its own
@@ -129,37 +113,23 @@ R_COPILOT_NAME = (
     "            pass\n"
     "        cwd = _Path(_os.getcwd()).name\n"
 )
-A_QUEUE = (
-    "                        queue_session_id,\n"
-    "                        agent=\"converse\",\n"
+# _conch_agent_name as 9.2.0 ships it (tools/converse.py:3120-3136): its body is replaced.
+A_AGENT_DEF = "\ndef _conch_agent_name(project_path: Optional[str]) -> str:\n"
+A_AGENT_BODY = (
+    "    name = os.environ.get(\"VOICEMODE_SESSION_NAME\", \"\").strip()\n"
+    "    if name:\n"
+    "        return name\n"
+    "    if project_path:\n"
+    "        base = os.path.basename(os.path.normpath(project_path))\n"
+    "        if base:  # empty for a filesystem root\n"
+    "            return base\n"
+    "    return \"converse\"\n"
 )
-R_QUEUE = (
-    "                        queue_session_id,\n"
-    "                        agent=_vml_session_name(),  # voicemode-local queue name\n"
-)
-
-A_CONCH = (
-    "    conch = Conch(  # Named for event logging\n"
-    "        agent_name=\"converse\",\n"
-)
-R_CONCH = (
-    "    conch = Conch(  # Named for event logging\n"
-    "        agent_name=_vml_session_name(),  # voicemode-local session name\n"
-)
-
-# Helper is inserted just above the function that builds the Conch. Anchored on
-# the DEBUG block that opens it, which is unique in the file.
-A_HELPER = (
-    "    if DEBUG:\n"
-    "        # psutil, not resource.getrusage: the resource module is Unix-only\n"
-    "        start_memory = psutil.Process().memory_info().rss // 1024\n"
-    "        logger.debug(f\"Starting converse - Memory: {start_memory} KB\")\n"
-)
-R_HELPER = (
-    "    if DEBUG:\n"
-    "        # psutil, not resource.getrusage: the resource module is Unix-only\n"
-    "        start_memory = psutil.Process().memory_info().rss // 1024\n"
-    "        logger.debug(f\"Starting converse - Memory: {start_memory} KB\")\n"
+R_AGENT_BODY = (
+    "    # VOICEMODE_SESSION_NAME, the Claude session's user-set name, the session-label\n"
+    "    # file, the Copilot chat title, then the folder: project_path is os.getcwd() at\n"
+    "    # the one caller, which _vml_session_name reads itself.\n"
+    "    return _vml_session_name()  # voicemode-local session name\n"
 )
 
 HELPER_SRC = '''
@@ -167,12 +137,12 @@ HELPER_SRC = '''
 def _vml_session_name() -> str:
     """Resolve a human-meaningful name for this session's conch entry.
 
-    voicemode-local session name. Upstream hardcodes agent_name="converse", so
-    concurrent sessions are indistinguishable in `voicemode conch status`.
+    voicemode-local session name. Upstream's _conch_agent_name knows only the env
+    override and the folder, so sessions in one repo look alike in `voicemode conch status`.
 
     Order: VOICEMODE_SESSION_NAME env > the Claude session's user-set name >
-    ~/.voicemode/session_names/<session id>.txt > cwd basename > "converse". Never raises -- a label is a
-    convenience and must not cost the caller a turn.
+    ~/.voicemode/session_names/<session id>.txt > the Copilot chat title > cwd basename >
+    "converse". Never raises -- a label is a convenience and must not cost the caller a turn.
     """
     import os as _os
     from pathlib import Path as _Path
@@ -212,13 +182,14 @@ def _write(target: Path, text: str, crlf: bool) -> None:
 
 def apply(target: Path) -> int:
     src, crlf = _read(target)
-    if MARKER in src and QUEUE_MARKER in src and CLAUDE_NAME_MARKER in src and COPILOT_NAME_MARKER in src:
+    if MARKER in src and CLAUDE_NAME_MARKER in src and COPILOT_NAME_MARKER in src:
         print(f"  already patched: {target}")
         return 0
 
     out = src
     if MARKER not in out:
-        for name, anchor in (("conch construction", A_CONCH), ("helper anchor", A_HELPER)):
+        for name, anchor in (("_conch_agent_name definition", A_AGENT_DEF),
+                             ("_conch_agent_name body", A_AGENT_BODY)):
             count = out.count(anchor)
             if count != 1:
                 print(
@@ -228,33 +199,18 @@ def apply(target: Path) -> int:
                     file=sys.stderr,
                 )
                 return 1
-
-        out = out.replace(A_CONCH, R_CONCH, 1)
-        # Insert the helper at module level, immediately before the function that
-        # contains the Conch construction. Find the enclosing `async def`/`def` line.
-        idx = out.index(R_CONCH)
-        head = out[:idx]
-        fn_start = max(head.rfind("\nasync def "), head.rfind("\ndef "))
-        if fn_start == -1:
+        start = out.index(A_AGENT_DEF)
+        body = out.index(A_AGENT_BODY)
+        if out.find("\ndef ", start + 1, body) != -1 or out.find("\nasync def ", start + 1, body) != -1:
             print(
-                f"ANCHOR DRIFT: could not locate the enclosing function for the "
-                f"Conch construction in {target}.",
+                f"ANCHOR DRIFT: '_conch_agent_name body' is not inside _conch_agent_name in "
+                f"{target}. Update patches/patch_session_name.py.",
                 file=sys.stderr,
             )
             return 1
-        out = out[:fn_start] + "\n" + HELPER_SRC.rstrip("\n") + "\n" + out[fn_start:]
-
-    if QUEUE_MARKER not in out:
-        count = out.count(A_QUEUE)
-        if count != 1:
-            print(
-                f"ANCHOR DRIFT: 'queue register' matched {count} times (expected 1) in "
-                f"{target}. Upstream converse.py changed (has PR #556 merged?) — "
-                f"update patches/patch_session_name.py.",
-                file=sys.stderr,
-            )
-            return 1
-        out = out.replace(A_QUEUE, R_QUEUE, 1)
+        out = out[:body] + R_AGENT_BODY + out[body + len(A_AGENT_BODY):]
+        # The helper at module level, immediately before _conch_agent_name.
+        out = out[:start] + "\n" + HELPER_SRC.rstrip("\n") + "\n" + out[start:]
 
     if CLAUDE_NAME_MARKER not in out and "\ndef _vml_session_name() -> str:" in out:
         count = out.count(A_CLAUDE_NAME)
