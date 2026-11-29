@@ -46,7 +46,9 @@ cp "$REPO/patches/"*.py "$REPO/patches/manifest.json" "$REPO/patches/manifest.wi
 # The native launcher and what it installs.
 cp "$REPO/scripts/windows/voicemode_native.py" "$REPO/scripts/windows/dependencies.json" \
    "$REPO/scripts/windows/requirements.lock" "$DIR/scripts/windows/"
-cp "$REPO/kokoro-onnx-server.py" "$DIR/"
+cp "$REPO/kokoro-onnx-server.py" "$REPO/piper-proxy.py" "$DIR/"
+mkdir -p "$DIR/voices"
+cp "$REPO/voices/piper-voices.json" "$DIR/voices/"
 # The shared supervisor package, and the profile the native launcher builds over it.
 mkdir -p "$DIR/vml_supervisor" "$DIR/vml_profiles"
 cp "$REPO/vml_supervisor/"*.py "$DIR/vml_supervisor/"

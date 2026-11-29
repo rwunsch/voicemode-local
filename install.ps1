@@ -27,7 +27,10 @@
     OpenAI API key. If not given, reuses any existing key in ~/.claude.json.
 
 .PARAMETER NoPiper
-    Skip Piper TTS (German/Dutch/etc.). Default: Piper enabled.
+    Skip Piper TTS (German/Dutch/etc.). Default: Piper enabled. In the WSL modes:
+    no Piper Docker profile or proxy. In windows-native: setup --no-piper, which
+    writes VOICEMODE_NATIVE_PIPER=false to ~/.voicemode/voicemode.env and installs
+    no Piper models or service (the German voices p_de_thorsten and p_de_eva).
 
 .PARAMETER NoStart
     Don't start services after install. Default: services started.
@@ -292,6 +295,8 @@ function Invoke-NativeInstall {
     # answered on the console); otherwise it asks nothing and VOICEMODE_WHISPER_GPU stays auto.
     $setupArgs = @("setup")
     if (-not (Test-Interactive)) { $setupArgs += "--no-questions" }
+    # Piper (the German voices) is on by default; -NoPiper writes VOICEMODE_NATIVE_PIPER=false.
+    if ($NoPiper) { $setupArgs += "--no-piper" }
     & $python $script @setupArgs | Out-Host
     if ($LASTEXITCODE -ne 0) { fail "setup failed (exit $LASTEXITCODE); see the lines above."; return 1 }
     $info = Get-NativeInfo $python $script
@@ -526,7 +531,8 @@ if (-not (Test-Path $venvPy)) {
     uv venv $venv --python $pyExe | Out-Null
 }
 $pkgs = @("voice-mode==8.12.0")  # pinned: patch anchors target this version
-if ($Mode -eq "windows-native" -and $EnablePiper) { $pkgs += "piper-tts" }
+# Piper in the WSL modes runs in WSL/Docker; windows-native never reaches this step (it exits
+# above, and voicemode_native.py setup installs piper-tts from its lock).
 Write-Host "  Installing: $($pkgs -join ', ')..."
 uv pip install --python $venvPy @pkgs 2>&1 | Out-Null
 ok "voice-mode installed in $venv"

@@ -43,10 +43,17 @@ is on, or auto (the default) and vml_supervisor.gpu finds a usable GPU; else the
 that the CUDA build really runs on the GPU and fails with whisper_gpu_failed otherwise: nothing
 falls back to the CPU without saying so (docs/windows-native/README.md).
 
-Speech services listen on 127.0.0.1 only, on the first free port of 28880-28899 (TTS)
-and 22022-22041 (STT), or a port set in VOICEMODE_NATIVE_TTS_PORT / _STT_PORT. Never
-8880, 8881, 8882, 2022 or 9000 (the WSL and Docker setup), nor FELIX's 18880-18899
-and 12022-12041.
+Speech services listen on 127.0.0.1 only, on the first free port of 28880-28899 (TTS),
+22022-22041 (STT) and 28900-28919 (Piper), or a port set in VOICEMODE_NATIVE_TTS_PORT /
+_STT_PORT / _PIPER_PORT. Never 8880, 8881, 8882, 2022 or 9000 (the WSL and Docker setup),
+nor FELIX's 18880-18899 and 12022-12041.
+
+Piper TTS (the German voices p_de_thorsten and p_de_eva, piper-proxy.py) is on unless
+VOICEMODE_NATIVE_PIPER=false (setup --no-piper writes that to voicemode.env): then setup
+downloads no Piper model, starts no Piper service and voice-mode gets Kokoro alone. The
+piper-tts wheel is in the one lock either way. A runtime records whether it was set up with
+Piper; only such a runtime, with the setting on, starts it. Kokoro is listed first in
+VOICEMODE_TTS_BASE_URLS, Piper second; a Piper that does not start leaves Kokoro speaking.
 
 Lifetime: a connector holds a lease while it runs. On Windows the services, the trigger and
 the listener are children of one voice host per install, started through Windows' process
@@ -93,6 +100,8 @@ REPO = HERE.parents[1]
 DEPENDENCIES = HERE / "dependencies.json"
 PATCHES = REPO / "patches"
 TTS_SERVER = REPO / "kokoro-onnx-server.py"
+PIPER_SERVER = REPO / "piper-proxy.py"
+PIPER_VOICES = REPO / "voices" / "piper-voices.json"
 
 # The lifecycle lives in vml_supervisor and the values in vml_profiles/claude.py, both in this
 # checkout beside scripts/: the checkout's root goes on the import path (Task 8 ruling).
@@ -112,7 +121,8 @@ from vml_supervisor.state import atomic_json, exclusive  # noqa: E402,F401  (set
 LOOPBACK = "127.0.0.1"
 LOCAL_HOSTS = "127.0.0.1,localhost,::1"
 PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")
-PORT_SETTINGS = {"tts": "VOICEMODE_NATIVE_TTS_PORT", "stt": "VOICEMODE_NATIVE_STT_PORT"}
+PORT_SETTINGS = {"tts": "VOICEMODE_NATIVE_TTS_PORT", "stt": "VOICEMODE_NATIVE_STT_PORT",
+                 "piper": "VOICEMODE_NATIVE_PIPER_PORT"}
 SPEECH = ("tts", "stt")
 OPTIONAL = ("pill", "ptt", "barge")
 OPTIONAL_SETTINGS = {"pill": "VOICEMODE_PILL", "ptt": "VOICEMODE_PTT_ENABLED",
@@ -148,6 +158,38 @@ SYNTH_CHECK = (
     "    sys.exit('Kokoro produced no audio')\n"
     "print(f'Kokoro synthesised {len(samples)} samples at {rate} Hz into memory; no sound was output')\n"
 )
+# Piper synthesises one short German text per installed voice into a WAV in memory; nothing is
+# played. A failing voice is named with its error (closing a WAV whose header was never set
+# raises its own error, which must not hide the synthesis error: piper-proxy.py does the same).
+PIPER_SYNTH_CHECK = (
+    "import io, sys, wave\n"
+    "from piper import PiperVoice\n"
+    "failed = []\n"
+    "for voice, model in zip(sys.argv[1::2], sys.argv[2::2]):\n"
+    "    try:\n"
+    "        buffer = io.BytesIO()\n"
+    "        output = wave.open(buffer, 'wb')\n"
+    "        try:\n"
+    "            PiperVoice.load(model).synthesize_wav('Kurzer Test.', output)\n"
+    "        finally:\n"
+    "            try:\n"
+    "                output.close()\n"
+    "            except Exception:\n"
+    "                pass\n"
+    "        with wave.open(io.BytesIO(buffer.getvalue()), 'rb') as audio:\n"
+    "            frames, rate = audio.getnframes(), audio.getframerate()\n"
+    "        if frames == 0 or rate <= 0:\n"
+    "            raise RuntimeError('Piper produced no audio')\n"
+    "        print(f'Piper {voice} synthesised {frames} samples at {rate} Hz into memory; no sound was output')\n"
+    "    except Exception as error:\n"
+    "        failed.append(f'Piper voice {voice} ({model}): {type(error).__name__}: {error}')\n"
+    "if failed:\n"
+    "    sys.exit('; '.join(failed))\n"
+)
+PIPER_SETTING = "VOICEMODE_NATIVE_PIPER"
+PIPER_FEATURE = "piper"   # a model's "feature" in dependencies.json: downloaded only with Piper on
+PIPER_OFF_STEP = (f"Set {PIPER_SETTING}=false (in the environment or ~/.voicemode/voicemode.env) and run "
+                  "setup again to install without Piper, then restart the voice connector.")
 STOP_TIMEOUT = 5
 MAX_ESPEAK_PATH = 160
 # Windows' 260-character path limit; FELIX measured its longest runtime file at 125
@@ -213,6 +255,39 @@ def optional_services():
     writes to this install's control pipe, never to the WSL relay."""
     return [kind for kind in OPTIONAL if truthy(setting(OPTIONAL_SETTINGS[kind], ""))
             or (kind == "barge" and is_auto(setting(OPTIONAL_SETTINGS[kind], "")))]
+
+
+def piper_enabled():
+    """VOICEMODE_NATIVE_PIPER: on unless it says false (read as truthy reads a setting: spaces and
+    quotes dropped, any case), like the Mac's PIPER_ENABLED=true default."""
+    return (setting(PIPER_SETTING, "") or "").strip().strip("\"'").strip().lower() != "false"
+
+
+def piper_installed(runtime):
+    """Whether the runtime was set up with Piper (.complete.json); False for one set up before."""
+    complete = read_json(Path(runtime) / ".complete.json")
+    return isinstance(complete, dict) and complete.get("piper") is True
+
+
+def piper_active(runtime):
+    """Piper runs for this runtime: the setting is on and the runtime has it."""
+    return piper_enabled() and piper_installed(runtime)
+
+
+def models_for(data, piper):
+    """dependencies.json's models this install needs: Piper's only with piper."""
+    return [item for item in data["models"] if piper or item.get("feature") != PIPER_FEATURE]
+
+
+def piper_voices(data):
+    """voices/piper-voices.json reduced to the voices whose model dependencies.json pins: the
+    runtime's voices file, so piper-proxy.py never offers (or downloads unchecked) another."""
+    config = json.loads(PIPER_VOICES.read_text(encoding="utf-8"))
+    pinned = {Path(item["path"]).name for item in data["models"] if item.get("feature") == PIPER_FEATURE}
+    voices = [voice for voice in config["voices"] if f"{voice['piper_model']}.onnx" in pinned]
+    ids = [voice["id"] for voice in voices]
+    default = config.get("default_voice") if config.get("default_voice") in ids else (ids[0] if ids else "")
+    return {"voices": voices, "default_voice": default, "models_dir": "models/piper"}
 
 
 def felix_roots():
@@ -458,23 +533,30 @@ def check_whisper_gpu(runtime):
     return line
 
 
-def runtime_inputs():
-    """Every file whose bytes go into a runtime; a change to any of them means a new runtime."""
+def runtime_inputs(piper=None):
+    """Every file whose bytes go into a runtime; a change to any of them means a new runtime.
+    Piper's server and voices only with Piper (piper, else piper_enabled())."""
+    piper = piper_enabled() if piper is None else piper
     patches = json.loads((PATCHES / "manifest.windows.json").read_text(encoding="utf-8"))
     steps = [PATCHES / (step.get("patch") or step.get("copy")) for step in patches["steps"]]
     return [DEPENDENCIES, HERE / "requirements.lock", TTS_SERVER,
+            *((PIPER_SERVER, PIPER_VOICES) if piper else ()),
             PATCHES / "apply.py", PATCHES / "manifest.windows.json", *steps]
 
 
-def manifest(choice=None):
-    """The dependencies and a digest of every runtime input and of the whisper build (the
-    choice, else whisper_choice()): a runtime with the other build is not current."""
+def manifest(choice=None, piper=None):
+    """The dependencies and a digest of every runtime input, of the whisper build (the choice,
+    else whisper_choice()) and of whether Piper is in it (piper, else piper_enabled()): a
+    runtime with the other build, or the other Piper choice, is not current."""
     data = json.loads(DEPENDENCIES.read_text(encoding="utf-8"))
     choice = whisper_choice() if choice is None else choice
+    piper = piper_enabled() if piper is None else piper
     value = hashlib.sha256()
-    for path in runtime_inputs():
+    for path in runtime_inputs(piper):
         value.update(path.relative_to(REPO).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     value.update(b"whisper-build\0" + choice["build"].encode() + b"\0")
+    if piper:   # absent when off; with it on every runtime digest changes (a new lock did anyway)
+        value.update(b"piper\0on\0")
     return data, value.hexdigest()
 
 
@@ -600,13 +682,13 @@ def read_json(path, default=None):
 def runtime_environment(runtime, ports=None):
     """The user's environment, minus proxies, pointed at this install's own services, with
     the native switch as the barge control command (the voice_barge tool and the pill's
-    toggle run it)."""
+    toggle run it). Kokoro's URL first, then Piper's when ports has one."""
     ports = ports or {"tts": profile_values.TTS_PORTS[0], "stt": profile_values.STT_PORTS[0]}
     env = {key: value for key, value in os.environ.items()
            if key.lower() not in PROXY_VARIABLES and key.lower() != "no_proxy"
            and key not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")}
     env.update(
-        VOICEMODE_TTS_BASE_URLS=url(ports["tts"]),
+        VOICEMODE_TTS_BASE_URLS=",".join([url(ports["tts"]), *([url(ports["piper"])] if ports.get("piper") else [])]),
         VOICEMODE_STT_BASE_URLS=url(ports["stt"]),
         # whisper-server runs without --convert, which needs ffmpeg: it takes WAV.
         VOICEMODE_STT_AUDIO_FORMAT="wav",
@@ -644,14 +726,19 @@ def configured_runtime(root, expected):
         raise VoiceError("The native runtime is incomplete.", setup_step())
     if complete.get("layout") != LAYOUT:
         raise VoiceError("The native runtime is from a layout this launcher cannot start.", setup_step())
-    for name in REQUIRED_FILES:
+    for name in REQUIRED_FILES + (PIPER_FILES if complete.get("piper") is True else ()):
         if not (runtime / name).is_file():
             raise VoiceError(f"The native runtime is missing {name}.", setup_step())
     return runtime, record.get("manifest") == expected
 
 
+PIPER_FILES = ("services/piper-proxy.py", "services/piper-voices.json")
+
+
 def check_models(runtime):
-    for item in json.loads((runtime / "dependencies.json").read_text(encoding="utf-8"))["models"]:
+    """Every model the runtime needs is there at its size; Piper's only while Piper runs for it."""
+    data = json.loads((runtime / "dependencies.json").read_text(encoding="utf-8"))
+    for item in models_for(data, piper_active(runtime)):
         path = runtime / item["path"]
         if not path.is_file() or path.stat().st_size != item["size"]:
             raise VoiceError(f"Voice model missing or truncated: {path}.", setup_step())
@@ -697,7 +784,7 @@ def model_source(root, item):
 
 def relink_models(runtime, data, root):
     """A model downloaded again is a new file; a hard link would still reach the old one."""
-    for item in data["models"]:
+    for item in models_for(data, piper_installed(runtime)):
         destination = runtime / item["path"]
         source = model_source(root, item)
         if not (destination.is_file() and os.path.samefile(destination, source)):
@@ -705,10 +792,25 @@ def relink_models(runtime, data, root):
             link_model(destination, source)
 
 
+def check_piper(runtime, voices):
+    """Setup's Piper check: PIPER_SYNTH_CHECK for each (voice id, model path) of voices, nothing
+    played. A failure is piper_check_failed naming the voice and its error, with the way back
+    (setup without Piper)."""
+    args = [str(part) for voice, model in voices for part in (voice, model)]
+    try:
+        run([venv_program(runtime, "python"), "-c", PIPER_SYNTH_CHECK, *args],
+            env=runtime_environment(runtime), stderr=subprocess.PIPE, text=True)
+    except subprocess.CalledProcessError as error:
+        said = (error.stderr or "").strip().splitlines()
+        raise VoiceError(f"piper_check_failed: {said[-1] if said else f'exit {error.returncode}'}",
+                         PIPER_OFF_STEP) from error
+
+
 def setup(root):
     check_machine()
     choice = whisper_choice()
-    data, expected = manifest(choice)
+    piper = piper_enabled()
+    data, expected = manifest(choice, piper)
     probe = root / RUNTIMES / (expected[:12] + "-xxxxxxxx")
     phonemes = site_packages(probe / ".venv", data) / "espeakng_loader/espeak-ng-data"
     if len(os.fsencode(phonemes)) >= MAX_ESPEAK_PATH:
@@ -725,14 +827,15 @@ def setup(root):
     # uv's Python lives under the root too, so the runtime depends on nothing outside it.
     uv_env = {**os.environ, "UV_CACHE_DIR": str(uv_cache), "UV_PYTHON_INSTALL_DIR": str(root / "python")}
     try:
-        return _setup_locked(root, data, expected, uv, uv_env, choice)
+        return _setup_locked(root, data, expected, uv, uv_env, choice, piper)
     finally:
         shutil.rmtree(uv_cache, ignore_errors=True)
 
 
-def _setup_locked(root, data, expected, uv, uv_env, choice):
+def _setup_locked(root, data, expected, uv, uv_env, choice, piper=False):
+    models = models_for(data, piper)
     with exclusive(root / ".setup.lock"):
-        for item in data["models"]:
+        for item in models:
             download(item, model_source(root, item))
         if (root / "active.json").exists():
             try:
@@ -745,6 +848,7 @@ def _setup_locked(root, data, expected, uv, uv_env, choice):
                     prune_runtimes(root, runtime.name)
                     print(f"Already installed at {runtime}. Nothing was started.")
                     print(whisper_summary(whisper_record(runtime)))
+                    print(piper_summary(runtime))
                     return runtime
         holders = root / RUNTIMES
         holders.mkdir(exist_ok=True)
@@ -774,23 +878,31 @@ def _setup_locked(root, data, expected, uv, uv_env, choice):
             (runtime / "services").mkdir(exist_ok=True)
             shutil.copy2(TTS_SERVER, runtime / "services/kokoro-onnx-server.py")
             shutil.copy2(DEPENDENCIES, runtime / "dependencies.json")
-            for item in data["models"]:
+            voices = piper_voices(data) if piper else None
+            if piper:
+                shutil.copy2(PIPER_SERVER, runtime / "services/piper-proxy.py")
+                atomic_json(runtime / "services/piper-voices.json", voices)
+            for item in models:
                 destination = runtime / item["path"]
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 link_model(destination, model_source(root, item))
             # An import check only: it loads the packages and plays nothing.
             run([venv_program(runtime, "python"), "-c",
                  "import voice_mode, kokoro_onnx, soundfile, sounddevice, psutil, "
-                 "voice_mode.voice_pill_state, voice_mode.control_transport"],
+                 "voice_mode.voice_pill_state, voice_mode.control_transport" + (", piper" if piper else "")],
                 env=runtime_environment(runtime))
             run([venv_program(runtime, "python"), "-c", SYNTH_CHECK, runtime / "models/kokoro/kokoro-v1.0.onnx",
                  runtime / "models/kokoro/voices-v1.0.bin", DEFAULT_VOICE], env=runtime_environment(runtime))
+            if piper:
+                check_piper(runtime, [(voice["id"], runtime / "models/piper" / f"{voice['piper_model']}.onnx")
+                                      for voice in voices["voices"]])
             # The CUDA build must really load on the GPU: a failure fails setup with the next step
             # (VOICEMODE_WHISPER_GPU=off), and the previous runtime stays selected.
             whisper = dict(choice)
             if choice["build"] == "cuda":
                 whisper["gpu_check"] = check_whisper_gpu(runtime)
-            atomic_json(runtime / ".complete.json", {"manifest": expected, "layout": LAYOUT, "whisper": whisper})
+            atomic_json(runtime / ".complete.json", {"manifest": expected, "layout": LAYOUT, "whisper": whisper,
+                                                     "piper": piper})
             atomic_json(root / "active.json", {"manifest": expected, "runtime": runtime.name})
         except BaseException:
             shutil.rmtree(runtime, ignore_errors=True)
@@ -800,7 +912,19 @@ def _setup_locked(root, data, expected, uv, uv_env, choice):
         print(f"Removed runtimes no longer in use: {', '.join(removed)}.")
     print(f"Installed at {runtime}. Nothing was started and no audio was played or recorded.")
     print(whisper_summary(whisper_record(runtime)))
+    print(piper_summary(runtime))
     return runtime
+
+
+def piper_summary(runtime):
+    """One line for people: whether Piper is in the runtime and runs."""
+    if not piper_installed(runtime):
+        return f"Piper TTS: not installed ({PIPER_SETTING}=false, or set up before Piper)."
+    voices = read_json(Path(runtime) / "services/piper-voices.json", {}) or {}
+    names = ", ".join(v.get("id", "?") for v in voices.get("voices", [])) or "no voices"
+    if not piper_enabled():
+        return f"Piper TTS: installed ({names}) but off ({PIPER_SETTING}=false): run setup to remove it."
+    return f"Piper TTS: on ({names})."
 
 
 def prune_runtimes(root, active):
@@ -954,7 +1078,8 @@ def profile_of(root, runtime=None):
     """This install's HostProfile (vml_profiles/claude.py), for the runtime given or the active one."""
     runtime = Path(runtime) if runtime is not None else active_runtime(root)
     return profile_values.personal_profile(root, runtime, env=connector_environment(runtime),
-                                           allow_outside=ALLOW_OUTSIDE, windows=WINDOWS)
+                                           allow_outside=ALLOW_OUTSIDE, windows=WINDOWS,
+                                           piper=piper_active(runtime))
 
 
 def say(results, quiet=QUIET):
@@ -983,7 +1108,8 @@ def host_backstop(profile, said):
 
 
 def port_setting(kind):
-    """The port VOICEMODE_NATIVE_TTS_PORT / _STT_PORT sets (environment, then voicemode.env), or None."""
+    """The port VOICEMODE_NATIVE_TTS_PORT / _STT_PORT / _PIPER_PORT sets (environment, then
+    voicemode.env), or None."""
     raw = setting(PORT_SETTINGS[kind])
     if raw is None:
         return None
@@ -1002,7 +1128,8 @@ def port_setting(kind):
 def write_port_settings(root):
     """run/ports.json from the port settings, for whoever chooses the ports: on Windows the host,
     which inherits no environment and must not miss a port set in it."""
-    ports = {kind: port for kind in SPEECH if (port := port_setting(kind)) is not None}
+    kinds = (*SPEECH, "piper") if piper_enabled() else SPEECH
+    ports = {kind: port for kind in kinds if (port := port_setting(kind)) is not None}
     sv_state.atomic_json(Path(root) / "run" / profile_values.PORTS_FILE, ports)
 
 
@@ -1068,7 +1195,13 @@ def ensure_speech(profile, helpers=True):
     say(results)   # all of them, also when one below becomes the error: none goes unsaid
     if any(kind not in ports for kind in SPEECH):
         raise failure(results, profile.runtime_dir)
-    return {kind: ports[kind] for kind in SPEECH}
+    if "piper" in profile.services and "piper" not in ports:
+        # Piper is the second TTS server: without it Kokoro still speaks (a Piper voice too, with
+        # an installed Kokoro voice of its language, patches/voice_fallback.py).
+        log = Path(profile.run_dir) / "piper.log"
+        print(f"voicemode-local: Piper TTS did not start (see {log}); speech uses Kokoro only.",
+              file=sys.stderr, flush=True)
+    return {kind: ports[kind] for kind in (*SPEECH, "piper") if kind in ports}
 
 
 def leave(profile):
@@ -1328,8 +1461,8 @@ def _switch_pill(root, kind, on, name, value):
             print(f"No voice connector is running: the {noun} starts with the next voice connector.")
             return 0
         state.pop(kind, None)
-        ports = {k: state[k]["port"] for k in SPEECH if procs.owned(state.get(k))}
-        env = runtime_environment(runtime, ports if len(ports) == len(SPEECH) else None)
+        ports = {k: state[k]["port"] for k in (*SPEECH, "piper") if procs.owned(state.get(k))}
+        env = runtime_environment(runtime, ports if all(k in ports for k in SPEECH) else None)
         env[name] = value  # the window checks it, and a stale false from voice-mode must not stop it
         process = start_pill(profile_of(root, runtime), runtime, env, state)
         print(f"The {noun} started (process {process.pid}).")
@@ -1507,7 +1640,7 @@ def status(root):
     state = read_json(root / "run/state.json", {}) or {}
     running = {kind: entry for kind, entry in state.items() if procs.owned(entry)}
     profile = profile_of(root, runtime)
-    for kind in SPEECH:
+    for kind in profile.services:
         if kind in running:
             spec = profile.services[kind]
             if not sv_services.check_service(spec.ready_kind, running[kind]["port"], spec.ready_path):
@@ -1520,6 +1653,7 @@ def status(root):
         print("Not running; the services start with the voice connector.")
     print(f"Installed at {runtime}.")
     print(whisper_summary(whisper_record(runtime)))
+    print(piper_summary(runtime))
     use = disk_use(root)
     print(f"Disk: {use['root']:,} bytes in {root} (runtime {use['runtime']:,}, downloads "
           f"{use['downloads']:,}, Python {use['python']:,}; a hard-linked file counted once).")
@@ -1671,11 +1805,15 @@ def main(argv=None):
                         help="accept a VOICEMODE_NATIVE_ROOT outside the profile and LOCALAPPDATA")
     parser.add_argument("--no-questions", action="store_true",
                         help="setup: ask nothing (VOICEMODE_WHISPER_GPU stays as it is, auto if unset)")
+    parser.add_argument("--no-piper", action="store_true",
+                        help="setup: write VOICEMODE_NATIVE_PIPER=false to voicemode.env and set up without Piper")
     args = parser.parse_args(argv)
     if (args.command in SWITCHES) != (args.action is not None):
         parser.error("on, off or status goes with barge, pill and ptt only, and they need one")
     if args.action == "auto" and args.command != "barge":
         parser.error("auto is for barge only")
+    if args.no_piper and args.command != "setup":
+        parser.error("--no-piper goes with setup only")
     global ALLOW_OUTSIDE
     ALLOW_OUTSIDE = args.allow_root_outside_profile
     try:
@@ -1689,6 +1827,12 @@ def main(argv=None):
             if restarted is not None:
                 return restarted
         if args.command == "setup":
+            if args.no_piper:
+                # Written, not only passed: every launch reads it too, and a launch with Piper on
+                # would find this runtime out of date.
+                path = resolver().env_file()
+                write_setting(path, PIPER_SETTING, "false")
+                print(f"{PIPER_SETTING}=false in {path}.", file=sys.stderr, flush=True)
             if args.no_questions:
                 offer_gpu(interactive=False)
             else:

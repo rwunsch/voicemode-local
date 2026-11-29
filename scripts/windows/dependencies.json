@@ -1,5 +1,5 @@
 {
-  "_provenance": "python, models and whisper copied from felix-framework plugins/voicemode/dependencies.json and dependencies.windows.json at commit aea841ffd (branch feat/voice-opt-in); lock from runtime/requirements.lock there. whisper_cuda (added 2026-11-17) is the CUDA 12.4 build of the same whisper.cpp release b5454: size and sha256 from GitHub's asset digest, and checked by downloading it and hashing it.",
+  "_provenance": "python, models and whisper copied from felix-framework plugins/voicemode/dependencies.json and dependencies.windows.json at commit aea841ffd (branch feat/voice-opt-in); lock from runtime/requirements.lock there. whisper_cuda (added 2026-11-17) is the CUDA 12.4 build of the same whisper.cpp release b5454: size and sha256 from GitHub's asset digest, and checked by downloading it and hashing it. The four models/piper files (feature \"piper\": downloaded only with VOICEMODE_NATIVE_PIPER on; added 2026-11-29) are a voicemode-local addition, not in FELIX's dependencies: the German Piper voices p_de_thorsten and p_de_eva from huggingface rhasspy/piper-voices v1.0.0, the files piper-proxy.py downloads on Linux; size and sha256 by downloading and hashing them (the .onnx hashes also equal Hugging Face's X-Linked-ETag). The lock's piper-tts==1.8.0 (and its dependency pathvalidate) is a voicemode-local addition too.",
   "python": "3.12",
   "lock": "requirements.lock",
   "models": [
@@ -26,6 +26,34 @@
       "url": "https://raw.githubusercontent.com/snakers4/silero-vad/bfdc0193023f121ea5b3cc7b176dbed570a68a59/src/silero_vad/data/silero_vad.onnx",
       "size": 2327524,
       "sha256": "1a153a22f4509e292a94e67d6f9b85e8deb25b4988682b7e174c65279d8788e3"
+    },
+    {
+      "path": "models/piper/de_DE-thorsten-high.onnx",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx",
+      "size": 113895201,
+      "sha256": "9df1c43c61149ef9b39e618e2b861fbe41e1fcea9390b2dac62e8761573ea4f1",
+      "feature": "piper"
+    },
+    {
+      "path": "models/piper/de_DE-thorsten-high.onnx.json",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/thorsten/high/de_DE-thorsten-high.onnx.json",
+      "size": 4875,
+      "sha256": "6de734444e4c3f9e33b7ebe2746dbc19b71e85f613e79c65acf623200b99a76a",
+      "feature": "piper"
+    },
+    {
+      "path": "models/piper/de_DE-eva_k-x_low.onnx",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/eva_k/x_low/de_DE-eva_k-x_low.onnx",
+      "size": 20628813,
+      "sha256": "e88cf290fbfb768bf111330d2e8a46e376b0d85e3423a28bfebbc863a260dad8",
+      "feature": "piper"
+    },
+    {
+      "path": "models/piper/de_DE-eva_k-x_low.onnx.json",
+      "url": "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/de/de_DE/eva_k/x_low/de_DE-eva_k-x_low.onnx.json",
+      "size": 4158,
+      "sha256": "ef14b3dcb279ab4b18422a7a132877bee7a148821bd91152fb7ae9c4b3d79625",
+      "feature": "piper"
     }
   ],
   "whisper": {
