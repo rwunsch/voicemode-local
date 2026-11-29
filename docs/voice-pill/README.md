@@ -735,7 +735,16 @@ follows.
   uses a control, Escape returns to your app (on the Mac the app that had the keyboard is
   activated again). The help lists the push-to-talk keys.
 - **Mute** closes the microphone only; replies still play. It is kept per install, across
-  sessions and a closed pill. Without the Orb: **Mute mic** / **Unmute mic** in the classic panel (Unmute mic also in the compact pill while muted),
+  sessions and a closed pill. **A muted listen gives up the voice floor** (Robert, 2026-11-29):
+  while a turn waits to listen only because of mute, it releases the conch (upstream's
+  `Conch.release`, which grants the next waiter), so other sessions can speak; once unmuted it
+  takes the floor back through upstream's queue (`ConchQueue.register` + `Conch.try_acquire`, as
+  converse waits) before the mic opens. Muted longer than upstream's pause bound
+  (`VOICEMODE_CONTROL_PAUSE_TIMEOUT`, 300 s; 0 = no bound) ends the turn as a control stop with
+  "Microphone muted in the voice pill."; a floor not back within `VOICEMODE_CONCH_TIMEOUT`
+  (300 s) ends it with a note saying so. Pause keeps the floor, as before. Tested against
+  upstream's real conch and queue with a second process (`tests/test_mic_mute_floor.py`); not
+  yet run live with two voice sessions. Without the Orb: **Mute mic** / **Unmute mic** in the classic panel (Unmute mic also in the compact pill while muted),
   `voicemode-switch mute off`, or the `voice_mute` tool.
 - **Docking**: the Orb sits at the screen edge. **Undock** lets you drag it; dropping it at the
   side edge of any display docks it there again, at that height.
@@ -773,10 +782,14 @@ voice for all and no spoken names, as before).
 **How a session gets its voice** (`voice_pill_state.assign_voice`, at the session's first turn,
 before its voice is resolved):
 - The first live session keeps the default voice, or the pill's remembered last pick.
-- Every new session (another session is live) gets a random voice of its language that no
-  other live session uses (each one's override, else the voice of its last turn). Its language
-  is that of its choice in force (override, else the last pick), else of the voice it was called
-  with. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
+- **An explicit caller voice wins** (Robert, 2026-11-29): a session that passes a voice other
+  than the install's default (STACK `af_heart`, FORUM `am_echo` ...) keeps it; no random voice is
+  assigned and no question is asked. converse passes `TTS_VOICES[0]` when the caller gave none,
+  so no voice and the default voice cannot be told apart; both are treated as "no voice".
+- Every other new session (another session is live) gets a random voice of its language that
+  no other live session uses (each one's override, else the voice of its last turn, else the
+  install's default; also the override of a live process not registered yet). Its language is
+  that of its choice in force (override, else the last pick), else of the default voice. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
   (127.0.0.1 / localhost, `/audio/voices`, kept 60 s): never a cloud voice.
 - Only voices the pill would show are picked (`voice_pill_state.speakable`, the pill's own
   filter, moved there so the voice server uses it too): no dm_martin without the German Kokoro
@@ -790,9 +803,21 @@ before its voice is resolved):
 - The pick is kept as the session's override, marked `assigned: random`. A voice the user
   chooses (pill or `voice_session_voice`) overwrites it and is kept. A directory lock
   (`<pill dir>/voice_pick.lock`, waits at most 1 s) keeps two sessions starting together off the
-  same free voice.
+  same free voice: under it a first turn decides whether it is the first live session, picks and
+  registers (the servers' voice list is fetched before it). Before 2026-11-29 registering came
+  after the lock: in a review probe (B and C given voices before registering, a pool of three
+  with one in use) they got the same voice 19 times in 40; after, 0 in 40 (three runs).
 - The voice follows the language, as before: a caller voice of the session's language is
   replaced by the session's voice; one of another language is kept for that turn.
+- **A pick in the pill changes only its chat** (review, 2026-11-29). A pick is also written as
+  the machine's last choice (a new chat's first turn takes it, #1901), and a live session with no
+  override of its own follows the last choice; so before the last choice is written, every other
+  live session without an override is kept on what it speaks now (an override marked
+  `assigned: kept`). Per chat off: one voice for all, as before.
+- **A late pick is dropped**: the voice and language menus and Another voice send the pid of
+  the session the menu showed (`model.aimedAt`); the backend drops `set_voice`, `set_language`
+  and `random_voice` aimed at another session than the floor, as for Voice off and Done. A
+  message without a pid (an older page) still applies.
 
 **The one-time question.** The first converse result after a random assignment carries one line
 naming the voice and asking the model to ask the user whether it is good or another random one
