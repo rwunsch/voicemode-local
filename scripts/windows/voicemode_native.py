@@ -187,6 +187,7 @@ PIPER_SYNTH_CHECK = (
     "    sys.exit('; '.join(failed))\n"
 )
 PIPER_SETTING = "VOICEMODE_NATIVE_PIPER"
+OFF_WORDS = ("false", "0", "no", "off")   # Piper is on by default; any of these turns it off
 PIPER_FEATURE = "piper"   # a model's "feature" in dependencies.json: downloaded only with Piper on
 PIPER_OFF_STEP = (f"Set {PIPER_SETTING}=false (in the environment or ~/.voicemode/voicemode.env) and run "
                   "setup again to install without Piper, then restart the voice connector.")
@@ -258,9 +259,9 @@ def optional_services():
 
 
 def piper_enabled():
-    """VOICEMODE_NATIVE_PIPER: on unless it says false (read as truthy reads a setting: spaces and
+    """VOICEMODE_NATIVE_PIPER: on unless it says false, 0, no or off (spaces and
     quotes dropped, any case), like the Mac's PIPER_ENABLED=true default."""
-    return (setting(PIPER_SETTING, "") or "").strip().strip("\"'").strip().lower() != "false"
+    return (setting(PIPER_SETTING, "") or "").strip().strip("\"'").strip().lower() not in OFF_WORDS
 
 
 def piper_installed(runtime):

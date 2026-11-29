@@ -2438,7 +2438,9 @@ def _piper_runtime(vn, root, piper=True):
 
 @pytest.mark.parametrize("where,value,on", [
     (None, None, True), ("env", "false", False), ("env", " FALSE ", False), ("file", "false", False),
-    ("env", "true", True), ("file", '"false"', False)])
+    ("env", "true", True), ("file", '"false"', False),
+    # A default-on setting: every usual "off" word turns it off, not only "false".
+    ("env", "off", False), ("env", "0", False), ("env", "No", False), ("file", "OFF", False)])
 def test_piper_is_on_unless_the_setting_says_false(vn, home, monkeypatch, where, value, on):
     if where == "env":
         monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", value)

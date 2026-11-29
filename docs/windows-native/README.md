@@ -401,7 +401,7 @@ The models come from `huggingface.co/rhasspy/piper-voices/resolve/v1.0.0`, the f
 are a voicemode-local addition to the lock, not in FELIX's; regenerating it added only those two
 pins and changed no other.
 
-**Turning it off.** `VOICEMODE_NATIVE_PIPER=false` (the environment or `~/.voicemode/voicemode.env`;
+**Turning it off.** `VOICEMODE_NATIVE_PIPER=false (or 0, no, off)` (the environment or `~/.voicemode/voicemode.env`;
 any other value, or none, is on), then run setup again: no Piper model is downloaded, no Piper
 service starts, and `VOICEMODE_TTS_BASE_URLS` is Kokoro's alone, as before. `install.ps1 -NoPiper`
 in windows-native runs `setup --no-piper`, which writes that line to `voicemode.env` first (written,
