@@ -16,35 +16,37 @@ A second checkout lives at `C:\git\voicemode-local` (from WSL: `/mnt/c/git/voice
 
 ## Voice Selection on Startup
 
-When starting a voice conversation via `/voicemode:converse`, offer voice selection before the first message:
-
-> "Starting voice mode. Want me to pick a random voice for this session, or use the default (af_sky)? You can also name a specific voice."
-
-- **Random voice**: Pick from this pool of distinct-sounding voices (excludes current default):
-  `af_bella`, `af_heart`, `af_nova`, `am_adam`, `am_eric`, `am_puck`, `bf_emma`, `bm_daniel`, `bm_george`, `ff_siwis`, `if_sara`, `im_nicola`
-- **Named voice**: Use it directly as the `voice` parameter
+**Voice per chat (server-side, `VOICEMODE_VOICE_PER_CHAT`, default true; false/0/no/off = one voice for all, as before).** The server picks each chat's voice; do not offer a random pick at startup any more:
+- The first live voice session gets the default voice (or the pill's remembered last pick). Every **new** session gets a **random** local voice of its language that no other live session is using, kept as its own override. A language with one installed voice gets that voice. A voice the user chose (pill or tool) wins and is kept.
+- On such a session's first turn the converse result asks you, once, to ask the user whether the voice is good or another random one should be picked. Do that in a few words.
+- **`voice_session_voice`** tool (`"status"`, `"random"` or a voice id, installed and of the session's language) changes this chat's voice. Do not pass `voice` to converse to switch it: a voice of the session's own language is replaced by the session's voice; a voice of **another** language is kept for that turn (the voice follows the language of the text)
+- **Spoken name**: the server says the session's name ("voicemode-local: ...") in its own voice before its first spoken turn and whenever another session spoke last. **`voice_session_name`** tool sets it (`""` clears it back to the title); change it when the topic calls for it, keep it short, it is spoken aloud. See `docs/voice-pill/README.md` "Per-chat voices and names"
+- **Named voice**: when the user names a voice, use `voice_session_voice` with it
 - **German**: Piper's `p_de_thorsten`, or `dm_martin` only where the German Kokoro model is installed (`kokoro-onnx-server.py --download-german`, a third-party Hugging Face model; not installed by default, and then dm_martin fails on every server). Stock English Kokoro voices mispronounce German
 - **German voices speak German only.** With `dm_martin` (or any `p_de_*` voice) write every `message` in German, even if the user speaks English. The model phonemizes everything as German, so English text comes out garbled. If the user wants English, switch to an English voice instead
-- **Default / "just start"**: Proceed without specifying a voice
+- **Default / "just start"**: Proceed without specifying a voice (per chat on: the server's choice)
 - **A voice that is not installed** is spoken with an installed local voice of the same language (else the first installed `VOICEMODE_VOICES` entry), never OpenAI; the converse result then says "Voice X is not installed here; spoke with Y." (`patches/voice_fallback.py`). On voice-mode 9.x this also happens where the resolver refuses the voice before any request; a name that tells no language (`xx_nonexistent`) stays refused. A voice a configured local endpoint lists at `/v1/audio/voices` (Piper's `p_de_thorsten`) resolves without it (`patches/patch_local_voice_discovery.py`)
 - **Heard log**: `VOICEMODE_SAVE_CONVERSATION_TEXT=false` (or 0/no/off; default true) keeps heard and spoken text out of 9.x's `logs/conversations/heard_*.jsonl`: `heard.append` writes nothing and returns the record with seq 0. Read on every write. `heard.py` also works without fcntl (native Windows: msvcrt locks). See `docs/heard-log/README.md`
 - **Speech recognition follows the pill's language**: with a language chosen in the pill, the session's STT request passes its ISO code (de, en, ...) so Whisper does not guess; unset, auto-detect / `VOICEMODE_WHISPER_LANGUAGE` as before
 
-Pass the selected voice as the `voice` parameter on every `mcp__voicemode__converse` call for that session.
+With voice per chat off, pass the selected voice as the `voice` parameter on every `mcp__voicemode__converse` call for that session.
 
-**Also set a session label** so concurrent voice sessions are distinguishable when they
-hand off the mic. At voice-mode start, derive a short 1–3 word label for what this session
-is about (e.g. `queue-naming`, `windows-port`); fall back to the repo name if nothing
-specific stands out. Write it once:
+**Also set a session label** so concurrent voice sessions are distinguishable. At voice-mode
+start, derive a short 1–3 word label for what this session is about (e.g. `queue-naming`,
+`windows-port`); fall back to the repo name if nothing specific stands out, and set it with
+the `voice_session_name` tool. It writes `~/.voicemode/session_names/<id>.txt` under
+`CLAUDE_CODE_SESSION_ID`, else `COPILOT_AGENT_SESSION_ID` (where it ranks above the Copilot
+chat title); a name set at launch (`VOICEMODE_SESSION_NAME`) or by the user for the Claude
+session ranks above it, and the tool says so. Without the tool, write the file:
 
 ```bash
 mkdir -p ~/.voicemode/session_names && \
   printf '%s' '<label>' > ~/.voicemode/session_names/"$CLAUDE_CODE_SESSION_ID".txt
 ```
 
-This label is what a session announces on handoff ("This is <label>, <voice> —") and is
-spoken only when another session is waiting. If the user later says "call this session X",
-rewrite the file with the new label — it takes effect on the next exchange, no restart.
+The server speaks this name before the session's first spoken turn and whenever another
+session spoke the previous turn (per chat on). If the user later says "call this session X",
+call `voice_session_name` with X; it applies from the next exchange, no restart.
 
 ## Switching Voices Mid-Conversation
 
@@ -96,8 +98,10 @@ Inspect and drive the queue:
 
 Sessions are named by `patches/patch_session_name.py` — upstream hardcodes every
 holder as "converse", so without it `conch status` cannot tell your sessions
-apart. The label comes from `VOICEMODE_SESSION_NAME`, else
-`~/.voicemode/session_names/$CLAUDE_CODE_SESSION_ID.txt`, else the repo name.
+apart. The label comes from `VOICEMODE_SESSION_NAME`, else the Claude session's
+user-set name, else `~/.voicemode/session_names/<id>.txt` (Claude Code's id, then Copilot's,
+`patches/patch_session_label_override.py`; `voice_session_name` writes it), else the Copilot
+chat title, else the repo name.
 
 ## Voice Barge-In (stop talking when interrupted)
 

@@ -123,7 +123,11 @@ def current_modules(old):
 # baseline's output so everything else must still match to the byte:
 # (script, targets, the "(...)" tag its log lines carry). Extend this list, never loosen
 # the comparison. Empty at the baseline.
-INTENDED_SINCE_BASELINE: list = []
+INTENDED_SINCE_BASELINE: list = [
+    # per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29)
+    ("patch_session_label_override.py", ["tools/converse.py"], "(session label override)"),
+    ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
+]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = []
 

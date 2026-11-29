@@ -1,4 +1,5 @@
-"""MCP tools any client can call: voice_barge, voice_stop, voice_pill and voice_sensitivity.
+"""MCP tools any client can call: voice_barge, voice_stop, voice_pill, voice_sensitivity,
+voice_session_name and voice_session_voice.
 
 voice_sensitivity lives here so every install that already loads this module
 (VOICEMODE_TOOLS_ENABLED=...,voice_barge_tool) gets it without a settings change; it
@@ -8,10 +9,15 @@ where that module was not copied in.
 voice-mode's update_config can write the barge setting but cannot start or stop
 the trigger process, so voice_barge goes through voicemode-switch.
 
+voice_session_name and voice_session_voice (per chat, docs/voice-pill/per-chat-interface.md) act
+on the calling session, which is this voice server's own process: each chat has its own.
+
 Installed into voice_mode/tools/voice_barge_tool.py by patches/apply.sh.
 """
 import asyncio
 import os
+import sys
+from pathlib import Path
 
 from voice_mode import pill_autostart, voice_pill_state
 from voice_mode.server import mcp
@@ -159,3 +165,129 @@ async def voice_sensitivity(action: str = "status", level: str | None = None,
     except Exception as e:
         return f"Voice sensitivity is not installed in this voice server ({type(e).__name__}: {e})."
     return await asyncio.to_thread(control, action, level, vad_aggressiveness, silence_ms)
+
+
+# -- per chat: the session's name and voice (2026-11-29) ----------------------------------------
+
+SESSION_ID_SETTINGS = ("CLAUDE_CODE_SESSION_ID", "COPILOT_AGENT_SESSION_ID")
+
+
+def _session_id():
+    """The chat's id from this server's environment (Claude Code first), or None. Never a
+    path: the id names a file."""
+    for name in SESSION_ID_SETTINGS:
+        sid = (os.environ.get(name) or "").strip()
+        if sid:
+            return sid if Path(sid).name == sid and sid not in (".", "..") else None
+    return None
+
+
+def _labels_dir() -> Path:
+    """Where patch_session_name's resolver reads the session label (step 3)."""
+    return Path(os.path.expanduser("~/.voicemode")) / "session_names"
+
+
+def _resolved_name():
+    """The name the session is called now, by converse's own resolver when it is loaded."""
+    resolve = getattr(sys.modules.get("voice_mode.tools.converse"), "_vml_session_name", None)
+    try:
+        return resolve() if callable(resolve) else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _set_session_name(name):
+    sid = _session_id()
+    if sid is None:
+        return ("This voice server has no usable session id (CLAUDE_CODE_SESSION_ID or "
+                "COPILOT_AGENT_SESSION_ID), so the name cannot be set.")
+    clean = " ".join(str(name or "").split())[:64]
+    path = _labels_dir() / f"{sid}.txt"
+    if clean:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f".{sid}.tmp")
+        tmp.write_text(clean, encoding="utf-8")
+        os.replace(tmp, path)
+    else:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    resolved = _resolved_name()
+    if resolved:
+        try:
+            voice_pill_state.set_session_label(os.getpid(), resolved)
+        except Exception:  # noqa: BLE001 - the pill catches up at the next turn
+            pass
+    if not clean:
+        return ("The name override is cleared"
+                + (f"; this session is called '{resolved}' again." if resolved else "."))
+    if resolved and resolved != clean:
+        return (f"Saved '{clean}', but this session is still called '{resolved}': a name set at "
+                "launch or by the user ranks above it.")
+    return f"This session is now called '{clean}'; it is said before its turns when another session spoke last."
+
+
+@mcp.tool()
+async def voice_session_name(name: str = "") -> str:
+    """Set this chat's spoken and displayed name: said aloud before its turns when another
+    voice session spoke last, and shown in the voice pill.
+
+    Change it when the topic being talked about calls for it. Keep it short (one to three
+    words): it is spoken aloud in the room.
+
+    Args:
+        name: the new name; "" clears it back to the chat's title.
+    """
+    try:
+        return await asyncio.to_thread(_set_session_name, name)
+    except Exception as e:
+        return f"The session name could not be set ({type(e).__name__}: {e})."
+
+
+def _session_voice(action):
+    st = voice_pill_state
+    pid = os.getpid()
+    action = (action or "status").strip() if isinstance(action, str) else "status"
+    voice, language = st.session_voice(pid)
+    pool = st.voice_pool()
+    same = pool.get(language) or []
+    if action.lower() == "status":
+        in_use = st.voices_in_use(exclude=pid)
+        free = [v for v in same if v not in in_use and v != voice]
+        per_chat = "" if st.voice_per_chat() else " Voice per chat is off (VOICEMODE_VOICE_PER_CHAT)."
+        return (f"This session speaks with {voice} ({language or 'language unknown'})."
+                + (f" Other free {language} voices: {', '.join(free)}." if free else "")
+                + per_chat)
+    if action.lower() == "random":
+        pick = st.reroll_voice(pid, pool=pool)
+        if pick is None:
+            return f"No other free {language} voice is installed; still {voice}."
+        return f"This session now speaks with {pick} ({language})."
+    installed = {v: lang for lang, ids in pool.items() for v in ids}
+    if action not in installed:
+        return (f"{action} is not installed here (no local TTS server lists it). "
+                + (f"{language} voices: {', '.join(same)}." if same else ""))
+    if language and installed[action] != language:
+        return (f"{action} speaks {installed[action]}, and this session speaks {language}: the voice "
+                f"follows the language. Choose a {language} voice"
+                + (f" ({', '.join(same)})" if same else "") + ".")
+    st.set_override(pid, action, st.pill_choice(pid).get("language"))
+    return f"This session now speaks with {action} ({installed[action]})."
+
+
+@mcp.tool()
+async def voice_session_voice(action: str = "status") -> str:
+    """This chat's voice: each voice session has its own, of its language.
+
+    Use when the user wants another voice for this chat, or asks which voice it has.
+
+    Args:
+        action: "status" (the voice, its language and the other free voices), "random"
+            (another random voice of the language that no other session uses) or a voice id
+            (it must be installed and speak the session's language).
+    """
+    try:
+        return await asyncio.to_thread(_session_voice, action)
+    except Exception as e:
+        return f"The session voice could not be changed ({type(e).__name__}: {e})."

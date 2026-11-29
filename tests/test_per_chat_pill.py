@@ -1,0 +1,162 @@
+"""The pill backend's side of per-chat voices (docs/voice-pill/per-chat-interface.md).
+
+Snapshot additions: sessions[i].voice / .language, floor.voice / .language, voice_per_chat,
+voice_choices (ids of the floor's language with in_use_by). New command: random_voice.
+"""
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+PATCHES = Path(__file__).resolve().parent.parent / "patches"
+
+
+def _load(name):
+    spec = importlib.util.spec_from_file_location(name, PATCHES / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+st = _load("voice_pill_state")
+vp = _load("voice_pill")
+
+VOICES = {"English": ["af_sky", "am_puck", "bf_emma"], "German": ["p_de_thorsten"]}
+NO_CONCH = {"holder": None, "waiters": []}
+
+
+def snap(sessions, overrides=None, last_floor=None, conch=NO_CONCH, **kw):
+    return vp.build_snapshot({}, sessions, conch, last_floor=last_floor, overrides=overrides or {},
+                             platform="linux", voices=VOICES, default_voice="af_sky", **kw)
+
+
+def test_each_session_row_has_its_voice_and_language():
+    sessions = [{"pid": 1, "label": "a", "voice": "af_sky"},
+                {"pid": 2, "label": "b", "voice": "am_puck"},
+                {"pid": 3, "label": "c", "voice": None}]
+    s = snap(sessions, overrides={2: {"voice": "p_de_thorsten", "language": "German"}})
+    rows = {r["pid"]: r for r in s["sessions"]}
+    assert (rows[1]["voice"], rows[1]["language"]) == ("af_sky", "English")
+    assert (rows[2]["voice"], rows[2]["language"]) == ("p_de_thorsten", "German")
+    assert (rows[3]["voice"], rows[3]["language"]) == (None, None)
+
+
+def test_the_floor_has_its_voice_and_language():
+    sessions = [{"pid": 1, "label": "a", "voice": "af_sky"}, {"pid": 2, "label": "b", "voice": "bf_emma"}]
+    s = snap(sessions, last_floor={"pid": 2, "label": "b"})
+    assert s["floor"] == {"pid": 2, "label": "b", "voice": "bf_emma", "language": "English"}
+
+
+def test_no_floor_stays_none():
+    assert snap([])["floor"] is None
+
+
+def test_voice_per_chat_is_in_the_snapshot():
+    assert snap([])["voice_per_chat"] is True
+    assert snap([], voice_per_chat=False)["voice_per_chat"] is False
+
+
+def test_voice_choices_are_the_floors_language_with_who_uses_them():
+    sessions = [{"pid": 1, "label": "a", "voice": "af_sky"}, {"pid": 2, "label": "b", "voice": "bf_emma"}]
+    s = snap(sessions, last_floor={"pid": 1, "label": "a"})
+    assert s["voice_choices"] == [{"id": "af_sky", "in_use_by": 1}, {"id": "am_puck", "in_use_by": None},
+                                  {"id": "bf_emma", "in_use_by": 2}]
+
+
+def test_voice_choices_follow_a_german_floor():
+    sessions = [{"pid": 1, "label": "a", "voice": "af_sky"}]
+    s = snap(sessions, last_floor={"pid": 1, "label": "a"},
+             overrides={1: {"voice": "p_de_thorsten", "language": "German"}})
+    assert s["voice_choices"] == [{"id": "p_de_thorsten", "in_use_by": 1}]
+
+
+def test_existing_fields_keep_their_meaning():
+    sessions = [{"pid": 1, "label": "a", "voice": "af_sky"}]
+    s = snap(sessions, last_floor={"pid": 1, "label": "a"})
+    assert (s["voice"], s["language"]) == ("af_sky", "English")
+    assert {"pid", "label", "state", "position"} <= set(s["sessions"][0])
+
+
+# -- gather and random_voice -------------------------------------------------------------------
+
+PID = os.getpid()
+
+
+@pytest.fixture
+def ctx(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for key in ("VOICEMODE_PILL_REMEMBER_LAST", "VOICEMODE_TTS_VOICE", "VOICEMODE_BASE_DIR",
+                "VOICEMODE_VOICE_PER_CHAT", "VOICEMODE_PILL_LANGUAGES"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VOICEMODE_VOICES", "af_sky")
+    monkeypatch.setattr(st, "capture_backend", lambda: None)
+    monkeypatch.setattr(vp, "_install_dirs", lambda: [])
+    monkeypatch.setattr(vp, "BACKGROUND_REFRESH", False, raising=False)
+    monkeypatch.setattr(vp, "voices_by_language", lambda home=None, wait=True: {k: list(v) for k, v in VOICES.items()})
+    return vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "no.sock", switch=None)
+
+
+@pytest.fixture
+def other():
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    yield p.pid
+    p.kill()
+    p.wait()
+
+
+def _floor(ctx, voice="af_sky"):
+    st.register_session(PID, "felix", voice, ctx.base)
+    st._write_json(ctx.base / "last_floor.json", {"pid": PID, "label": "felix"})
+
+
+def test_gather_carries_the_setting(ctx, monkeypatch):
+    _floor(ctx)
+    assert vp.gather(ctx)["voice_per_chat"] is True
+    monkeypatch.setenv("VOICEMODE_VOICE_PER_CHAT", "false")
+    assert vp.gather(ctx)["voice_per_chat"] is False
+
+
+def test_random_voice_gives_the_floor_a_free_voice(ctx, other):
+    _floor(ctx)
+    st.register_session(other, "b", "am_puck", ctx.base)
+    vp.handle_command({"cmd": "random_voice"}, ctx)
+    assert st.get_override(PID, ctx.base) == {"voice": "bf_emma"}
+    s = vp.gather(ctx)
+    assert s["floor"]["voice"] == "bf_emma"
+
+
+def test_random_voice_keeps_the_language(ctx):
+    _floor(ctx, "p_de_thorsten")
+    st.set_override(PID, "p_de_thorsten", "German", ctx.base)
+    vp.handle_command({"cmd": "random_voice"}, ctx)     # the only German voice: no-op
+    assert st.get_override(PID, ctx.base) == {"voice": "p_de_thorsten", "language": "German"}
+
+
+def test_random_voice_without_a_free_one_is_a_no_op(ctx, other, monkeypatch):
+    monkeypatch.setattr(vp, "voices_by_language", lambda home=None, wait=True: {"English": ["af_sky", "am_puck"]})
+    _floor(ctx)
+    st.register_session(other, "b", "bf_emma", ctx.base)
+    st.set_override(other, "am_puck", None, ctx.base)   # its override, not its last turn, is in use
+    vp.handle_command({"cmd": "random_voice"}, ctx)
+    assert st.get_override(PID, ctx.base) == {}
+
+
+def test_random_voice_without_a_floor_is_a_no_op(ctx):
+    vp.handle_command({"cmd": "random_voice"}, ctx)
+    assert not (ctx.base / f"override-{PID}.json").exists()
+
+
+def test_random_voice_does_not_ask_the_question(ctx):
+    _floor(ctx)
+    vp.handle_command({"cmd": "random_voice"}, ctx)
+    assert "voice_session_voice" not in st.result_note(PID, base=ctx.base)
+
+
+def test_the_voice_commands_are_unchanged(ctx):
+    _floor(ctx)
+    vp.handle_command({"cmd": "set_voice", "voice": "am_puck"}, ctx)
+    assert st.get_override(PID, ctx.base) == {"voice": "am_puck"}
