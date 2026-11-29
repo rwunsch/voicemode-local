@@ -491,8 +491,6 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
-    if floor and any(s["pid"] == floor["pid"] and s.get("hide_after_end") for s in sessions):
-        visible = False
     if _stuck(status):
         # The server's event loop has not turned for a while (FELIX #2095): its socket
         # thread still says speaking/listening, which is no longer true.
@@ -926,6 +924,17 @@ def _set_barge(ctx, on: bool) -> None:
             ctx.barge_thread.start()
 
 
+def _aimed_elsewhere(msg, ctx) -> bool:
+    """A click names the floor pid the page saw ("pid"). True when it names another session
+    than the one holding the floor now: the click was aimed before the floor moved. A message
+    without "pid" (an older page, FELIX's own) is never refused."""
+    if "pid" not in msg:
+        return False
+    floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
+                      st._read_json(ctx.base / "last_floor.json"))
+    return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
+
+
 def handle_command(msg, ctx=None):
     """Apply one command. Anything malformed or unknown is ignored. Returns a line for the
     page ({"window": ...}) when the command has an answer, else None."""
@@ -943,6 +952,8 @@ def handle_command(msg, ctx=None):
     elif cmd == "set_mic_muted" and type(msg.get("on")) is bool:
         st.set_mic_muted(msg["on"], ctx.base)
     elif cmd == "done":
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late Done must not end the next session's turn (PR #8 review)
         # The pill's Done (FELIX #2094): ends the user's turn and sends what was said
         # (skip_forward while recording). Only while the server is listening: skip_forward is
         # sticky, so a Done landing just after listening ended would skip the next reply.
@@ -960,14 +971,14 @@ def handle_command(msg, ctx=None):
     elif cmd == "resume":
         st.set_paused(False, os.getpid(), ctx.base)
         st.send_control(ctx.sock, "resume")
-    elif cmd in ("stop", "end_voice"):
+    elif cmd == "stop":
         floor, is_holder = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                                   st._read_json(ctx.base / "last_floor.json"))
-        if cmd == "end_voice" and (not floor or type(msg.get("pid")) is not int or msg["pid"] != floor["pid"]):
-            return  # a delayed click must not end the next session
+        if "pid" in msg and (not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]):
+            return  # a late Voice off must not end the next session (PR #8 review)
         if floor:
             # A live socket belongs to the holder's turn; only a holder may be cut by it.
-            st.mark_stopped(floor["pid"], True, ctx.base, hide=(cmd == "end_voice"))
+            st.mark_stopped(floor["pid"], True, ctx.base)  # first: the cut turn's result reads it
             if not (is_holder and st.send_control(ctx.sock, "stop")):
                 st.request_stop(floor["pid"], ctx.base)
     elif cmd == "dismiss":

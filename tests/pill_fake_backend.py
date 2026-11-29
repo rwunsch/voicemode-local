@@ -55,9 +55,15 @@ def apply_command(line: bytes, live: dict, paused: dict) -> None:
             live.pop("phase", None)
         else:
             live["phase"] = phase
-    elif cmd == "end_voice":
+    elif cmd in ("stop", "done"):
+        # As voice_pill.py: a click naming another floor pid than the current one is dropped.
+        floor = live.get("floor", DEFAULT["floor"])
+        if "pid" in msg and (not floor or msg["pid"] != floor.get("pid")):
+            return
         paused.clear()
-        live.update(phase="stopped", visible=False)
+        live["phase"] = "stopped" if cmd == "stop" else "working"   # Voice off keeps the pill shown
+    elif cmd == "save_ui" and isinstance(msg.get("ui"), dict):
+        live["ui"] = msg["ui"]
     elif cmd == "interrupt_playback":
         paused.clear()
         live.update(phase="mic-muted" if live.get("mic_muted") else "listening", playback_id=None)

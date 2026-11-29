@@ -415,16 +415,12 @@ def touch_session(pid: int, voice: str | None = None, base=None,
     _write_json(path, s)
 
 
-def mark_stopped(pid: int, stopped: bool, base=None, *, hide=False) -> None:
-    """Keep the session listed; End voice may also hide its Pill until the next turn."""
+def mark_stopped(pid: int, stopped: bool, base=None) -> None:
+    """A stopped session stays listed: the pill closes only when its server exits."""
     path = _session_path(pid, base)
     s = _read_json(path)
     if s:
         s["stopped"] = stopped
-        if stopped and hide:
-            s["hide_after_end"] = True
-        elif not stopped:
-            s.pop("hide_after_end", None)
         _write_json(path, s)
 
 
@@ -456,10 +452,8 @@ def live_sessions(base=None) -> list[dict]:
                 _unlink(_barge_told_path(pid, base))
                 _unlink(_helpers_told_path(pid, base))
             continue
-        row = {k: s.get(k) for k in ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")}
-        if s.get("hide_after_end"):
-            row["hide_after_end"] = True
-        out.append(row)
+        out.append({k: s.get(k) for k in
+                    ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")})
     return out
 
 

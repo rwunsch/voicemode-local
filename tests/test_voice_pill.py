@@ -1803,20 +1803,54 @@ def test_mute_command_leaves_speaker_and_playback_untouched(ctx, monkeypatch):
     assert not st.mic_muted(ctx.base)
 
 
-def test_end_voice_hides_only_its_own_pill_until_a_new_turn(ctx, monkeypatch):
+def _floor_session(ctx, monkeypatch):
     p = os.getpid()
     st.register_session(p, "current", None, ctx.base)
     conch = {"holder": {"pid": p, "label": "current"}}
     monkeypatch.setattr(vp, "read_conch", lambda home: conch)
     sent = []
-    monkeypatch.setattr(st, "send_control", lambda path, cmd: sent.append(cmd) or True)
-    vp.handle_command({"cmd": "end_voice", "pid": p + 1}, ctx)
-    assert not sent and vp.build_snapshot({}, st.live_sessions(ctx.base), conch)["visible"]
+    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append(cmd) or True)
+    return p, conch, sent
+
+
+# Robert's review of PR #8 (2026-11-28): one Voice off, with Voice off's behaviour. The Orb's
+# End voice (which also hid the pill until the next turn) is gone.
+def test_end_voice_is_gone_and_does_nothing(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
     vp.handle_command({"cmd": "end_voice", "pid": p}, ctx)
-    assert sent == ["stop"]
-    assert not vp.build_snapshot({}, st.live_sessions(ctx.base), conch)["visible"]
-    st.mark_stopped(p, False, ctx.base)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    assert "hide_after_end" not in st.live_sessions(ctx.base)[0]
+
+
+def test_a_late_voice_off_never_hits_the_next_session(ctx, monkeypatch):
+    """A Voice off carries the floor pid the page saw; one aimed at another session is dropped."""
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop", "pid": p + 1}, ctx)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    vp.handle_command({"cmd": "stop", "pid": "x"}, ctx)          # not a pid: dropped too
+    assert sent == []
+    vp.handle_command({"cmd": "stop", "pid": p}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+    # Voice off keeps the pill on screen (it shows "Voice off: continuing in text").
     assert vp.build_snapshot({}, st.live_sessions(ctx.base), conch)["visible"]
+
+
+def test_a_voice_off_without_a_pid_still_works(ctx, monkeypatch):
+    """An older page (or FELIX's) sends {"cmd": "stop"} alone: unchanged."""
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop"}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_late_done_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    done = []
+    monkeypatch.setattr(st, "request_done", lambda sock: done.append(sock) or True)
+    vp.handle_command({"cmd": "done", "pid": p + 1}, ctx)
+    assert done == [] and sent == []
+    vp.handle_command({"cmd": "done", "pid": p}, ctx)
+    vp.handle_command({"cmd": "done"}, ctx)                       # older page: unchanged
+    assert len(done) == 2
 
 
 # FELIX #2095 (2026-11-27): the voice server's loop was stuck for minutes while its control
