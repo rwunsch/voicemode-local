@@ -436,6 +436,15 @@ test("app.js aims set_voice and set_language at the session the menu showed", as
   assert.match(voice, /M\.aimedAt\(\{ cmd: "set_voice", voice: this\.value \}, floorPid\)/);
 });
 
+// Review 2026-11-30: the buttons (Voice off, Done, Pause ...) name the session they showed too,
+// so a late Voice off or Done never hits the next chat.
+test("app.js aims the button clicks at the session the page showed", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(new URL("../ui/pill/app.js", import.meta.url), "utf8");
+  const press = app.split("function press(which) {", 2)[1].split("\n  }\n", 1)[0];
+  assert.match(press, /send\(M\.aimedAt\(\{ cmd: b\.cmd \}, floorPid\)\)/, press);
+});
+
 // -- 2026-11-17, a tester's feedback (n=1): controls easy to find, a coloured indicator of who
 // is speaking and when an interruption took effect, a voice preview.
 

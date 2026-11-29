@@ -757,6 +757,10 @@ before its voice is resolved):
   `set_language` and `random_voice` aimed at another session than the floor. A message without
   a pid (an older page) still applies. When the floor moves to another chat, a focused select
   lets go, so a pick landing late names the old chat and is dropped.
+- **A late Voice off or Done is dropped too** (Robert, 2026-11-30): the pill's buttons send the
+  same pid, and the backend drops `stop` and `done` aimed at another session than the floor, so a
+  click landing after the floor moved never ends the next chat's turn. Without a pid (an older
+  page, FELIX's own) they act as before.
 
 **The one-time question.** The first converse result after a random assignment carries one line
 naming the voice and asking the model to ask the user whether it is good or another random one

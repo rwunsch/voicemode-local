@@ -857,8 +857,8 @@ def _set_barge(ctx, on: bool) -> None:
 
 
 def _aimed_elsewhere(msg, ctx) -> bool:
-    """A pick names the floor pid the page saw ("pid"). True when it names another session
-    than the one holding the floor now: the pick was aimed before the floor moved. A message
+    """A pick or click names the floor pid the page saw ("pid"). True when it names another
+    session than the one holding the floor now: it was aimed before the floor moved. A message
     without "pid" (an older page, FELIX's own) is never refused."""
     if "pid" not in msg:
         return False
@@ -877,6 +877,8 @@ def handle_command(msg, ctx=None):
     if cmd == "interrupt":
         st.send_control(ctx.sock, "skip_forward")
     elif cmd == "done":
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late Done must not end the next session's turn (review 2026-11-30)
         # The pill's Done (FELIX #2094): ends the user's turn and sends what was said
         # (skip_forward while recording). Only while the server is listening: skip_forward is
         # sticky, so a Done landing just after listening ended would skip the next reply.
@@ -895,6 +897,8 @@ def handle_command(msg, ctx=None):
         st.set_paused(False, os.getpid(), ctx.base)
         st.send_control(ctx.sock, "resume")
     elif cmd == "stop":
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late Voice off must not end the next session (review 2026-11-30)
         floor, is_holder = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                                   st._read_json(ctx.base / "last_floor.json"))
         if floor:

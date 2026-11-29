@@ -1842,3 +1842,43 @@ def test_still_listening_setting(monkeypatch, tmp_path):
         assert vp.still_after(tmp_path) == 30.0
     monkeypatch.setenv("VOICEMODE_PILL_STILL_LISTENING_S", "0")
     assert vp.still_after(tmp_path) == 0.0
+
+
+# Review 2026-11-30 (Robert: yes): a Voice off or Done carries the floor pid the classic page
+# showed; one landing after the floor moved to another chat is dropped. Without a pid (an older
+# page, FELIX's own) it acts as before.
+def _floor_session(ctx, monkeypatch):
+    p = os.getpid()
+    st.register_session(p, "current", None, ctx.base)
+    conch = {"holder": {"pid": p, "label": "current"}}
+    monkeypatch.setattr(vp, "read_conch", lambda home: conch)
+    sent = []
+    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append(cmd) or True)
+    return p, conch, sent
+
+
+def test_a_late_voice_off_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop", "pid": p + 1}, ctx)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    vp.handle_command({"cmd": "stop", "pid": "x"}, ctx)          # not a pid: dropped too
+    assert sent == []
+    vp.handle_command({"cmd": "stop", "pid": p}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_voice_off_without_a_pid_still_works(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop"}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_late_done_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    done = []
+    monkeypatch.setattr(st, "request_done", lambda sock: done.append(sock) or True)
+    vp.handle_command({"cmd": "done", "pid": p + 1}, ctx)
+    assert done == [] and sent == []
+    vp.handle_command({"cmd": "done", "pid": p}, ctx)
+    vp.handle_command({"cmd": "done"}, ctx)                       # older page: unchanged
+    assert len(done) == 2

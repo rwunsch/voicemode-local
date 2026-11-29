@@ -173,13 +173,14 @@
 
   function cmd(c, extra) { return function () { send(Object.assign({ cmd: c }, extra)); }; }
   // A click lands on what the button showed when it was aimed at: a button whose meaning
-  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click.
+  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click. The
+  // click names the session the page showed, so a late Voice off or Done never hits the next chat.
   function press(which) {
     return function () {
       var b = M.viewModel(snapshot, lastSeen, Date.now())[which];
       if (!b.visible || !b.enabled || !b.cmd) return;
       if (Date.now() - (changedAt[which] || 0) < M.GUARD_MS) return;
-      send({ cmd: b.cmd });
+      send(M.aimedAt({ cmd: b.cmd }, floorPid));
     };
   }
   $("main").onclick = press("primary"); $("ctlPause").onclick = press("primary");
