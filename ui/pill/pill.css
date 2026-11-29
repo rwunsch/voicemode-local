@@ -77,7 +77,12 @@ html,body{height:100%}
 /* A barge click is shown at once, dimmed, until the backend agrees (model.js bargeShown). */
 #barge.pending { opacity: 0.6; }
 
-/* The Voice Orb is drawn from gradients, with no downloaded image or render loop. */
+/* Appearance: Orb / Classic. The chosen one is marked, not only announced. */
+.btn[role=radio][aria-checked=true]{border-color:var(--a);color:var(--a);font-weight:600}
+.btn[role=radio]:disabled{opacity:.6}
+
+/* The indicator dot (classic) and the Orb's face. The Orb's artwork is orb-felix.png and
+   orb-felix-motion.webp (orb-pill.css); these gradients are the classic dot's and the fallback. */
 .orb-action {
   position: relative; display: inline-grid; place-items: center; flex: none;
   padding: 0; border: 0; border-radius: 50%; width: 44px; height: 44px;
@@ -146,23 +151,10 @@ body[data-phase=paused][data-orb=animated]:not([data-orb-palette=""]) :is(.orb-p
 }
 @keyframes turn-stars { to { transform: rotate(-360deg); } }
 
-[data-conceal=true] .card { transition: background .18s, border-color .18s; }
-[data-conceal=true] .card :is(.top > :not(.drag), .drag > :not(.orb-action)) { transition: opacity .18s; }
-[data-conceal=true] .card:not(.pointer-in):not([data-keyboard=true]):not(:has(:focus-visible)) { background: transparent; border-color: transparent; }
-[data-conceal=true] .card:not(.pointer-in):not([data-keyboard=true]):not(:has(:focus-visible))
-  :is(.top > :not(.drag), .drag > :not(.orb-action)) { opacity: 0; pointer-events: none; }
-
-[data-mode=mini] .card { width: 68px; height: 68px; padding: 0; background: transparent; border: 0; }
-[data-mode=mini] :is(.edge, .more, .top > :not(.drag), .drag > :not(.orb-action)) { display: none; }
-[data-mode=mini] .drag { justify-content: center; -webkit-app-region: no-drag; }
-[data-mode=mini] .orb-action { width: 68px; height: 68px; }
-[data-mode=mini] .orb { width: 50px; height: 50px; }
-[data-mode=mini] .orb-bubble { inset: 7px; }
 .foot { flex-wrap: wrap; }
-[data-mode=mini] .orb-action:focus-visible { outline-offset: -3px; }
-.windows:not(:has(body:is([data-mode=mini], [data-conceal=true]))) { background: var(--bg); }
+.windows { background: var(--bg); }   /* the Orb's layout makes it transparent (orb-pill.css) */
 @media (prefers-reduced-motion: reduce) {
   .orb-pigment, .orb-stars { animation: none; }
-  .orb-bubble, [data-conceal=true] .card, [data-conceal=true] .card * { transition: none; }
+  .orb-bubble { transition: none; }
   [data-orb-motion=true] .orb-bubble { opacity: 0; }
 }

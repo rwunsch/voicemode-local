@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'none'">
+<!-- style-src: Spectrum's picker overlay sets style="" attributes (2 CSP violations without
+     'unsafe-inline' in headless Chrome, 2026-11-29). style-src-elem keeps <style> elements and
+     outside stylesheets to our own files on engines with CSP 3; older ones fall back to style-src. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; style-src-elem 'self'; img-src 'self'; connect-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Voice pill</title>
 <link rel="stylesheet" href="pill.css">
@@ -29,39 +32,55 @@
     <button id="tuck" class="btn icon tuck" title="Slide out of view" aria-label="Slide out of view">&#x203A;</button>
   </div>
   <div id="orbStrip" aria-label="Voice controls" role="group">
+    <sp-action-button id="orbPrimary" size="s">Pause</sp-action-button>
     <sp-action-button id="orbMute" size="s">Mute mic</sp-action-button>
-    <sp-action-button id="orbPause" size="s" aria-label="Pause voice">Pause</sp-action-button>
-    <sp-button id="orbEnd" size="s" variant="negative" treatment="fill">End voice</sp-button>
+    <sp-button id="orbEnd" size="s" variant="negative" treatment="fill">Voice off</sp-button>
     <sp-action-button id="orbSettingsToggle" size="s" quiet label="Settings" title="Settings" aria-expanded="false" aria-controls="orbMenu">
       <sp-icon-settings slot="icon" aria-hidden="true"></sp-icon-settings>
     </sp-action-button>
   </div>
-  <section id="orbMenu" class="orb-panel" aria-label="Orb settings" hidden>
+  <div id="orbStatus" class="orb-status" role="status" aria-live="polite"><b id="orbSession"></b> <span id="orbState"></span> <span id="orbWaiting" class="waiting"></span></div>
+  <section id="orbMenu" class="orb-panel" aria-label="Orb menu" hidden>
     <sp-action-button id="orbOpenSettings" size="s" quiet>Voice settings</sp-action-button>
     <sp-divider size="s"></sp-divider>
     <sp-action-button id="orbDock" size="s" quiet>Undock</sp-action-button>
-    <sp-action-button id="orbTray" size="s" quiet hidden>Move to system tray</sp-action-button>
+    <sp-action-button id="orbTray" size="s" quiet hidden>Minimize to system tray</sp-action-button>
     <sp-action-button id="orbKeyboard" size="s" quiet aria-controls="orbKeyboardHelp">Keyboard controls</sp-action-button>
+    <sp-divider size="s"></sp-divider>
+    <sp-action-button id="orbQuit" size="s" quiet title="Hide the pill until voice starts again">Quit pill</sp-action-button>
   </section>
   <section id="orbSettings" class="orb-panel" aria-labelledby="orbSettingsTitle" hidden>
     <div class="row between"><strong id="orbSettingsTitle">Voice settings</strong>
-      <sp-button size="s" variant="secondary" id="orbSettingsDone">Done</sp-button></div>
+      <sp-button size="s" variant="secondary" id="orbSettingsClose">Close</sp-button></div>
+    <div id="orbVoiceFor" class="m"></div>
     <div><sp-field-label for="orbLanguage">Language</sp-field-label>
       <sp-picker id="orbLanguage" label="Language" size="s" force-popover></sp-picker></div>
     <div><sp-field-label for="orbVoice">Voice</sp-field-label>
       <div class="row"><sp-picker id="orbVoice" label="Voice" size="s" force-popover></sp-picker>
-        <sp-action-button size="s" id="orbPreview">Preview voice</sp-action-button></div></div>
+        <sp-action-button size="s" id="orbPreview">Preview</sp-action-button></div></div>
+    <sp-action-button id="orbAnotherVoice" size="s" hidden>Another voice</sp-action-button>
+    <div id="orbPreviewStatus" role="status" aria-live="polite"></div>
     <sp-divider size="s"></sp-divider>
     <sp-switch id="orbBarge" size="s">Interrupt by voice</sp-switch>
-    <sp-switch id="orbBeeps" size="s">Feedback sounds</sp-switch>
-    <div id="orbPreviewStatus" role="status" aria-live="polite"></div>
+    <div id="orbCount" class="m"></div>
+    <sp-switch id="orbBeeps" size="s">Beeps</sp-switch>
+    <div><sp-field-label id="orbAppearanceLabel">Appearance</sp-field-label>
+      <div id="orbAppearance" class="row" role="radiogroup" aria-labelledby="orbAppearanceLabel">
+        <sp-action-button id="orbAppearanceOrb" size="s" role="radio" aria-checked="true">Orb</sp-action-button>
+        <sp-action-button id="orbAppearanceClassic" size="s" role="radio" aria-checked="false">Classic</sp-action-button>
+      </div>
+      <div id="orbAppearanceNote" class="m"></div></div>
+    <sp-divider size="s"></sp-divider>
+    <strong id="orbQueueTitle">Chats</strong>
+    <div id="orbQueue"></div>
   </section>
   <section id="orbKeyboardHelp" class="orb-panel" aria-labelledby="orbKeyboardTitle" hidden>
     <div class="row between"><strong id="orbKeyboardTitle">Keyboard controls</strong>
-      <sp-button size="s" variant="secondary" id="orbKeyboardDone">Done</sp-button></div>
+      <sp-button size="s" variant="secondary" id="orbKeyboardClose">Close</sp-button></div>
     <div class="row"><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd> Move between controls</div>
     <div class="row"><kbd>Enter</kbd> / <kbd>Space</kbd> Use the focused control</div>
     <div class="row"><kbd>Esc</kbd> Return to your app</div>
+    <div id="orbKeys" class="m"></div>
   </section>
   <section id="more" class="more">
     <div id="controls" class="row controls" role="group" aria-label="Voice controls">
@@ -79,13 +98,16 @@
       <button id="barge" class="btn" role="switch" aria-checked="false">Off</button></div>
     <div class="row between"><label for="beeps">Beeps</label>
       <button id="beeps" class="btn" role="switch" aria-checked="false">Off</button></div>
+    <div id="appearanceRow" class="row between"><span id="appearanceLabel">Appearance</span>
+      <span class="row" role="radiogroup" aria-labelledby="appearanceLabel">
+        <button id="appearanceOrb" class="btn" role="radio" aria-checked="false">Orb</button>
+        <button id="appearanceClassic" class="btn" role="radio" aria-checked="true">Classic</button></span></div>
+    <div id="appearanceNote" class="m"></div>
     <div id="count" class="m"></div>
     <div id="queue"></div>
     <div id="keys" class="m"></div>
     <div class="row between foot">
       <button id="dock" class="btn">Dock</button>
-      <button id="tray" class="btn" hidden>Minimize to menu bar</button>
-      <button id="keyboard" class="btn" hidden title="Use the keyboard here; Escape returns to your app">Focus controls</button>
     </div>
   </section>
 </main>
