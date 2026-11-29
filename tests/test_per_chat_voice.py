@@ -44,6 +44,10 @@ def base(tmp_path, monkeypatch):
                 "VOICEMODE_PILL_LANGUAGES", "VOICEMODE_VOICE_PER_CHAT", "VOICEMODE_TTS_BASE_URLS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("VOICEMODE_VOICES", "af_sky,am_puck")
+    # _install_default() reads TTS_VOICES from an already imported voice_mode.config/converse; in
+    # the full suite an earlier test may have imported them under the machine's real voicemode.env.
+    for mod in ("voice_mode.config", "voice_mode.tools.converse"):
+        monkeypatch.delitem(sys.modules, mod, raising=False)
     monkeypatch.setattr(st, "capture_backend", lambda: None)   # no barge note
     monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in POOL.items()})
     monkeypatch.setattr(st, "autostart_hook", lambda b: None)
