@@ -134,3 +134,53 @@ def test_applies_to_pristine_8_12_0(tmp_path):
     shutil.copy(Path(os.environ["VM812_SRC"]) / "simple_failover.py", t)
     assert run(t)[0] == 0
     assert "timeout=_tts_timeout(base_url)" in t.read_text()
+
+
+# 9.2.0 (B3): the real _prepare_tts_endpoint, in the real package with only simple_failover.py
+# patched, builds its client with the knob's timeout: local and remote, default and set.
+REAL_PROBE = r'''
+import json, sys
+import voice_mode.simple_failover as sf
+seen = []
+class Client:
+    def __init__(self, **kw):
+        seen.append(kw)
+sf.AsyncOpenAI = Client
+out = {}
+for name, url in (("local", "http://127.0.0.1:8880/v1"), ("remote", "https://api.openai.com/v1")):
+    voice = "af_sky" if name == "local" else "alloy"
+    sf._prepare_tts_endpoint(url, voice, "tts-1", None)
+    out[name] = [seen[-1]["timeout"], seen[-1]["max_retries"]]
+print("RESULT " + json.dumps(out))
+'''
+
+
+def _real(tmp_path, env):
+    raw = os.environ.get("VM812_SRC")
+    if not raw:
+        pytest.skip("VM812_SRC is not set")
+    pkg = Path(raw).parent / "pkg" / "voice_mode"
+    if not (pkg / "simple_failover.py").is_file():
+        pytest.skip(f"no pristine package beside VM812_SRC: {pkg}")
+    root = tmp_path / "root"
+    shutil.copytree(pkg, root / "voice_mode")
+    assert run(root / "voice_mode" / "simple_failover.py")[0] == 0
+    probe = tmp_path / "probe.py"
+    probe.write_text(REAL_PROBE)
+    base = {k: v for k, v in os.environ.items() if not k.startswith("VOICEMODE_")}
+    e = dict(base, HOME=str(tmp_path), PYTHONPATH=str(root), OPENAI_API_KEY="sk-test",
+             VOICEMODE_SKIP_STARTUP_CHECKS="true", VOICEMODE_BASE_DIR=str(tmp_path / ".voicemode"), **env)
+    out = subprocess.run([sys.executable, "-X", "utf8", str(probe)], capture_output=True, text=True,
+                         env=e, timeout=120, cwd=str(tmp_path))
+    assert "RESULT " in out.stdout, out.stdout + out.stderr
+    import json
+    return json.loads(out.stdout.split("RESULT ", 1)[1].splitlines()[0])
+
+
+@pytest.mark.parametrize("env,want", [
+    ({}, {"local": [30.0, 0], "remote": [30.0, 2]}),
+    ({"VOICEMODE_TTS_TIMEOUT_LOCAL": "90"}, {"local": [90.0, 0], "remote": [30.0, 2]}),
+    ({"VOICEMODE_TTS_TIMEOUT": "45"}, {"local": [45.0, 0], "remote": [45.0, 2]}),
+], ids=["default", "local", "global"])
+def test_the_real_9_2_0_client_gets_the_knobs_timeout(tmp_path, env, want):
+    assert _real(tmp_path, env) == want
