@@ -7,6 +7,7 @@
     "core.py",
     "control_socket.py",
     "streaming.py",
+    "audio_player.py",
     "config.py",
     "tools/configuration_management.py",
     "conversation_logger.py",
@@ -48,6 +49,12 @@
     {"copy": "../ui/pill/app.js", "to": "ui/pill/app.js"},
     {"copy": "../ui/pill/model.js", "to": "ui/pill/model.js"},
     {"copy": "../ui/pill/pill.css", "to": "ui/pill/pill.css"},
+    {"copy": "../ui/pill/orb-pill.css", "to": "ui/pill/orb-pill.css"},
+    {"copy": "../ui/pill/orb-pill.js", "to": "ui/pill/orb-pill.js"},
+    {"copy": "../ui/pill/orb-felix.png", "to": "ui/pill/orb-felix.png"},
+    {"copy": "../ui/pill/orb-felix-motion.webp", "to": "ui/pill/orb-felix-motion.webp"},
+    {"copy": "../ui/pill/spectrum.js", "to": "ui/pill/spectrum.js"},
+    {"copy": "../ui/pill/spectrum.NOTICES.txt", "to": "ui/pill/spectrum.NOTICES.txt"},
     {"copy": "voice_pill.py", "to": "voice_pill.py",
      "why": "modules go in before the pill patch makes converse import them"},
     {"patch": "patch_voice_pill.py",
@@ -85,6 +92,9 @@
     {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text's length only, no transcription files; default unchanged; needs conversation_text.py"},
     {"patch": "patch_heard_text_switch.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false keeps heard and spoken text out of the heard log; heard.py works without fcntl (native Windows)"},
     {"patch": "patch_local_voice_discovery.py", "targets": ["provider_discovery.py", "voice_profiles.py"], "why": "the resolver accepts a voice a configured local endpoint lists at /audio/voices (Piper p_de_thorsten, dm_martin); asked only for a name the Kokoro seed lacks, once per endpoint"},
+    {"patch": "patch_voice_orb.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py", "audio_player.py", "core.py"],
+     "why": "measure speaker levels and bind Pill interrupt clicks to one playback"},
+    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},
     {"patch": "patch_env_provider_keys.py", "targets": ["config.py", "tools/configuration_management.py"], "why": "optional: the two provider keys upstream reads may also come from voicemode.env; not in the Windows manifest or FELIX"}
   ]
 }

@@ -42,6 +42,7 @@ SOURCES = {
     "core.py": "core.py",
     "simple_failover.py": "simple_failover.py",
     "streaming.py": "streaming.py",
+    "audio_player.py": "audio_player.py",
     "server.py": "server.py",
     "tools/converse.py": "converse.py",
     "conch_notify.py": "conch_notify.py",
@@ -123,9 +124,18 @@ def current_modules(old):
 # baseline's output so everything else must still match to the byte:
 # (script, targets, the "(...)" tag its log lines carry). Extend this list, never loosen
 # the comparison. Empty at the baseline.
-INTENDED_SINCE_BASELINE: list = []
+INTENDED_SINCE_BASELINE: list = [
+    # 2026-11-29: the Voice Orb (PR #8), re-anchored on 9.2.0: measured levels, a
+    # playback-scoped click-to-interrupt, and the persistent input-only mute.
+    ("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
+                            "streaming.py", "audio_player.py", "core.py"], "(voice orb)"),
+    ("patch_mic_mute.py", ["tools/converse.py"], "(mic mute)"),
+]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
-INTENDED_COPIES_SINCE_BASELINE: list = []
+INTENDED_COPIES_SINCE_BASELINE: list = [
+    "ui/pill/orb-pill.css", "ui/pill/orb-pill.js", "ui/pill/orb-felix.png",
+    "ui/pill/orb-felix-motion.webp", "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt",
+]
 
 
 def apply_intended(pkg: Path) -> None:

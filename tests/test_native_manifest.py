@@ -39,6 +39,7 @@ NATIVE_OURS = ["patch_native_client_folder.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
+    "audio_player.py": "audio_player.py",
     "server.py": "server.py", "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
     "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
     "config.py": "config.py",
@@ -126,9 +127,23 @@ def _steps(name):
 #   patches:    (script, targets), applied to the baseline's output
 #   copies:     "to" names of added copy steps
 #   edits:      (now, before) text edits those additions force on lines already there
+# 2026-11-29: the Voice Orb (PR #8), re-anchored on 9.2.0. The same steps in both lists.
+ORB_COPIES = [f"ui/pill/{name}" for name in ("orb-pill.css", "orb-pill.js", "orb-felix.png",
+                                              "orb-felix-motion.webp", "spectrum.js",
+                                              "spectrum.NOTICES.txt")]
+ORB_STEP_LINES = [f'    {{"copy": "../{path}", "to": "{path}"}},\n'.encode() for path in ORB_COPIES] + [
+    b'    {"patch": "patch_voice_orb.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py", "audio_player.py", "core.py"],\n'
+    b'     "why": "measure speaker levels and bind Pill interrupt clicks to one playback"},\n',
+    b'    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},\n',
+]
+ORB_PATCHES = [("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
+                                       "streaming.py", "audio_player.py", "core.py"]),
+               ("patch_mic_mute.py", ["tools/converse.py"])]
 INTENDED = {
-    "manifest.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
-    "manifest.windows.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
+    "manifest.json": {"step_lines": ORB_STEP_LINES, "patches": ORB_PATCHES, "copies": ORB_COPIES,
+                      "edits": [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]},
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES, "patches": ORB_PATCHES, "copies": ORB_COPIES,
+                              "edits": [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
