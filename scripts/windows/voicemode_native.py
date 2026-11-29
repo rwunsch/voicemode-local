@@ -756,9 +756,11 @@ def _setup_locked(root, data, expected, uv, uv_env, choice):
             # so patching below changes this runtime only. Compiled now: FELIX measured a 19.8 s
             # first start without it on Windows (2026-11-04).
             try:
+                # --reinstall-package voice-mode: sync keeps an unchanged version as it is, and
+                # patches are never re-applied over an older patch set (apply.py refuses).
                 run([uv, "pip", "sync", "--python", venv_program(runtime, "python"), "--require-hashes",
                      "--link-mode", "copy", "--only-binary", ":all:", "--compile-bytecode",
-                     HERE / data["lock"]], env=uv_env)
+                     "--reinstall-package", "voice-mode", HERE / data["lock"]], env=uv_env)
             except subprocess.CalledProcessError as error:
                 if not package_index_reachable():
                     raise OffNetwork(f"Could not reach {PACKAGE_INDEX}") from error
