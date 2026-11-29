@@ -474,5 +474,5 @@ def test_a_voice_passed_later_beats_the_random_one(per_chat, two):
     a, b = two
     _turn(ctx, a, "first", None)                       # the first chat: default / last pick
     first = _turn(ctx, b, "second", None)              # the second: a random voice
-    assert first != "am_echo"
-    assert _turn(ctx, b, "second", "am_echo") == "am_echo"
+    own = next(v for v in ("am_echo", "af_bella", "am_adam") if v != first)   # never the random one
+    assert _turn(ctx, b, "second", own) == own
