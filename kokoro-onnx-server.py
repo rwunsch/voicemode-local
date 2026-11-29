@@ -447,7 +447,9 @@ def list_voices():
             if note:
                 entry["quality_note"] = note
             data.append(entry)
-    return {"object": "list", "data": data}
+    # Both keys, as piper-proxy: "data" for OpenAI-style clients, "voices" for voice-mode's
+    # provider discovery, which reads only that (or a bare list).
+    return {"object": "list", "data": data, "voices": data}
 
 
 def provider_log_line(provider):

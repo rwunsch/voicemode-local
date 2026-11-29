@@ -40,6 +40,7 @@ SOURCES = {
     "conch.py": "conch.py",
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "conversation_logger.py": "conversation_logger.py",
 }
 
 
@@ -120,6 +121,7 @@ INTENDED_SINCE_BASELINE = [
     ("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]),   # 2026-11-28: FELIX #2107 per-turn numbers
     ("patch_mic_mute.py", ["tools/converse.py"]),
     ("patch_pill_done.py", ["control_channel.py", "control_socket.py"]),   # 2026-11-28: Talos #2104 atomic Done
+    ("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]),   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
 ]
 # Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).
 INTENDED_COPIES_SINCE_BASELINE = ["session_wake.py"]
@@ -137,6 +139,7 @@ INTENDED_COPIES_SINCE_BASELINE += ["voice_sensitivity.py"]   # 2026-11-18
 INTENDED_COPIES_SINCE_BASELINE += ["ui/pill/orb-pill.css", "ui/pill/orb-pill.js",
                                   "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt",
                                   "ui/pill/orb-felix.png", "ui/pill/orb-felix-motion.webp"]
+INTENDED_COPIES_SINCE_BASELINE += ["conversation_text.py"]   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
 
 
 def apply_intended(pkg: Path) -> None:

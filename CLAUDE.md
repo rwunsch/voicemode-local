@@ -8,6 +8,7 @@ Local voice services for Claude Code, with Whisper STT, Kokoro TTS, and Piper TT
 - **Ubuntu 22.04+** (native Linux, should work with PulseAudio/PipeWire)
 - **macOS** (partially tested — native mode: whisper.cpp via `WHISPER_CPP_MODEL`, Kokoro ONNX, Piper; see README "macOS (native, no Docker)")
 - **Windows (native)** — work in progress, see below. Native STT is whisper.cpp from a pinned zip: the CUDA build when `python -m vml_supervisor.gpu` (the one shared GPU check: nvidia-smi, a GPU, driver >= 527.41 on Windows and WSL or >= 525.60.13 on Linux) says available (`VOICEMODE_WHISPER_GPU=auto|on|off`; interactive setup asks "Use the NVIDIA GPU for speech recognition? (about 2 GB more) [Y/n]" and writes on/off to voicemode.env, `setup --no-questions` / a non-interactive install.ps1 keeps auto), checked on the GPU by setup, which fails with `whisper_gpu_failed` rather than falling back to the CPU without saying so. Median 0.21 s vs 6.94 s on the CPU for a 7.6 s clip (n=5 each, 2026-11-17); see docs/windows-native/README.md
+  - Piper on native Windows (2026-11-29): the German voices p_de_thorsten and p_de_eva via `piper-proxy.py`, a third supervised service on 127.0.0.1:28900-28919 (`VOICEMODE_NATIVE_PIPER_PORT`), listed after Kokoro in `VOICEMODE_TTS_BASE_URLS`; on by default, off with `VOICEMODE_NATIVE_PIPER=false` + setup (`install.ps1 -NoPiper` = `setup --no-piper`). Models 134,533,047 bytes; setup, service and a German request passed on a Windows VM (n=1, 2026-11-29), not yet heard. See docs/windows-native/README.md "Piper TTS"
 
 ## Windows Working Copy
 
@@ -120,6 +121,8 @@ When the user says "stop voice mode", call the `voice_stop` MCP tool and continu
 When the user asks to show or hide the voice pill, call the `voice_pill` MCP tool (show / hide / status).
 
 When the user says voice mode ends the turn too late or too early, or background noise keeps it listening, call the `voice_sensitivity` MCP tool (status / set with `level` earlier, noisy, later or numbers / reset); it applies at the next listen, no restart. See `docs/voice-sensitivity/README.md`.
+
+**Conversation text** (`patches/patch_conversation_text.py`): default unchanged; `VOICEMODE_SAVE_CONVERSATION_TEXT=false` stops storing conversation text (no exchanges log, TTS_START / STT_COMPLETE events carry only `"chars"`, no transcription files even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG). Log lines and SAVE_AUDIO are not covered; see `docs/conversation-text/README.md`.
 
 ## Never End a Voice Conversation on Your Own Initiative
 

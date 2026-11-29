@@ -431,6 +431,7 @@ def mark_stopped(pid: int, stopped: bool, base=None, *, hide=False) -> None:
 def unregister_session(pid: int, base=None) -> None:
     _unlink(_session_path(pid, base))
     _unlink(_barge_told_path(pid, base))  # voice again: say it again, as before
+    _unlink(_helpers_told_path(pid, base))
 
 
 def live_sessions(base=None) -> list[dict]:
@@ -453,6 +454,7 @@ def live_sessions(base=None) -> list[dict]:
                 set_override(pid, None, None, base)
                 take_stop(pid, base)
                 _unlink(_barge_told_path(pid, base))
+                _unlink(_helpers_told_path(pid, base))
             continue
         row = {k: s.get(k) for k in ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")}
         if s.get("hide_after_end"):
@@ -838,13 +840,93 @@ def _barge_note_once(pid: int, base) -> str:
     return "\n\n" + note
 
 
+# Windows VM, 2026-11-29 (n=1): a helper killed because its job forbade breakaway was silently
+# missing. vml_supervisor.failures keeps one record per helper kind (<kind>.json: code, reason,
+# time, next_step) in the folder this setting names; voicemode_native.py sets it for voice-mode.
+# Read from the real environment only (trusted_env): its text goes to the agent.
+HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
+HELPER_NAMES = {"pill": "the voice pill", "ptt": "push-to-talk", "barge": "interrupt by voice"}
+
+
+def _helpers_told_path(pid, base) -> Path:
+    return _sub(base, "helpers_told") / str(int(pid))
+
+
+def _helper_wanted(kind: str) -> bool:
+    """Its setting is on (as voicemode_native.optional_services reads it): a record of a helper
+    that is off now is not news. Other kinds are taken as wanted."""
+    if kind == "pill":
+        return pill_enabled()
+    if kind == "ptt":
+        return (setting("VOICEMODE_PTT_ENABLED", "") or "").strip().strip("\"'").strip().lower() == "true"
+    if kind == "barge":
+        return (setting("VOICEMODE_VOICE_BARGE", "") or "").strip().strip("\"'").strip().lower() in ("true", "auto")
+    return True
+
+
+def _pill_backend_up(base) -> bool:
+    """pill_autostart.backend_alive's check: a window voice-mode started itself is up, so a
+    record from a failed `pill on` is stale."""
+    info = _read_json(_base(base) / "backend.json")
+    pid = info.get("pid")
+    try:
+        return isinstance(pid, int) and bool(_alive_same(pid, info.get("start"), info.get("start_unknown") is True))
+    except (OSError, ValueError):
+        return False
+
+
+def helper_failures(base=None) -> list:
+    """[(kind, reason)] of the wanted helpers with a failure record; [] without the setting. A
+    corrupt or unreadable record is left out: this runs in a turn and must not raise."""
+    raw = trusted_env(HELPER_FAILURES_SETTING)
+    if not raw:
+        return []
+    try:
+        paths = sorted(p for p in Path(raw).glob("*.json") if not p.name.startswith("."))
+    except OSError:
+        return []
+    found = []
+    for path in paths:
+        record, status = _read_json_state(path)
+        reason = record.get("reason") if status == "ok" else None
+        if not (isinstance(reason, str) and reason.strip() and _helper_wanted(path.stem)):
+            continue
+        if path.stem == "pill" and _pill_backend_up(base):
+            continue
+        found.append((path.stem, " ".join(reason.split()).rstrip(".")))
+    return found
+
+
+def _helpers_note_once(pid: int, base) -> str:
+    """One line, once per session, at the first turn at which a wanted helper has a failure
+    record. Kept like the barge notice: a marker holding the session's start token, never the
+    session record. No record, no marker: one that appears later is still said, once."""
+    s = _read_json(_session_path(pid, base))
+    if not s:
+        return ""
+    token = json.dumps(s.get("start"))
+    marker = _helpers_told_path(pid, base)
+    try:
+        if _read_policy(marker).decode("utf-8", "replace") == token:
+            return ""
+    except OSError:
+        pass
+    failed = helper_failures(base)
+    if not failed:
+        return ""
+    _write_atomic(marker, token)
+    named = "; ".join(f"{HELPER_NAMES.get(kind, kind)} ({reason})" for kind, reason in failed)
+    return ("\n\nNot running, could not start: " + named + ". Tell the user once, in a few words, "
+            "and that the voice status names the next step.")
+
+
 def result_note(pid: int, base=None, already: str = "") -> str:
     """Everything the agent should read after a turn. The stop note covers a turn cut by the
     socket, which only says playback stopped; our rule to keep talking would otherwise win."""
     note = language_note(pid, base) + _KEPT_NOTES.pop(pid, "")
     if _read_json(_session_path(pid, base)).get("stopped") and STOPPED_MESSAGE not in already:
         note += "\n\n" + STOPPED_MESSAGE
-    return note + _barge_note_once(pid, base)
+    return note + _barge_note_once(pid, base) + _helpers_note_once(pid, base)
 
 
 # -- entering a voice turn --------------------------------------------------

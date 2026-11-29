@@ -328,3 +328,14 @@ def test_from_file_does_not_ignore_unknown_keys_silently(tmp_path):
     results = []
     assert HostProfile.from_file(f, results) == make_profile()
     assert [(r.code, r.detail) for r in results] == [("profile_key_unknown", "zzz")]
+
+
+def test_a_piper_service_beside_tts_and_stt_is_valid():
+    """Piper (voicemode-local's native Windows, 2026-11-29) is a third service with its own
+    readiness kind: a profile may carry more services than tts and stt."""
+    from vml_supervisor.profile import READY_KINDS, ServiceSpec
+    assert "piper" in READY_KINDS
+    p = make_profile()
+    piper = ServiceSpec(["python", "piper-proxy.py", "--port", "{port}"], "piper-proxy.py",
+                        (9020, 9029), "/health", "piper")
+    assert make_profile(services={**p.services, "piper": piper}).validate() == []

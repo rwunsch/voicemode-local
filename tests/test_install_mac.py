@@ -389,7 +389,14 @@ def test_rerun_skips_everything_already_present(tmp_path):
     assert first["curl"] == 3 and first["uv venv"] == 1
     assert b.run("--yes").returncode == 0
     for k, n in first.items():
-        assert len(b.calls(k)) == n, k
+        if k != "uv pip install":
+            assert len(b.calls(k)) == n, k
+    # The one intended exception (2026-11-29): voice-mode alone is reinstalled pristine, because
+    # apply.py never re-applies patches over an older patch set. No other package is reinstalled.
+    again = b.calls("uv pip install")[first["uv pip install"]:]
+    assert len(again) == 1, again
+    assert "--reinstall-package voice-mode" in again[0] and "voice-mode==" in again[0]
+    assert "kokoro-onnx" not in again[0] and "piper-tts" not in again[0]
 
 
 def test_rerun_does_not_redownload_german(tmp_path):

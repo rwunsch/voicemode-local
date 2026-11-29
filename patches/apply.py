@@ -24,6 +24,7 @@ Usage:
   add --native-windows for native Windows' list (manifest.windows.json), which has no ffmpeg
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -69,6 +70,56 @@ def unshare(path: Path, out) -> None:
         _say(out, f"[patches] unshared hardlink: {path}")
 
 
+# The patch set a voice_mode was patched with, recorded beside the package (outside voice_mode/,
+# which the byte-identical baseline test compares). Each patch is idempotent by marker, so
+# re-applying a NEWER patch set over an older one silently kept the old patch text (found
+# 2026-11-29: install-mac.sh and Windows native's `uv pip sync` both skip reinstalling an
+# unchanged voice-mode version). A stale or unknown patch set is now refused.
+STAMP_NAME = "voicemode_local_patches.json"
+STALE_EXIT = 3
+MARKER = "voicemode-local"
+UPSTREAM_PIN = "voice-mode==8.12.0"
+
+
+def patch_set_id(manifest: dict, patches: Path = HERE) -> str:
+    """sha256 over the manifest and every file it lists, in manifest order."""
+    h = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode("utf-8"))
+    for step in manifest["steps"]:
+        name = step.get("patch") or step.get("copy")
+        h.update(b"\0" + name.encode("utf-8") + b"\0")
+        h.update((Path(patches) / name).read_bytes())
+    return h.hexdigest()
+
+
+def _carries_patches(pkg: Path, manifest: dict) -> bool:
+    """Does a file a patch step targets already carry a voicemode-local patch? Only patch
+    targets can go stale: copied modules are overwritten on every apply."""
+    targets = {rel for step in manifest["steps"] if "patch" in step for rel in step["targets"]}
+    for rel in sorted(targets):
+        try:
+            if MARKER in (pkg / rel).read_text(encoding="utf-8", errors="ignore"):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _stale(pkg: Path, current: str, manifest: dict):
+    """None when pkg may be patched with `current`; else why not."""
+    stamp = pkg.parent / STAMP_NAME
+    try:
+        recorded = json.loads(stamp.read_text(encoding="utf-8")).get("patch_set")
+    except (OSError, ValueError, AttributeError):
+        recorded = None
+    if recorded == current:
+        return None
+    if not _carries_patches(pkg, manifest):
+        return None          # pristine: safe to patch
+    if recorded is None:
+        return "it carries voicemode-local patches from an unknown (older) patch set"
+    return "it carries voicemode-local patches from a different patch set"
+
+
 def run(pkg: Path, manifest: dict, python: str = sys.executable, out=None,
         patches: Path = HERE) -> int:
     out = out or sys.stdout
@@ -78,6 +129,14 @@ def run(pkg: Path, manifest: dict, python: str = sys.executable, out=None,
         if not name or not (patches / name).is_file():
             _say(out, f"[patches] ERROR: {name!r} is listed in the manifest but not in {patches}")
             return 1
+    current = patch_set_id(manifest, patches)
+    why = _stale(pkg, current, manifest)
+    if why:
+        _say(out, f"[patches] ERROR: {pkg} was not patched: {why}, and patches already in a file "
+                  "are never re-applied, so its old patch text would stay.")
+        _say(out, "[patches] Reinstall pristine voice-mode, then apply again, e.g. "
+                  f"uv pip install --python <venv python> --reinstall-package voice-mode \"{UPSTREAM_PIN}\"")
+        return STALE_EXIT
     for rel in manifest["unshare"]:
         unshare(pkg / rel, out)
     env = dict(os.environ, PYTHONUTF8="1")
@@ -98,6 +157,7 @@ def run(pkg: Path, manifest: dict, python: str = sys.executable, out=None,
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(patches / step["copy"], dest)
             _say(out, f"[patches] installed {step['to']}")
+    (pkg.parent / STAMP_NAME).write_text(json.dumps({"patch_set": current}) + "\n", encoding="utf-8")
     _say(out, "[patches] Done. Restart Claude Code for changes to take effect.")
     return 0
 

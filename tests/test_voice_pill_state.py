@@ -837,3 +837,91 @@ def test_the_stop_window_is_a_setting(base, monkeypatch):
 def test_a_bad_stop_window_falls_back_to_30(monkeypatch, raw):
     monkeypatch.setenv("VOICEMODE_PILL_STOP_WINDOW_S", raw)
     assert st.stop_window() == 30.0
+
+
+# Windows VM, 2026-11-29 (n=1): a helper killed because its job forbade breakaway was silently
+# missing. The first turn of a session at which vml_supervisor.failures has a record for a wanted
+# helper carries one short line naming it and why; once per session, like the barge notice.
+import json  # noqa: E402
+
+DENIED = ("could not put process 4242 in its Job Object ([WinError 5] Access is denied.); "
+          "it was killed before it ran")
+
+
+@pytest.fixture
+def helper_records(tmp_path, monkeypatch):
+    folder = tmp_path / "run" / "helper-failures"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv(st.HELPER_FAILURES_SETTING, str(folder))
+    monkeypatch.setattr(st, "barge_mode", lambda home=None: None)   # no barge notice in the way
+    for key in ("VOICEMODE_PILL", "VOICEMODE_PTT_ENABLED", "VOICEMODE_VOICE_BARGE"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(st, "read_env_file", lambda home=None: {})
+    monkeypatch.setattr(st, "_env_view", lambda home=None: {})
+    return folder
+
+
+def _write_record(folder, kind, reason=DENIED):
+    (folder / f"{kind}.json").write_text(json.dumps({
+        "helper": kind, "code": "job_assign_failed", "result": "helper_failed", "reason": reason,
+        "time": "2026-11-29T10:00:00", "at": 0, "next_step": "Start it from a desktop session.", "log": "x"}))
+
+
+def test_the_first_turn_names_a_helper_that_could_not_start_once(base, helper_records, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    _write_record(helper_records, "ptt")
+    st.register_session(os.getpid(), "demo", None, base=base)
+    first = st.result_note(os.getpid(), base=base)
+    assert first.startswith("\n\n") and first.count("\n") == 2   # one line
+    assert "push-to-talk" in first and DENIED in first
+    assert st.result_note(os.getpid(), base=base) == ""
+
+
+def test_no_helper_line_without_a_record(base, helper_records, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    st.register_session(os.getpid(), "demo", None, base=base)
+    assert st.result_note(os.getpid(), base=base) == ""
+    # A record that appears later is still said, once (the host starts helpers after the services).
+    _write_record(helper_records, "ptt")
+    assert "push-to-talk" in st.result_note(os.getpid(), base=base)
+    assert st.result_note(os.getpid(), base=base) == ""
+
+
+def test_no_helper_line_for_a_helper_that_is_off(base, helper_records):
+    _write_record(helper_records, "ptt")
+    st.register_session(os.getpid(), "demo", None, base=base)
+    assert st.result_note(os.getpid(), base=base) == ""
+
+
+def test_no_helper_line_without_the_setting_or_for_a_corrupt_record(base, helper_records, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_VOICE_BARGE", "auto")
+    (helper_records / "barge.json").write_text("{not json")
+    st.register_session(os.getpid(), "demo", None, base=base)
+    assert st.result_note(os.getpid(), base=base) == ""
+    monkeypatch.delenv(st.HELPER_FAILURES_SETTING)
+    _write_record(helper_records, "barge")
+    assert st.result_note(os.getpid(), base=base) == ""
+
+
+def test_the_helper_line_names_every_failed_helper_and_follows_the_barge_notice(base, helper_records,
+                                                                                monkeypatch):
+    monkeypatch.setenv("VOICEMODE_VOICE_BARGE", "true")
+    monkeypatch.setenv("VOICEMODE_PILL", "true")
+    monkeypatch.setattr(st, "pill_enabled", lambda home=None: True)
+    monkeypatch.setattr(st, "barge_mode", lambda home=None: "on")
+    _write_record(helper_records, "barge")
+    _write_record(helper_records, "pill", "the window process could not be started")
+    st.register_session(os.getpid(), "demo", None, base=base)
+    note = st.result_note(os.getpid(), base=base)
+    assert note.startswith("\n\n" + st.BARGE_ON_NOTE + "\n\n")
+    line = note.split("\n\n")[2]
+    assert "interrupt by voice" in line and "the voice pill" in line and "\n" not in line
+
+
+def test_no_pill_line_while_a_pill_backend_runs(base, helper_records, monkeypatch):
+    """A record from a failed `pill on` is stale once voice-mode's own autostart has a window up."""
+    monkeypatch.setattr(st, "pill_enabled", lambda home=None: True)
+    _write_record(helper_records, "pill", "the window process could not be started")
+    st._write_json(st._base(base) / "backend.json", {"pid": os.getpid(), "start": st.process_start(os.getpid())})
+    st.register_session(os.getpid(), "demo", None, base=base)
+    assert st.result_note(os.getpid(), base=base) == ""

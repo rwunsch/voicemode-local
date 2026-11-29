@@ -361,6 +361,99 @@ when the service then fails to start; if it starts and runs on the CPU instead, 
 until setup runs again. FELIX copies this design (`dependencies.windows.json`), so the setting has
 a general name.
 
+## Piper TTS, the German voices (added 2026-11-29)
+
+**Why.** Kokoro and Piper are wanted on every platform. WSL/Linux and native Mac had Piper;
+native Windows did not: `install.ps1` hands windows-native to `voicemode_native.py` and exits, so
+its `piper-tts` line never ran for that mode (it is gone now), and the launcher had no Piper.
+
+**What runs.** `piper-proxy.py`, the same OpenAI-compatible server as on Linux, copied into
+`runtime\services` with `services\piper-voices.json`, which lists only the installed voices
+(`p_de_thorsten`, de_DE-thorsten-high, and `p_de_eva`, de_DE-eva_k-x_low), so it never offers or
+downloads another. It is a third service of the profile (`piper`, readiness `/health` answering
+`{"status": "ok"}`), started, watched, restarted and stopped by the voice host like TTS and STT,
+on `127.0.0.1` only, on the first free port of **28900-28919**, or `VOICEMODE_NATIVE_PIPER_PORT`
+first. That range avoids 8880-8882, 2022, 9000, FELIX's 18880-18899 and 12022-12041, and our TTS
+and STT ranges. voice-mode gets `VOICEMODE_TTS_BASE_URLS` with Kokoro first, then Piper: each voice
+goes to the first server that has it. A Piper that does not start is said once
+(`Piper TTS did not start (see run\piper.log); speech uses Kokoro only.`) and the launch goes on with
+Kokoro alone.
+
+**Setup.** Setup downloads the four Piper files (pinned in `dependencies.json` with size and
+SHA-256, `"feature": "piper"`), links them into `runtime\models\piper`, imports `piper`, and
+synthesises "Kurzer Test." with each voice into a WAV in memory (nothing is played). A failure is
+`piper_check_failed: Piper voice <id> (<model>): <error>` with the way out (set up without Piper).
+`.complete.json` records `"piper": true|false`; only a runtime set up with Piper, with the setting
+on, starts it, so an older runtime still starts without it. `status` prints a `Piper TTS:` line.
+
+| Item | Bytes | How measured |
+|---|---|---|
+| `de_DE-thorsten-high.onnx` | 113,895,201 | downloaded and hashed 2026-11-29; SHA-256 equal to Hugging Face's `X-Linked-ETag` |
+| `de_DE-thorsten-high.onnx.json` | 4,875 | downloaded and hashed |
+| `de_DE-eva_k-x_low.onnx` | 20,628,813 | as thorsten-high |
+| `de_DE-eva_k-x_low.onnx.json` | 4,158 | downloaded and hashed |
+| **Models total** | **134,533,047** | sum of the four |
+| `piper_tts-1.8.0-cp39-abi3-win_amd64.whl` | 34,119,688 | PyPI's listed size; installed size on Windows not measured |
+| `pathvalidate-3.3.1-py3-none-any.whl` | 24,305 | PyPI's listed size |
+
+The models come from `huggingface.co/rhasspy/piper-voices/resolve/v1.0.0`, the files
+`piper-proxy.py` downloads on Linux. `piper-tts==1.8.0` and its one new dependency `pathvalidate`
+are a voicemode-local addition to the lock, not in FELIX's; regenerating it added only those two
+pins and changed no other.
+
+**Turning it off.** `VOICEMODE_NATIVE_PIPER=false (or 0, no, off)` (the environment or `~/.voicemode/voicemode.env`;
+any other value, or none, is on), then run setup again: no Piper model is downloaded, no Piper
+service starts, and `VOICEMODE_TTS_BASE_URLS` is Kokoro's alone, as before. `install.ps1 -NoPiper`
+in windows-native runs `setup --no-piper`, which writes that line to `voicemode.env` first (written,
+not only passed, because every launch reads it too). The setting is part of the runtime digest, so
+changing it makes the runtime out of date until setup runs. There is one lock for both: with Piper
+off the piper-tts wheel is still installed (about 34 MB download), unused.
+
+**Run on Windows** (2026-11-29, Hyper-V VM, Windows 10.0.26200, Python 3.12.10, no GPU, n=1 each,
+by FELIX-voice, at 8b19c9f; 853303b differs only in a WSL-mode install.ps1 line and a Linux test):
+`setup --no-questions` exit 0 in 209 s, with Kokoro and both Piper voices synthesised in memory
+(thorsten 22,050 Hz, eva 16,000 Hz); `serve` started Piper on 127.0.0.1:28900 and `/health` answered
+after 14 s, listing p_de_thorsten and p_de_eva; `VOICEMODE_TTS_BASE_URLS` was Kokoro's 28880, then
+28900; a p_de_thorsten request returned a 88,652-byte WAV in 1.04 s; `status` printed
+`Piper TTS: on (p_de_thorsten, p_de_eva)`. With `VOICEMODE_NATIVE_PIPER=false` setup (119 s) left only
+28880 and 22022 and a Kokoro-only TTS list. `tests/test_voicemode_native_windows.py`: 11 passed,
+4 skipped (no nvidia-smi; no whisper files in `VML_MODEL_SOURCE`). The install used 1.25 GB. Not yet:
+heard by a person, or run through a real MCP client.
+
+## Helpers that cannot start (added 2026-11-29)
+
+**Cause.** When the voice host runs under a parent Windows job that forbids breakaway (seen on a
+Windows VM under a Task Scheduler task, 2026-11-29, n=1), a helper (the push-to-talk listener, the
+interrupt-by-voice trigger, or the pill window started by `pill on`) cannot be put in the
+services' Job Object: `could not put process N in its Job Object ([WinError 5] Access is denied.);
+it was killed before it ran` (`job_assign_failed`). It is killed on purpose, before its first
+instruction, so it can never be left running as an orphan outside the job. That stays.
+
+**What records it.** `start_helper` (and the native switch's pill start) writes
+`<root>\run\helper-failures\<kind>.json` when a helper is left not running for a reason other
+than "not wanted": code, a one-line reason, the time, the next step, the log. A later successful
+start clears it, and so does stopping the helper (off is not failed). See
+`vml_supervisor/failures.py`.
+
+**What `status` shows.** One line per optional helper, always all three, in this order: `Pill:`,
+`Push-to-talk:`, `Interrupt by voice:`. A helper whose setting is off is printed as `off.`, never as
+failed, even if an old record exists. A wanted one is `running (process N).`, or
+`not running: <reason>. Next step: <step>`, or, with no record, `not running; it starts with the
+voice connector.` (no services running) or `not running; no reason was recorded (see
+<root>\run\watch.log).` A corrupt record prints `not running; its failure record could not be
+read (...)` and never stops `status`.
+
+**What the chat hears.** The first turn of a voice session at which a wanted helper has a record
+carries one line naming each such helper and its reason (`patches/voice_pill_state.py`,
+`_helpers_note_once`, kept once per session like the barge notice). `runtime_environment` passes
+the folder in `VOICEMODE_HELPER_FAILURES_DIR`, read from the real environment only.
+
+**Next step for the job refusal.** Start Claude Code (or whichever app runs the voice connector),
+or the voice host, from a normal desktop session, not under a scheduled task or a service whose
+job forbids breakaway; then restart the voice connector.
+
+Tested on Linux with a faked `spawn` only. Not yet run on Windows.
+
 ## How to recreate
 
 ```powershell
@@ -370,7 +463,8 @@ py -3.14 <repo>\scripts\windows\voicemode_native.py status
 # MCP command: <python> <repo>\scripts\windows\voicemode_native.py launch
 ```
 
-Tests, from WSL:
+Tests, from WSL. `tests/test_voicemode_native_windows.py` needs about 2.2 GB free in `%TEMP%`
+(the 2026-11-29 VM run):
 
 ```bash
 VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0> \

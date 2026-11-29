@@ -124,9 +124,20 @@ Since v1.1.2, `patch_conch_wakers.py` and `patch_conch_fairness.py` say so on st
 a file carries their marker but not their current text ("carries an older version of
 this patch; it is kept"). They still exit 0 and change nothing.
 
-You can also delete the venv and run `install.sh` again. Plain `install.sh` on an
-existing venv does not reinstall voice-mode, so the old text stays. FELIX rebuilds its
-runtime whenever a listed input changes, so it picks up new text by itself.
+Since 2026-11-29 this can no longer happen silently. `apply.py` writes the patch set it
+applied (a sha256 over the manifest and every file it lists) to
+`site-packages/voicemode_local_patches.json`, beside the package and outside `voice_mode/`.
+A `voice_mode` that carries voicemode-local patches from a different or unknown patch set is
+refused (exit 3) with the reinstall command above; a pristine one, or one patched by the same
+set, applies as before. A venv patched before the stamp existed is refused once, until it is
+reinstalled.
+
+`install.sh`, `install-mac.sh` and the native Windows setup (`uv pip sync
+--reinstall-package voice-mode`) reinstall voice-mode pristine before applying, even when the
+version is unchanged, so a re-run after an update brings in the new patch text. Found when the
+Mac was updated to v1.2.28: a re-run of `install-mac.sh` would have kept v1.2.27's text for
+`patch_turn_stats.py` and `patch_audio_recover.py`. FELIX rebuilds its runtime whenever a
+listed input changes, so it picks up new text by itself.
 
 ## Tests
 

@@ -19,7 +19,7 @@ HOOK_NAMES = ("resolve_runtime", "environment", "service_command", "prepare_home
               "pre_start", "read_mode", "on_result")
 # The services every profile has, and the readiness answers check_service understands.
 SERVICE_KINDS = ("tts", "stt")
-READY_KINDS = ("kokoro", "whisper")
+READY_KINDS = ("kokoro", "whisper", "piper")
 # validate() findings that refuse a start (ensure and the host); hook_unknown is only reported.
 BLOCKING = ("port_range_reserved", "port_ranges_overlap", "port_range_bad", "service_missing",
             "ready_kind_unknown")
@@ -44,7 +44,7 @@ class ServiceSpec:
     marker: str
     port_range: tuple[int, int]
     ready_path: str
-    ready_kind: str  # "kokoro" | "whisper"
+    ready_kind: str  # "kokoro" | "whisper" | "piper"
 
 
 @dataclass(frozen=True)

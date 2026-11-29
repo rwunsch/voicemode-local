@@ -220,7 +220,11 @@ header "Step 3: Python packages (voice-mode==$VOICE_MODE_VERSION and friends)"
 
 HAVE_VM="$("$VENV_DIR/bin/python" -c "import importlib.metadata as m; print(m.version('voice-mode'))" 2>/dev/null || true)"
 if [ "$HAVE_VM" = "$VOICE_MODE_VERSION" ] && "$VENV_DIR/bin/python" -c "import importlib.util as u, sys; sys.exit(any(u.find_spec(m) is None for m in ('kokoro_onnx', 'soundfile', 'numpy', 'piper', 'pynput')))" 2>/dev/null; then
-    ok "voice-mode $VOICE_MODE_VERSION and the other packages already installed"
+    # Pristine again even at the same version: patches are never re-applied over an older patch
+    # set (apply.py refuses), so a re-run after an update must start from upstream's files.
+    uv pip install --python "$VENV_DIR/bin/python" --reinstall-package voice-mode "voice-mode==$VOICE_MODE_VERSION" \
+        || die "Reinstalling pristine voice-mode failed"
+    ok "voice-mode $VOICE_MODE_VERSION (reinstalled pristine) and the other packages already installed"
 else
     uv pip install --python "$VENV_DIR/bin/python" "voice-mode==$VOICE_MODE_VERSION" \
         kokoro-onnx soundfile numpy piper-tts pynput \

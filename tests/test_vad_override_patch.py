@@ -272,7 +272,8 @@ def test_whole_manifest_applies_and_resolves_in_the_loop(tmp_path, native):
                "streaming.py": "streaming.py", "audio_player.py": "audio_player.py", "server.py": "server.py",
                "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
                "conch_queue.py": "conch_queue.py", "conch.py": "conch.py", "config.py": "config.py",
-               "tools/configuration_management.py": "configuration_management.py"}
+               "tools/configuration_management.py": "configuration_management.py",
+               "conversation_logger.py": "conversation_logger.py"}
     for rel, name in sources.items():
         shutil.copy(src / name, pkg / rel)
     args = [sys.executable, str(PATCHES / "apply.py"), "--package-dir", str(pkg)]

@@ -48,7 +48,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(h))
     for key in ("VOICEMODE_PILL", "VOICEMODE_PTT_ENABLED", "VOICEMODE_VOICE_BARGE", "VOICEMODE_NATIVE_ROOT",
                 "VOICEMODE_NATIVE_TTS_PORT", "VOICEMODE_NATIVE_STT_PORT", "VOICEMODE_BASE_DIR",
-                "FELIX_HOME", "FELIX_VOICE_ROOT", "VOICEMODE_WHISPER_GPU"):
+                "FELIX_HOME", "FELIX_VOICE_ROOT", "VOICEMODE_WHISPER_GPU", "VOICEMODE_NATIVE_PIPER",
+                "VOICEMODE_NATIVE_PIPER_PORT"):
         monkeypatch.delenv(key, raising=False)
     return h
 
@@ -452,7 +453,7 @@ class FakeWorld:
 
     def kind_of(self, command):
         text = " ".join(map(str, command))
-        for kind, needle in (("tts", "kokoro-onnx-server"), ("stt", "whisper-server"),
+        for kind, needle in (("tts", "kokoro-onnx-server"), ("stt", "whisper-server"), ("piper", "piper-proxy"),
                              ("pill", "pill-windows.ps1"), ("ptt", "ptt-listener-windows.ps1"),
                              ("barge", "voice_mode.voice_barge"),
                              ("voice-mode", "voice-mode")):
@@ -2419,3 +2420,379 @@ def test_status_says_which_whisper_build_runs(vn, home, tmp_path, monkeypatch, c
     capsys.readouterr()
     assert vn.status(root) == 0
     assert "Speech recognition: whisper.cpp CUDA build (VOICEMODE_WHISPER_GPU=on)" in capsys.readouterr().out
+
+
+# -- Piper TTS on native Windows (2026-11-29) ---------------------------------------
+# VOICEMODE_NATIVE_PIPER: on unless it says false. A runtime set up with Piper records it in
+# .complete.json; only such a runtime, with the setting on, runs the Piper service.
+
+PIPER_MODELS = {"models/piper/de_DE-thorsten-high.onnx", "models/piper/de_DE-thorsten-high.onnx.json",
+                "models/piper/de_DE-eva_k-x_low.onnx", "models/piper/de_DE-eva_k-x_low.onnx.json"}
+
+
+def _piper_runtime(vn, root, piper=True):
+    runtime = _fake_runtime(vn, root)
+    vn.atomic_json(runtime / ".complete.json", {"piper": piper})
+    return runtime
+
+
+@pytest.mark.parametrize("where,value,on", [
+    (None, None, True), ("env", "false", False), ("env", " FALSE ", False), ("file", "false", False),
+    ("env", "true", True), ("file", '"false"', False),
+    # A default-on setting: every usual "off" word turns it off, not only "false".
+    ("env", "off", False), ("env", "0", False), ("env", "No", False), ("file", "OFF", False)])
+def test_piper_is_on_unless_the_setting_says_false(vn, home, monkeypatch, where, value, on):
+    if where == "env":
+        monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", value)
+    elif where == "file":
+        _env_file(home, f"VOICEMODE_NATIVE_PIPER={value}\n")
+    assert vn.piper_enabled() is on
+
+
+def test_a_runtime_set_up_with_piper_gets_the_piper_service(vn, home, tmp_path, monkeypatch):
+    monkeypatch.setattr(vn, "WINDOWS", True)
+    root = tmp_path / "root"
+    runtime = _piper_runtime(vn, root)
+    spec = vn.profile_of(root, runtime).services["piper"]
+    assert spec.port_range == vn.profile_values.PIPER_PORTS
+    command, marker = _service_command(vn, "piper", runtime, 28905)
+    assert command[command.index("--host") + 1] == "127.0.0.1"
+    assert command[command.index("--port") + 1] == "28905"
+    assert command[command.index("--models-dir") + 1] == str(runtime / "models/piper")
+    assert marker == str(runtime / "services/piper-proxy.py")
+
+
+def test_piper_off_or_a_runtime_without_it_means_no_piper_service(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    runtime = _piper_runtime(vn, root)
+    monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", "false")
+    assert set(vn.profile_of(root, runtime).services) == {"tts", "stt"}
+    monkeypatch.delenv("VOICEMODE_NATIVE_PIPER")
+    older = _piper_runtime(vn, tmp_path / "older", piper=False)   # set up before Piper, or with it off
+    assert set(vn.profile_of(tmp_path / "older", older).services) == {"tts", "stt"}
+
+
+def test_runtime_environment_lists_kokoro_first_then_piper(vn, tmp_path):
+    env = vn.runtime_environment(tmp_path / "rt", {"tts": 28881, "stt": 22023, "piper": 28902})
+    assert env["VOICEMODE_TTS_BASE_URLS"] == "http://127.0.0.1:28881/v1,http://127.0.0.1:28902/v1"
+    assert env["VOICEMODE_STT_BASE_URLS"] == "http://127.0.0.1:22023/v1"
+    env = vn.runtime_environment(tmp_path / "rt", {"tts": 28881, "stt": 22023})
+    assert env["VOICEMODE_TTS_BASE_URLS"] == "http://127.0.0.1:28881/v1"      # exactly as before
+
+
+def test_the_piper_models_are_pinned_and_marked(vn):
+    data, _ = vn.manifest()
+    piper = [m for m in data["models"] if m.get("feature") == "piper"]
+    assert {m["path"] for m in piper} == PIPER_MODELS
+    for item in piper:
+        assert item["url"].startswith("https://huggingface.co/rhasspy/piper-voices/resolve/")
+        assert item["url"].endswith("/" + Path(item["path"]).name)
+        assert isinstance(item["size"], int) and item["size"] > 0
+        assert re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+    assert {m["path"] for m in vn.models_for(data, True)} >= PIPER_MODELS
+    assert not {m["path"] for m in vn.models_for(data, False)} & PIPER_MODELS
+    assert [m for m in vn.models_for(data, False)] == [m for m in data["models"] if m.get("feature") is None]
+
+
+def test_the_piper_setting_is_part_of_the_runtime_digest(vn, monkeypatch):
+    _, on = vn.manifest()
+    monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", "false")
+    _, off = vn.manifest()
+    assert on != off
+    piper = {"piper-proxy.py", "voices/piper-voices.json"}
+    assert piper <= {p.relative_to(REPO).as_posix() for p in vn.runtime_inputs(True)}
+    assert not piper & {p.relative_to(REPO).as_posix() for p in vn.runtime_inputs(False)}
+    assert vn.runtime_inputs() == vn.runtime_inputs(False)   # the setting decides by default
+
+
+@pytest.mark.parametrize("piper", [True, False])
+def test_setup_downloads_links_and_records_piper_only_when_on(vn, home, tmp_path, monkeypatch, piper):
+    root = tmp_path / "root"
+    _setup_world(vn, monkeypatch)
+    downloaded, ran = [], []
+    real = vn.download
+    monkeypatch.setattr(vn, "download", lambda item, target: (downloaded.append(item["path"]), real(item, target)))
+    monkeypatch.setattr(vn, "run", lambda args, **kwargs: ran.append(list(map(str, args))))
+    if not piper:
+        monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", "false")
+    runtime = vn.setup(root)
+    assert bool(set(downloaded) & PIPER_MODELS) is piper
+    assert (set(downloaded) >= PIPER_MODELS) is piper
+    assert all((runtime / p).is_file() is piper for p in PIPER_MODELS)
+    assert json.loads((runtime / ".complete.json").read_text())["piper"] is piper
+    assert (runtime / "services/piper-proxy.py").is_file() is piper
+    checks = [a for a in ran if vn.PIPER_SYNTH_CHECK in a]
+    assert len(checks) == (1 if piper else 0)
+    if piper:
+        voices = json.loads((runtime / "services/piper-voices.json").read_text(encoding="utf-8"))
+        assert [v["id"] for v in voices["voices"]] == ["p_de_thorsten", "p_de_eva"]
+        assert voices["default_voice"] == "p_de_thorsten"
+        assert checks[0][checks[0].index(vn.PIPER_SYNTH_CHECK) + 1:] == [
+            "p_de_thorsten", str(runtime / "models/piper/de_DE-thorsten-high.onnx"),
+            "p_de_eva", str(runtime / "models/piper/de_DE-eva_k-x_low.onnx")]
+        imports = next(a for a in ran if any("import voice_mode" in part for part in a))
+        assert "piper" in imports[-1]
+
+
+def test_check_models_skips_piper_when_off_and_checks_it_when_on(vn, home, tmp_path, monkeypatch):
+    runtime = tmp_path / "rt"
+    runtime.mkdir()
+    data, _ = vn.manifest()
+    vn.atomic_write(runtime / "dependencies.json", json.dumps(data).encode())
+    for item in vn.models_for(data, False):     # every model except Piper's, at its size
+        path = runtime / item["path"]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as f:
+            f.truncate(item["size"])
+    vn.atomic_json(runtime / ".complete.json", {"piper": False})
+    vn.check_models(runtime)                      # a runtime set up without Piper
+    vn.atomic_json(runtime / ".complete.json", {"piper": True})
+    monkeypatch.setenv("VOICEMODE_NATIVE_PIPER", "false")
+    vn.check_models(runtime)                      # Piper off: its models are not needed
+    monkeypatch.delenv("VOICEMODE_NATIVE_PIPER")
+    with pytest.raises(vn.VoiceError, match="de_DE-thorsten-high"):
+        vn.check_models(runtime)
+
+
+def _fake_piper(tmp_path, frames, fail=None):
+    pkg = tmp_path / "fakepiper" / "piper"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(
+        "class PiperVoice:\n"
+        "    @staticmethod\n"
+        "    def load(model):\n"
+        f"        if {fail!r} and model.endswith({fail!r}):\n"
+        "            raise RuntimeError('model is broken')\n"
+        "        return PiperVoice()\n"
+        "    def synthesize_wav(self, text, wav):\n"
+        "        assert text == 'Kurzer Test.'\n"
+        "        wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(22050)\n"
+        f"        wav.writeframes(b'\\x00\\x00' * {frames})\n")
+    return tmp_path / "fakepiper"
+
+
+@pytest.mark.parametrize("frames,fail,ok", [(100, None, True), (0, None, False), (100, "eva.onnx", False)])
+def test_the_piper_check_synthesises_into_memory_and_names_a_failing_voice(vn, tmp_path, frames, fail, ok):
+    import subprocess as sp
+    assert "play" not in vn.PIPER_SYNTH_CHECK and "sounddevice" not in vn.PIPER_SYNTH_CHECK
+    env = dict(vn.os.environ, PYTHONPATH=str(_fake_piper(tmp_path, frames, fail)))
+    r = sp.run([sys.executable, "-c", vn.PIPER_SYNTH_CHECK, "p_de_thorsten", "thorsten.onnx",
+                "p_de_eva", "eva.onnx"], capture_output=True, text=True, env=env)
+    assert (r.returncode == 0) is ok, r.stderr
+    if fail:
+        assert "p_de_eva" in r.stderr and "model is broken" in r.stderr and "p_de_thorsten" not in r.stderr
+    elif not ok:
+        assert "no audio" in r.stderr
+
+
+def test_a_failed_piper_check_fails_setup_naming_the_voice_and_the_way_out(vn, home, tmp_path, monkeypatch):
+    def run(args, **kwargs):
+        if vn.PIPER_SYNTH_CHECK in list(map(str, args)):
+            raise vn.subprocess.CalledProcessError(1, args, stderr="Piper voice p_de_eva (x.onnx): boom\n")
+    monkeypatch.setattr(vn, "run", run)
+    with pytest.raises(vn.VoiceError, match="p_de_eva.*boom") as raised:
+        vn.check_piper(tmp_path, [("p_de_eva", tmp_path / "x.onnx")])
+    assert "VOICEMODE_NATIVE_PIPER=false" in raised.value.next_step
+
+
+def test_piper_starts_beside_kokoro_and_its_port_reaches_voice_mode(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    world = FakeWorld(vn, monkeypatch, root)
+    runtime = _piper_runtime(vn, root)
+    ports = _ensure(vn, root, runtime)
+    assert set(ports) == {"tts", "stt", "piper"}
+    assert ports["piper"] in range(28900, 28920)
+    assert "spawn:piper" in world.events and "ready:piper" in world.events
+    env = vn.runtime_environment(runtime, ports)
+    assert env["VOICEMODE_TTS_BASE_URLS"] == f"http://127.0.0.1:{ports['tts']}/v1,http://127.0.0.1:{ports['piper']}/v1"
+    _release(vn, root)
+    assert "kill:piper" in world.events
+
+
+def test_a_piper_that_does_not_start_leaves_kokoro_speaking(vn, home, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    world = FakeWorld(vn, monkeypatch, root)
+    runtime = _piper_runtime(vn, root)
+    real = world.check
+    monkeypatch.setattr(sv_services, "check_service",
+                        lambda kind, port, path=None: kind != "piper" and real(kind, port, path))
+    monkeypatch.setattr(sv_services, "wait_until_ready", _no_wait(sv_services.wait_until_ready))
+    ports = _ensure(vn, root, runtime)
+    assert set(ports) == {"tts", "stt"}
+    err = capsys.readouterr().err
+    assert "Piper" in err and "Kokoro" in err
+
+
+def _no_wait(real):
+    """wait_until_ready with its deadline already passed: a service that does not answer fails at once."""
+    def wait(profile, started=None, deadline=None, kinds=None):
+        return real(profile, started, deadline=0, kinds=kinds)
+    return wait
+
+
+def test_the_piper_port_setting_goes_to_ports_json(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    monkeypatch.setenv("VOICEMODE_NATIVE_PIPER_PORT", "29500")
+    vn.write_port_settings(root)
+    assert json.loads((root / "run" / "ports.json").read_text())["piper"] == 29500
+    monkeypatch.setenv("VOICEMODE_NATIVE_PIPER_PORT", "8881")
+    with pytest.raises(vn.VoiceError, match="VOICEMODE_NATIVE_PIPER_PORT"):
+        vn.write_port_settings(root)
+
+
+def test_setup_no_piper_writes_the_setting_off(vn, home, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vn, "setup", lambda root: seen.append(vn.piper_enabled()))
+    monkeypatch.setattr(vn, "offer_gpu", lambda interactive=None: None)
+    assert vn.main(["setup", "--no-piper"]) == 0
+    assert seen == [False]
+    assert "VOICEMODE_NATIVE_PIPER=false" in (home / ".voicemode" / "voicemode.env").read_text()
+
+
+def test_install_ps1_hands_no_piper_to_native_setup():
+    # The dead `$Mode -eq "windows-native"` piper-tts line in the WSL-mode section stays: that
+    # section is frozen byte-identical (tests/test_install_ps1.py::test_wsl_modes_are_unchanged),
+    # and windows-native exits into Invoke-NativeInstall before reaching it.
+    text = (REPO / "install.ps1").read_text(encoding="utf-8-sig")
+    native = text.split("function Invoke-NativeInstall", 1)[1].split("\nfunction ", 1)[0]
+    assert '"--no-piper"' in native and "$NoPiper" in native
+
+
+# -- helpers that cannot start are said by status (Windows VM, 2026-11-29, n=1) -----------------
+# Under a Task Scheduler task whose job forbids breakaway, a helper was killed before it ran
+# (job_assign_failed) and status said nothing about helpers: the pill, barge or push-to-talk was
+# silently missing. status now prints one line per optional helper: running, off, or not running
+# with the reason and next step from vml_supervisor.failures.
+
+from vml_supervisor import failures as sv_failures  # noqa: E402
+
+DENIED = ("could not put process 4242 in its Job Object ([WinError 5] Access is denied.); "
+          "it was killed before it ran")
+
+
+def _status_world(vn, monkeypatch, tmp_path):
+    root = tmp_path / "root"
+    runtime = root / "runtime" / "abc"
+    runtime.mkdir(parents=True)
+    monkeypatch.setattr(vn, "manifest", lambda choice=None, piper=None: ({}, "m"))
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn, "check_models", lambda runtime: None)
+    monkeypatch.setattr(vn, "disk_use", lambda root: {"root": 1, "runtime": 1, "downloads": 0, "python": 0})
+    monkeypatch.setattr(vn, "pill_backend_alive", lambda: False)
+    return root
+
+
+def _helper_lines(out):
+    return [line for line in out.splitlines() if line.split(":", 1)[0] in ("Pill", "Push-to-talk",
+                                                                          "Interrupt by voice")]
+
+
+def test_status_names_a_helper_killed_by_its_job_with_reason_and_next_step(vn, home, tmp_path,
+                                                                           monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    sv_failures.record(root / "run", "ptt", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    lines = _helper_lines(capsys.readouterr().out)
+    assert lines == ["Pill: off.",
+                     f"Push-to-talk: not running: {DENIED}. Next step: {sv_failures.JOB_STEP}",
+                     "Interrupt by voice: off."]
+    assert "normal desktop session" in sv_failures.JOB_STEP
+
+
+def test_status_says_a_running_helper_runs_and_ignores_an_old_record(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_VOICE_BARGE", "auto")
+    monkeypatch.setenv("VOICEMODE_PILL", "true")
+    monkeypatch.setattr(vn, "pill_backend_alive", lambda: True)
+    monkeypatch.setattr(vn.procs, "owned", lambda entry: isinstance(entry, dict) and entry.get("pid") == 77)
+    sv_state.atomic_json(root / "run" / "state.json", {"barge": {"pid": 77, "port": None, "marker": "m"}})
+    sv_failures.record(root / "run", "barge", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    assert _helper_lines(capsys.readouterr().out) == ["Pill: running.", "Push-to-talk: off.",
+                                                      "Interrupt by voice: running (process 77)."]
+
+
+def test_status_does_not_report_a_helper_that_is_off_as_failed(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    sv_failures.record(root / "run", "ptt", "job_assign_failed", DENIED, sv_failures.JOB_STEP)
+    assert vn.status(root) == 0
+    out = capsys.readouterr().out
+    assert _helper_lines(out) == ["Pill: off.", "Push-to-talk: off.", "Interrupt by voice: off."]
+    assert DENIED not in out
+
+
+def test_status_survives_a_corrupt_helper_record(vn, home, tmp_path, monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    folder = root / "run" / sv_failures.FAILURES_DIR
+    folder.mkdir(parents=True)
+    (folder / "ptt.json").write_text("{not json")
+    assert vn.status(root) == 0
+    (line,) = [l for l in _helper_lines(capsys.readouterr().out) if l.startswith("Push-to-talk")]
+    assert line.startswith("Push-to-talk: not running; its failure record could not be read")
+    assert "ptt.json" in line
+
+
+def test_status_says_a_wanted_helper_without_a_record_starts_with_the_connector(vn, home, tmp_path,
+                                                                                 monkeypatch, capsys):
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
+    assert vn.status(root) == 0
+    assert "Push-to-talk: not running; it starts with the voice connector." in _helper_lines(
+        capsys.readouterr().out)
+
+
+def test_a_pill_that_cannot_join_its_job_leaves_a_record_and_a_later_start_clears_it(vn, home, tmp_path,
+                                                                                    monkeypatch):
+    root = tmp_path / "root"
+    runtime = root / "runtime" / "abc"
+    runtime.mkdir(parents=True)
+    (root / "run").mkdir()   # the caller holds the service lock, which makes it
+    profile = vn.profile_values.personal_profile(root, runtime)
+    monkeypatch.setattr(vn.winjob, "services_job", lambda profile: object())
+    monkeypatch.setattr(vn, "optional_command", lambda kind, runtime, root=None: (["pill.exe"], "pill-marker"))
+
+    def refused(command, job, **kwargs):
+        raise vn.winjob.SpawnError(Result("job_assign_failed", DENIED))
+
+    monkeypatch.setattr(vn.winjob, "spawn", refused)
+    with pytest.raises(vn.VoiceError):
+        vn.start_pill(profile, runtime, {}, {})
+    record = sv_failures.read(root / "run")[0]["pill"]
+    assert record["code"] == "job_assign_failed" and record["reason"] == DENIED
+    assert record["next_step"] == sv_failures.JOB_STEP
+
+    class Started:
+        pid = 55
+
+    monkeypatch.setattr(vn.winjob, "spawn", lambda command, job, **kwargs: (Started(), Result("breakaway")))
+    vn.start_pill(profile, runtime, {}, {})
+    assert sv_failures.read(root / "run") == ({}, [])
+
+
+def test_voice_mode_is_told_where_the_helper_records_are(vn, tmp_path):
+    runtime = tmp_path / "root" / "runtime" / "abc"
+    env = vn.runtime_environment(runtime)
+    assert env["VOICEMODE_HELPER_FAILURES_DIR"] == str(tmp_path / "root" / "run" / sv_failures.FAILURES_DIR)
+
+
+def test_status_survives_a_pill_backend_check_that_fails(vn, home, tmp_path, monkeypatch, capsys):
+    real = vn.pill_backend_alive
+    root = _status_world(vn, monkeypatch, tmp_path)
+    monkeypatch.setattr(vn, "pill_backend_alive", real)
+    monkeypatch.setenv("VOICEMODE_PILL", "true")
+
+    resolver = vn.resolver()
+
+    class Broken:
+        def __getattr__(self, name):
+            return getattr(resolver, name)
+
+        def _base(self, base):
+            raise OSError(5, "Access is denied")
+
+    monkeypatch.setattr(vn, "resolver", lambda: Broken())
+    monkeypatch.setattr(vn, "optional_services", lambda: ["pill"])
+    assert vn.status(root) == 0
+    assert "Pill: not running; it starts with the voice connector." in _helper_lines(capsys.readouterr().out)

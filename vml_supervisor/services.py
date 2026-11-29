@@ -87,7 +87,8 @@ _WHISPER = ("stt", "whisper")
 
 
 def valid_response(kind, data) -> bool:
-    """True for Kokoro's model list naming kokoro-onnx (tts) or whisper.cpp's {"status": "ok"} (stt)."""
+    """True for Kokoro's model list naming kokoro-onnx (tts), or the {"status": "ok"} of whisper.cpp
+    (stt) or piper-proxy.py (piper)."""
     if kind in _KOKORO:
         return isinstance(data, dict) and isinstance(data.get("data"), list) and any(
             isinstance(model, dict) and model.get("id") == "kokoro-onnx" for model in data["data"])
@@ -100,7 +101,8 @@ def local_get(address):
 
 def check_service(kind, port, path=None) -> bool:
     """True when the service on 127.0.0.1:port answers its readiness path with a valid shape.
-    kind is tts/kokoro or stt/whisper; path defaults to FELIX's (/v1/models, /health)."""
+    kind is tts/kokoro, stt/whisper or piper; path defaults to FELIX's (/v1/models, /health), and
+    /health for piper."""
     if path is None:
         path = "/v1/models" if kind in _KOKORO else "/health"
     address = f"http://{LOOPBACK}:{port}{path}"

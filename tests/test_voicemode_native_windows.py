@@ -165,7 +165,15 @@ def test_setup_installs_and_selects_a_patched_runtime(install, monkeypatch):
     assert cuda == (choice["build"] == "cuda")
     if cuda:
         assert "using CUDA" in complete["whisper"]["gpu_check"]
+    # Piper is on by default (the fixture sets no VOICEMODE_NATIVE_PIPER): its server, its voices
+    # file and its models are in the runtime.
+    assert complete["piper"] is True
+    assert (runtime / "services" / "piper-proxy.py").is_file()
+    voices = json.loads((runtime / "services" / "piper-voices.json").read_text(encoding="utf-8"))
+    assert [v["id"] for v in voices["voices"]] == ["p_de_thorsten", "p_de_eva"]
     for item in json.loads(DEPENDENCIES.read_text(encoding="utf-8"))["models"]:
+        if item.get("feature") == "piper" and not complete["piper"]:
+            continue
         assert os.stat(runtime / item["path"]).st_nlink >= 2  # a hard link, not a copy
     assert not (root / ".uv-cache").exists()
 
@@ -226,6 +234,15 @@ def test_services_answer_on_loopback_only_then_stop(install):
             assert any(m["id"] == "kokoro-onnx" for m in json.load(r)["data"])
         with NO_PROXY.open(f"http://127.0.0.1:{ports['stt']}/health", timeout=5) as r:
             assert json.load(r)["status"] == "ok"
+        # Piper, on by default, on its own range; it speaks German into a WAV (nothing is played).
+        assert 28900 <= ports["piper"] < 28920
+        with NO_PROXY.open(f"http://127.0.0.1:{ports['piper']}/health", timeout=5) as r:
+            assert json.load(r)["status"] == "ok"
+        request = urllib.request.Request(f"http://127.0.0.1:{ports['piper']}/v1/audio/speech",
+                                         data=json.dumps({"input": "Kurzer Test.", "voice": "p_de_thorsten"}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with NO_PROXY.open(request, timeout=60) as r:
+            assert r.status == 200 and len(r.read()) > 1000
         # The CUDA build, started as the service, runs on the GPU: its own line says so.
         stt_log = json.loads((install["root"] / "run" / "state.json").read_text(encoding="utf-8"))["stt"]["log"]
         if (install["runtime"] / "services" / "whisper" / "ggml-cuda.dll").is_file():

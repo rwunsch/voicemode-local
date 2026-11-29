@@ -274,7 +274,9 @@ fi
 # target this exact upstream version. Bump deliberately and re-verify the anchors.
 VOICE_MODE_VERSION="8.12.0"
 echo "  Installing voice-mode==$VOICE_MODE_VERSION into local venv..."
-uv pip install --python "$VENV_DIR/bin/python3" "voice-mode==$VOICE_MODE_VERSION" 2>&1 | tail -1 | sed 's/^/  /'
+# --reinstall-package: patches are never re-applied over an older patch set (apply.py refuses),
+# so an update must start from pristine voice-mode even when the version is unchanged.
+uv pip install --python "$VENV_DIR/bin/python3" --reinstall-package voice-mode "voice-mode==$VOICE_MODE_VERSION" 2>&1 | tail -1 | sed 's/^/  /'
 ok "voice-mode $VOICE_MODE_VERSION installed in $VENV_DIR"
 
 if command -v claude >/dev/null 2>&1; then
