@@ -21,9 +21,10 @@ partials and turns. `patches/patch_heard_text_switch.py` changes two things in `
 - With the switch off, `heard.append` still checks its arguments (a bad kind still raises
   `ValueError`), then returns the record it would have written with `seq` 0. Callers carry on:
   converse's turn, the mouth's `saying`/`said`, listen's `Sink` (which reads `int(rec["seq"])`).
-- On this branch the switch covers the heard log only. The same setting for
-  `exchanges_*.jsonl` and the event log's text fields is being built on main (the 8.12 line) and
-  is ported onto this branch after it lands there.
+- The same setting also stops `exchanges_*.jsonl`, the event log's text fields and
+  transcription files: `patch_conversation_text.py`, merged from main and verified on 9.2.0 in
+  B3 (`docs/conversation-text/README.md`, which also lists what the mouth keeps and the switch
+  does not reach).
 - With the switch off, readers of the heard log (the ride-along hook, `heard_wait`,
   `voicemode exchanges`) find no new lines. That is the intended effect, not a fault.
 
