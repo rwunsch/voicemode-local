@@ -41,7 +41,7 @@ Read: the bottleneck is attention, not hostility. So —
 | # | Draft | Target | Type | Confidence |
 |---|---|---|---|---|
 | 1 | [`pr-listen-overrun.md`](pr-listen-overrun.md) | **FILED** #532 → PR #537 2026-09-06 | Bug fix | **High** — live defect, upstream comment confirms it is deliberate-but-unexamined |
-| 2 | [`pr-no-silent-voice-swap.md`](pr-no-silent-voice-swap.md) | **FILED** #533 → PR #538 2026-09-06 | Behaviour fix | **High** — small, self-contained, clearly surprising behaviour |
+| 2 | [`pr-no-silent-voice-swap.md`](pr-no-silent-voice-swap.md) | **FILED** #533 → PR #538 2026-09-06; our edit retired 2026-11-29 for 9.2.0 | Behaviour fix | **High** — small, self-contained, clearly surprising behaviour |
 | 3 | [`issue-service-foreign-backend.md`](issue-service-foreign-backend.md) | **FILED** #534 2026-09-06 | Bug report | **High** — reproducible, we have the failure count |
 | 4 | [`comment-wslg-audio.md`](comment-wslg-audio.md) → [`comment-342-posted.md`](comment-342-posted.md) | **POSTED** #342 2026-10-01 (not #341: that is a TTS cut-off at PulseAudio `exit-idle-time`, our item (a) is recording, already #532) | Diagnosis comment | **Medium** — comment first, PR only if a maintainer engages |
 | 5 | [`ptt-strategy.md`](ptt-strategy.md) | **COMMENTED** #312 2026-09-06 | Strategy | **Medium** — support the existing PR before opening a rival |
@@ -57,7 +57,7 @@ Also filed without a draft here: **#536** (2026-09-06) — `conch status` names 
 
 | Upstream | What | Replaces downstream |
 |---|---|---|
-| PR #552 | configurable STT request timeout (`VOICEMODE_STT_TIMEOUT[_LOCAL]`) | timeout half of `patch_simple_failover.py` |
+| PR #552 | configurable STT request timeout (`VOICEMODE_STT_TIMEOUT[_LOCAL]`) | timeout half of `patch_simple_failover.py`; retired 2026-11-29 for 9.2.0 (`simple_failover.py:494`) |
 | PR #553 | local STT servers that reject `language=auto` (speaches) get a one-time retry without it | nothing yet — new; lets a container path drop `whisper-proxy` |
 | PR #556 (fixes #536) | session name in conch holder **and** queue waiter | `patch_session_name.py` env/cwd steps; the `session_names/` file lookup stays downstream |
 | issue #554 → PR #555 | cancelling a `turns[]` converse doesn't stop the playback thread; `mcp.run()` can't return | see below — `patch_shutdown_abort.py` does NOT fix this |

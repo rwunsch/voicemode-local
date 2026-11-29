@@ -80,7 +80,7 @@ OURS_MARKERS = {
 FELIX_MARKERS = {
     "tools/converse.py": ["voicemode-local listen overrun",
                           "FELIX: NO FFMPEG", "FELIX: LOAD SCIPY EARLY"],
-    "simple_failover.py": ["NO SILENT SWAP (voicemode-local)"],
+    "simple_failover.py": ["TTS TIMEOUT KNOB (voicemode-local)"],
     "server.py": ["FELIX: NO FFMPEG WARNING"],
 }
 HOLD = "voicemode-local ptt hold"
@@ -185,7 +185,7 @@ EXPECTED_MARKERS = {
         "control_socket.py": [BARGE, PILL, TRANSPORT, INSTANT],
         "core.py": ["voicemode-local hold barge-in", BARGE, NO_DOUBLE],
         "streaming.py": ["voicemode-local hold barge-in", PILL, NO_DOUBLE],
-        "simple_failover.py": ["NO SILENT SWAP (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
+        "simple_failover.py": ["TTS TIMEOUT KNOB (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
         "tools/converse.py": ["voicemode-local listen overrun",
                               "voicemode-local session name", HOLD, "LANGUAGE-LOCKED VOICES",
                               BARGE, PILL, INSTANT, "VML: CONCH FAIRNESS",

@@ -539,7 +539,7 @@ Patches are applied by `./patches/apply.sh` (run automatically during install) a
 | `piper-proxy.py` | OpenAI `/v1/audio/speech` → piper-tts CLI wrapper |
 | `voicemode-switch` | CLI for mode switching and service management |
 | `voices/piper-voices.json` | Curated Piper voice catalog with model metadata |
-| `patches/patch_simple_failover.py` | Removes upstream's silent OpenAI voice swap |
+| `patches/patch_simple_failover.py` | Makes the TTS timeout configurable (upstream 9.1.0+ has the no-swap and STT-timeout fixes it used to carry) |
 | `patches/apply.sh` | Applies the patches into the installed voice_mode package |
 | `tests/` | Test suite (118 tests: queue, routing patchers, sysaudio) |
 

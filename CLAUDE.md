@@ -209,7 +209,8 @@ transcription hangs, that 60s **is** the whole cost: the retry then succeeds in
 about a second, so nothing errors — the turn just goes silent for ~61.5s.
 Measured 2026-09-06: 22% of calls that day, and zero in the 5,651 before it.
 
-`patches/patch_simple_failover.py` makes the timeout configurable. Defaults are
+Upstream makes the timeout configurable since 9.1.0 (our PR #552; our own
+`patch_simple_failover.py` edit for it was retired for 9.2.0). Defaults are
 unchanged, so it is a no-op until you opt in:
 
 | var | scope | default |
@@ -224,7 +225,7 @@ audio length**, and compute mode changes the answer: GPU whisper `small` here is
 median 1.1s / p95 3.6s / max 6.6s (n=67), which is what 15 was sized on. Takes effect on a fresh voice-mode process (`/mcp` → reconnect;
 no full Claude Code restart needed).
 
-The same patch makes upstream's hardcoded **30s TTS timeout** configurable
+`patches/patch_simple_failover.py` makes upstream's hardcoded **30s TTS timeout** configurable
 (`VOICEMODE_TTS_TIMEOUT`, `VOICEMODE_TTS_TIMEOUT_LOCAL`; defaults unchanged). A loaded
 local Kokoro can need longer for one long sentence (Windows 2026-11-13, n=1: 12.4s of
 audio in 40.9s), and with streaming off while barge-in may listen, the whole sentence

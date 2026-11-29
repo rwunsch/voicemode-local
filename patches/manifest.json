@@ -14,7 +14,7 @@
     {"patch": "patch_listen_overrun.py", "targets": ["tools/converse.py"],
      "why": "never cut active speech at listen_duration_max"},
     {"patch": "patch_simple_failover.py", "targets": ["simple_failover.py"],
-     "why": "no silent OpenAI voice swap; configurable STT timeout"},
+     "why": "configurable TTS timeout (VOICEMODE_TTS_TIMEOUT[_LOCAL]); the no-swap and STT-timeout edits are upstream since 9.1.0"},
     {"patch": "patch_session_name.py", "targets": ["tools/converse.py"],
      "why": "a distinguishable session name in the conch"},
     {"patch": "patch_control_hold.py", "targets": ["control_channel.py"],
