@@ -535,10 +535,16 @@ def _function(text):
     return text[start:text.index("\ndef ", start + 1)]
 
 
-def _check(text):
+def _check(text, whole_manifest=False):
     body = _function(text)
-    assert body.count("_vml_fallback_record(max_duration, stop_event)") == 2
-    assert body.count("return (record_audio(max_duration), True)") == 2   # webrtcvad missing / disabled: intended
+    if whole_manifest:
+        # patch_turn_stats routes the two recordings without silence detection (webrtcvad
+        # missing / disabled) through the fallback too, so Done and ESC end them (Talos #2111).
+        assert body.count("_vml_fallback_record(max_duration, stop_event)") == 4
+        assert body.count("return (record_audio(max_duration), True)") == 0
+    else:
+        assert body.count("_vml_fallback_record(max_duration, stop_event)") == 2
+        assert body.count("return (record_audio(max_duration), True)") == 2   # this patch alone leaves them
     assert "_vml_audio_recover_retry(record_audio_with_silence_detection," in body
     assert RETRY_LINE in body
     assert text.count("def _vml_fallback_record(") == 1
@@ -591,7 +597,7 @@ def test_whole_manifest_applies(tmp_path, native):
         r = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, PYTHONUTF8="1"))
         assert r.returncode == 0, r.stdout + r.stderr
     text = (pkg / "tools/converse.py").read_text(encoding="utf-8")
-    _check(text)
+    _check(text, whole_manifest=True)
     # The pill's Pause poll in record_audio is still there, and the retry goes through the
     # pill's wrapper (so the recording is still reported as listening).
     assert "while sd.get_stream().active:" in text
@@ -602,16 +608,18 @@ def test_whole_manifest_applies(tmp_path, native):
 # Talos on FELIX #2104 (2): in the fixed-length fallback the pill shows Listening and offers
 # Done, but nothing read skip_forward: the person waited up to max_duration.
 class _Snap:
-    def __init__(self, fwd):
+    def __init__(self, fwd, stopped=False):
         self.is_skip_forward = fwd
+        self.is_stopped = stopped
 
 
 class _CtlState:
     def __init__(self):
         self.forward = False
+        self.stopped = False
 
     def snapshot(self):
-        return _Snap(self.forward)
+        return _Snap(self.forward, self.stopped)
 
 
 def _control(monkeypatch):
@@ -673,6 +681,26 @@ def test_without_the_frame_count_done_keeps_no_more_than_was_recorded(patched, m
     audio, _ = _done_after(m, fake, state, 0.5)
     assert 0 < len(audio) <= int(0.6 * m.SAMPLE_RATE)
     assert (audio == 1).all(), "the time-based cut went past what was recorded"
+
+
+# FELIX-bugfix on Talos #2111: a control Stop (the pill's Voice off) never set the recorder's
+# stop_event (only a cancelled converse does), so it did not end a fixed-length recording.
+def test_a_control_stop_ends_the_fallback(patched, monkeypatch):
+    state = _control(monkeypatch)
+    fake = FakeSD([RuntimeError("no start")])
+    fake.written_s = 0.25
+    m = _load(patched, fake)
+    t, out, started = _record_in_thread(m, 120.0, threading.Event())
+    deadline = time.monotonic() + 5
+    while not fake.streams and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)
+    state.stopped = True
+    t.join(5)
+    assert not t.is_alive(), "Stop (Voice off) did not end the fallback recording"
+    audio, _ = out["result"]
+    assert (audio == 1).all(), "garbage from the unwritten buffer"
+    assert any("control channel" in line and "stop" in line.lower() for line in m.LOG)
 
 
 def test_without_a_control_channel_the_fallback_is_as_before(patched, monkeypatch):
