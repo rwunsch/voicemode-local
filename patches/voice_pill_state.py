@@ -1000,35 +1000,126 @@ POOL_TIMEOUT_S = 1.0
 POOL_CACHE_S = 60.0
 VOICE_POOL = None   # callable(home) -> {language: [voice ids]}: replaces the local servers' list
 _POOL_CACHE = {}    # VOICEMODE_TTS_BASE_URLS value -> (monotonic time, {language: [ids]})
-_VOICE_LANGUAGES = None
 VOICE_QUESTION = ("This chat was given the voice {voice} ({language}) at random, so that each "
                   "chat sounds different. Ask the user once, in a few words, whether this voice "
                   "is good or another random one should be picked; to change it, call the "
                   "voice_session_voice tool with \"random\" or a voice id.")
 
 
+# -- which voices can speak here (the pill's filter, shared) ---------------------------------
+# The pill hides a voice that cannot speak on this install: dm_martin without the German
+# Kokoro model (2026-11-16: it failed on every server), and the experimental Japanese and
+# Chinese voices unless VOICEMODE_PILL_LANGUAGES names their language (2026-11-17). It lives
+# here, not in voice_pill.py, because the voice server picks per-chat voices too and never
+# imports voice_pill.py; voice_pill.voices_by_language calls speakable() (2026-11-29).
+
+LANGUAGES_SETTING = "VOICEMODE_PILL_LANGUAGES"   # e.g. "English" or "English,German"
+PIPER_PORT = ":8881"                             # piper-proxy, which serves p_de_* (voicemode-switch)
+KOKORO_MODEL = Path("models/kokoro/kokoro-v1.0.onnx")
+GERMAN_MODEL = (Path("models/kokoro-de-martin/kokoro-martin.onnx"),   # kokoro-onnx-server.py:
+                Path("models/kokoro-de-martin/voices-martin.npz"))    # <model-dir>-de-martin
+GERMAN_VOICES = ("dm_martin", "p_de_thorsten", "p_de_eva")
+EXPERIMENTAL_LANGUAGES = ("Japanese", "Chinese")   # Kokoro ja / zh: espeak-only phonemising, 2026-11-17
+
+
+def install_dirs():
+    """Folders that may hold models/kokoro: the install this runs from (a repo checkout, or a
+    native runtime whose .venv runs it), and the repo beside voicemode-switch."""
+    dirs = [Path(sys.prefix).parent, Path(__file__).resolve().parent.parent, default_switch().parent]
+    return list(dict.fromkeys(dirs))
+
+
+def listed_languages(home=None):
+    """The languages VOICEMODE_PILL_LANGUAGES names, lower-cased (a comma list of the names
+    the pill shows: English, German, Spanish ...), or None when it is unset or blank."""
+    raw = (setting(LANGUAGES_SETTING, "", home) or "").strip()
+    if not raw:
+        return None
+    return [x.strip().lower() for x in raw.split(",") if x.strip()]
+
+
+def german_voices(home=None, dirs=None) -> list:
+    """The German voices that can speak here (2026-11-16: dm_martin was offered with Piper in
+    the chain but no German Kokoro model, and failed on every server). dm_martin needs the
+    German Kokoro model; p_de_* need Piper in the TTS chain or a configured p_de_* voice. With
+    no evidence either way, all are offered, as before: a wrong no hides a working voice.
+    dirs: the install folders to look in (install_dirs() when None)."""
+    kokoro_german = None   # True: model found; False: English Kokoro found without it
+    for d in (install_dirs() if dirs is None else dirs):
+        try:
+            if all((d / f).is_file() for f in GERMAN_MODEL):
+                kokoro_german = True
+                break
+            if (d / KOKORO_MODEL).is_file():
+                kokoro_german = False
+        except OSError:
+            continue
+    configured = []
+    for name in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE"):
+        configured += [v.strip() for v in (setting(name, "", home) or "").split(",")]
+    piper = (PIPER_PORT in (setting("VOICEMODE_TTS_BASE_URLS", "", home) or "")
+             or any(v.startswith("p_de_") for v in configured))
+    if kokoro_german is None and not piper:
+        return list(GERMAN_VOICES)
+    out = []
+    if kokoro_german is not False or "dm_martin" in configured:
+        out.append("dm_martin")
+    if piper:
+        out += ["p_de_thorsten", "p_de_eva"]
+    return out
+
+
+def id_quality(voice):
+    """A voice's quality from its id alone, for servers that say nothing: Kokoro's j (Japanese)
+    and z (Chinese) voices are experimental (2026-11-17, round trips n=1); Piper's p_<code>_
+    voices and every other Kokoro voice are good."""
+    if not isinstance(voice, str) or voice.startswith("p_"):
+        return "good"
+    return "experimental" if _language_from_id(voice) in EXPERIMENTAL_LANGUAGES else "good"
+
+
+def voice_entries(body):
+    """[(voice id, language, quality)] from a /audio/voices answer of either shape; anything
+    else gives nothing. quality is the server's own "quality" when it is "experimental", else
+    classed by the id when the server gave none; an unknown value counts as good."""
+    out = []
+    if isinstance(body, dict) and isinstance(body.get("data"), list):
+        for item in body["data"]:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+                continue
+            name = item.get("language_name")
+            lang = name if isinstance(name, str) and name else _language_from_id(item["id"])
+            said = item.get("quality")
+            quality = ("experimental" if said == "experimental" else "good") if isinstance(said, str) \
+                else id_quality(item["id"])
+            out.append((item["id"], lang, quality))
+    elif isinstance(body, dict) and isinstance(body.get("voices"), list):
+        out = [(v, _language_from_id(v), id_quality(v)) for v in body["voices"] if isinstance(v, str)]
+    return [(v, lang, q) for v, lang, q in out if lang]
+
+
+def speakable(by_lang, experimental, home=None, dirs=None) -> dict:
+    """{language: [voice ids]} of by_lang the pill would show: VOICEMODE_PILL_LANGUAGES, when
+    set, keeps only the languages it lists; an experimental voice is dropped unless its
+    language is named there; a German voice german_voices() knows but does not offer here is
+    dropped (one it does not know is kept: its server says it speaks it). Order is kept."""
+    allowed = set(german_voices(home, dirs))
+    listed = listed_languages(home)
+    out = {}
+    for lang, ids in by_lang.items():
+        if listed is not None and lang.lower() not in listed:
+            continue
+        opted_in = listed is not None and lang.lower() in listed   # naming a language opts in
+        keep = [v for v in ids if (v not in GERMAN_VOICES or v in allowed)
+                and (opted_in or v not in experimental)]
+        if keep:
+            out[lang] = keep
+    return out
+
+
 def voice_per_chat(home=None) -> bool:
     """VOICEMODE_VOICE_PER_CHAT: on unless false, 0, no or off."""
     return _setting_on(VOICE_PER_CHAT_SETTING, home)
-
-
-def _voice_languages():
-    """The voice_languages module (beside this file, or in the package), or None."""
-    global _VOICE_LANGUAGES
-    if _VOICE_LANGUAGES is None:
-        _VOICE_LANGUAGES = False
-        try:
-            if __package__:
-                from . import voice_languages as mod
-            else:
-                path = Path(__file__).with_name("voice_languages.py")
-                spec = importlib.util.spec_from_file_location("_vml_voice_languages_pool", path)
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-            _VOICE_LANGUAGES = mod
-        except Exception:  # noqa: BLE001 - no table: no voices known, nothing assigned
-            _warn_once("per-chat voice: voice_languages not found; no voice is assigned")
-    return _VOICE_LANGUAGES or None
 
 
 def _fetch_voices(url):
@@ -1038,37 +1129,58 @@ def _fetch_voices(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def voice_pool(home=None) -> dict:
-    """{language: [voice ids]} the local TTS servers in VOICEMODE_TTS_BASE_URLS list, in server
-    order. Only 127.0.0.1 / localhost endpoints are asked: a cloud voice is never assigned. A
-    server that is down is skipped; a non-empty answer is kept for POOL_CACHE_S."""
+def _pool_and_experimental(home=None):
+    """({language: [voice ids]}, {experimental voice ids}) the local TTS servers in
+    VOICEMODE_TTS_BASE_URLS list, in server order; the first server naming a voice decides its
+    quality. Only 127.0.0.1 / localhost endpoints are asked: a cloud voice is never assigned. A
+    server that is down is skipped; a non-empty answer is kept for POOL_CACHE_S. VOICE_POOL,
+    when set, replaces the servers' list (its voices are classed by id)."""
     if VOICE_POOL is not None:
-        return VOICE_POOL(home)
+        pool = VOICE_POOL(home)
+        return ({k: list(v) for k, v in pool.items()},
+                {v for ids in pool.values() for v in ids if id_quality(v) == "experimental"})
     raw = setting("VOICEMODE_TTS_BASE_URLS", "", home) or ""
     hit = _POOL_CACHE.get(raw)
     if hit is not None and time.monotonic() - hit[0] < POOL_CACHE_S:
-        return {k: list(v) for k, v in hit[1].items()}
-    languages = _voice_languages()
-    out = {}
+        return {k: list(v) for k, v in hit[1].items()}, set(hit[2])
+    out, experimental, seen = {}, set(), set()
     for item in raw.split(","):
         item = item.strip()
         try:
             host = urllib.parse.urlsplit(item).hostname
         except ValueError:
             continue
-        if host not in LOCAL_TTS_HOSTS or languages is None:
+        if host not in LOCAL_TTS_HOSTS:
             continue
         try:
-            pairs = languages.voice_pairs(_fetch_voices(item.rstrip("/") + "/audio/voices"))
+            entries = voice_entries(_fetch_voices(item.rstrip("/") + "/audio/voices"))
         except Exception:  # noqa: BLE001 - one server's trouble must not stop the rest
             continue
-        for voice, language in pairs:
+        for voice, language, quality in entries:
             ids = out.setdefault(language, [])
             if voice not in ids:
                 ids.append(voice)
+            if voice not in seen:
+                seen.add(voice)
+                if quality == "experimental":
+                    experimental.add(voice)
     if out:
-        _POOL_CACHE[raw] = (time.monotonic(), out)
-    return {k: list(v) for k, v in out.items()}
+        _POOL_CACHE[raw] = (time.monotonic(), out, experimental)
+    return {k: list(v) for k, v in out.items()}, set(experimental)
+
+
+def voice_pool(home=None) -> dict:
+    """{language: [voice ids]}: every voice the local TTS servers list (see
+    _pool_and_experimental). An explicit choice is checked against this; a random pick draws
+    from speakable_pool()."""
+    return _pool_and_experimental(home)[0]
+
+
+def speakable_pool(home=None) -> dict:
+    """voice_pool() without the voices the pill hides (speakable()): what a random per-chat
+    voice is drawn from, so a session is never given dm_martin without its model, or an
+    experimental voice the user has not opted into."""
+    return speakable(*_pool_and_experimental(home), home)
 
 
 def voices_in_use(base=None, exclude=None) -> dict:
@@ -1148,7 +1260,7 @@ def assign_voice(pid, voice, base=None, home=None):
         choice.get("voice") or voice or _install_default())
     if not language:
         return None
-    pool = voice_pool(home).get(language) or []
+    pool = speakable_pool(home).get(language) or []
     if not pool:
         return None
     with _pick_lock(base):
@@ -1162,7 +1274,7 @@ def reroll_voice(pid, base=None, home=None, pool=None):
     """Another random free voice of the session's language, kept as its override (no question:
     the user asked for it). None, and nothing changed, when no other voice is free."""
     voice, language = session_voice(pid, base, home)
-    ids = (pool if pool is not None else voice_pool(home)).get(language) or []
+    ids = (pool if pool is not None else speakable_pool(home)).get(language) or []
     with _pick_lock(base):
         pick = pick_voice(ids, voices_in_use(base, exclude=pid), current=voice)
         if pick:

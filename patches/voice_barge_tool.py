@@ -252,15 +252,16 @@ def _session_voice(action):
     voice, language = st.session_voice(pid)
     pool = st.voice_pool()
     same = pool.get(language) or []
+    speakable = st.speakable_pool()   # random picks and the free list: only voices that can speak here
     if action.lower() == "status":
         in_use = st.voices_in_use(exclude=pid)
-        free = [v for v in same if v not in in_use and v != voice]
+        free = [v for v in speakable.get(language) or [] if v not in in_use and v != voice]
         per_chat = "" if st.voice_per_chat() else " Voice per chat is off (VOICEMODE_VOICE_PER_CHAT)."
         return (f"This session speaks with {voice} ({language or 'language unknown'})."
                 + (f" Other free {language} voices: {', '.join(free)}." if free else "")
                 + per_chat)
     if action.lower() == "random":
-        pick = st.reroll_voice(pid, pool=pool)
+        pick = st.reroll_voice(pid, pool=speakable)
         if pick is None:
             return f"No other free {language} voice is installed; still {voice}."
         return f"This session now speaks with {pick} ({language})."

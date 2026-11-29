@@ -694,6 +694,12 @@ before its voice is resolved):
   is that of its choice in force (override, else the last pick), else of the voice it was called
   with. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
   (127.0.0.1 / localhost, `/audio/voices`, kept 60 s): never a cloud voice.
+- Only voices the pill would show are picked (`voice_pill_state.speakable`, the pill's own
+  filter, moved there so the voice server uses it too): no dm_martin without the German Kokoro
+  model, no experimental Japanese or Chinese voice unless `VOICEMODE_PILL_LANGUAGES` names its
+  language, only the languages that setting lists when it is set. The same holds for the pill's
+  Another voice and for `voice_session_voice` "random" and its free-voice list; a voice id
+  named explicitly is still checked against every installed voice.
 - A language with one installed voice gets that voice. With every voice taken, a random one of
   the language (two sessions then share a voice). No local voice of the language: nothing is
   assigned, as before.

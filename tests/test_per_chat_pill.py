@@ -174,3 +174,34 @@ def test_the_contract_doc_names_only_commands_the_backend_handles():
         handled |= set(re.findall(r'"([a-z_]+)"', group))
     assert {"set_voice", "set_language", "random_voice"} <= named
     assert named <= handled, named - handled
+
+
+def test_random_voice_in_the_pill_uses_the_pills_filter(ctx, other, monkeypatch, tmp_path):
+    """The pill's Another voice draws from voices_by_language, the pill's own filter: no
+    dm_martin without the German Kokoro model, and dm_martin once it is installed."""
+    monkeypatch.undo()   # back to the real voices_by_language; set up again what is needed
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    for key in ("VOICEMODE_PILL_REMEMBER_LAST", "VOICEMODE_TTS_VOICE", "VOICEMODE_BASE_DIR",
+                "VOICEMODE_VOICE_PER_CHAT", "VOICEMODE_PILL_LANGUAGES"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VOICEMODE_VOICES", "af_sky")
+    raw = "http://127.0.0.1:8880/v1,http://127.0.0.1:8881/v1"
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", raw)
+    monkeypatch.setattr(st, "capture_backend", lambda: None)
+    monkeypatch.setattr(vp, "BACKGROUND_REFRESH", False, raising=False)
+    monkeypatch.setitem(vp._VOICES_CACHE, raw, (vp._clock(), ({"German": ["dm_martin", "p_de_thorsten"]}, set())))
+    d = tmp_path / "install"
+    (d / "models" / "kokoro").mkdir(parents=True)
+    (d / "models" / "kokoro" / "kokoro-v1.0.onnx").write_bytes(b"x")
+    monkeypatch.setattr(vp, "_install_dirs", lambda: [d])
+    st.register_session(PID, "felix", "p_de_thorsten", ctx.base)
+    st._write_json(ctx.base / "last_floor.json", {"pid": PID, "label": "felix"})
+    st.set_override(PID, "p_de_thorsten", "German", ctx.base)
+    vp.handle_command({"cmd": "random_voice"}, ctx)            # no other German voice can speak
+    assert st.get_override(PID, ctx.base)["voice"] == "p_de_thorsten"
+    assert [c["id"] for c in vp.gather(ctx)["voice_choices"]] == ["p_de_thorsten"]
+    (d / "models" / "kokoro-de-martin").mkdir(parents=True)
+    for name in ("kokoro-martin.onnx", "voices-martin.npz"):
+        (d / "models" / "kokoro-de-martin" / name).write_bytes(b"x")
+    vp.handle_command({"cmd": "random_voice"}, ctx)
+    assert st.get_override(PID, ctx.base)["voice"] == "dm_martin"
