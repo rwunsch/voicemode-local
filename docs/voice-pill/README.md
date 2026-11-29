@@ -680,27 +680,82 @@ call, no restart; both settings come from the environment, else voicemode.env.
 
 Not checked on a real Mac or Windows run yet; the tests use fake state folders.
 
-## Animated Voice Orb
+## The Orb and the classic pill
 
-The compact Pill fades to the orb while the assistant speaks. Hover over the
-orb to reveal the controls. To use the keyboard in the native window, expand
-the Pill and select **Focus controls**; Tab moves through the controls and
-Escape gives focus back to the previous app. The Pill does not take keyboard
-focus automatically.
+Two looks over the same backend and the same controls: the **Orb** (a quiet orb at the screen
+edge whose controls appear on hover) and the **classic** pill.
 
-- The violet, magenta and orange orb marks assistant speech. Blue marks
-  Listening. The state is also named in text and in the orb's accessible label.
-- The faint outer ring follows measurements from the running microphone or
-  speaker stream. No audio or words are sent to the Pill. A runtime that cannot
-  report a live level still shows the current state without a moving ring.
-- Select the orb while it offers **Interrupt speech and listen** to interrupt
-  that playback only. **Pause** holds the conversation; **Stop** ends the active
-  session's turn. A click arriving after speech has ended is ignored.
-- Minimize collapses to a movable mini orb. Select the mini orb to restore the
-  previous view. The expanded panel still offers **Minimize to menu bar** or
-  **Minimize to system tray**. The docked rail and its tuck tab also remain.
-- The operating system's reduced motion preference removes the animation.
+**Behaviour change (2026-11-29):** the Orb is the default; before PR #8 it was the classic pill.
+Old behaviour via `VOICEMODE_PILL_APPEARANCE=classic`.
 
-Behaviour change: the Pill uses the animated orb by default; set
-`VOICEMODE_PILL_APPEARANCE=classic` in `~/.voicemode/voicemode.env` to restore
-the simple dot, compact controls and original minimize action.
+Which look shows, first match wins:
+
+1. `VOICEMODE_PILL_APPEARANCE=orb` or `=classic`, in the environment or
+   `~/.voicemode/voicemode.env`. It pins the look: the switch below is shown locked, with
+   "Set by VOICEMODE_PILL_APPEARANCE". Any other value counts as unset. FELIX can pin the
+   classic pill with `VOICEMODE_PILL_APPEARANCE=classic`.
+2. The person's choice: **Appearance: Orb / Classic**, in the Orb's Voice settings (behind the
+   gear) and in the expanded classic pill beside Interrupt by voice and Beeps. It switches at
+   once, with no restart, and is kept with the pill's other UI state (`ui.json`, `save_ui`).
+3. Otherwise the Orb.
+
+Switching resizes the native window to the new look's frame: on Windows the classic pill gets
+its rounded region back and the Orb loses it (see Windows below); on the Mac the window frame
+follows.
+
+### Using the Orb
+
+- **The orb** shows who is speaking: violet, magenta and orange while the assistant speaks,
+  blue while it listens; the faint ring follows the measured microphone or speaker level (no
+  audio or words reach the pill). Idle shows the artwork dimmed. With the operating system's
+  animations off (Windows "Show animations", macOS "Reduce motion") it holds still and every
+  control stays usable.
+- **Hover or click the orb** to show the strip. While it offers **Interrupt speech and listen**,
+  a click interrupts that playback only; a click that lands after speech ended is ignored.
+- **The strip**: the same left button as the classic pill (**Pause** while speaking, **Done**
+  while listening, **Resume**, **Wake**, **Resume voice**), **Mute mic** / **Unmute mic**,
+  **Voice off** and the gear. Under them, in words: the session, its state and "+N waiting".
+  "Still listening, press Done" and "Voice server not responding" open the strip by themselves.
+- **The gear**: **Voice settings**, **Dock** / **Undock**, **Minimize to system tray**
+  (Windows), **Keyboard controls**, **Quit pill**.
+- **Voice settings**: language; the voice of the session that is speaking ("Voice for
+  <session>"), with voices other chats use marked by that chat's name; **Another voice** (a
+  free voice of the language, when the backend gives each chat its own voice: see
+  `per-chat-interface.md`); **Preview**; **Interrupt by voice** with today's count; **Beeps**;
+  **Appearance**; the chats and their places in the queue. Panels close with **Close**.
+- **Quit**: gear, then **Quit pill**, on Windows and the Mac. It hides the pill until voice
+  starts again, as the tray icon's Quit does. On Windows the tray icon's menu has Quit too,
+  after **Minimize to system tray**.
+- **Keyboard controls** (gear): the help opens once the window really has the keyboard (Windows
+  may refuse it to a window that never activates; that is logged). Tab moves, Enter or Space
+  uses a control, Escape returns to your app (on the Mac the app that had the keyboard is
+  activated again). The help lists the push-to-talk keys.
+- **Mute** closes the microphone only; replies still play. It is kept per install, across
+  sessions and a closed pill. Without the Orb: **Unmute mic** in the classic pill,
+  `voicemode-switch mute off`, or the `voice_mute` tool.
+- **Docking**: the Orb sits at the screen edge. **Undock** lets you drag it; dropping it at the
+  side edge of any display docks it there again, at that height.
+- The Orb has no mini, rail or tab form; those are the classic pill's.
+
+Clicks keep the classic pill's lessons: a button whose meaning changed in the last 500 ms
+ignores a click (Pause turning into Done as a reply ends); Voice off and Done carry the
+session they were aimed at and are dropped if another session holds the floor by then; the
+voice and language menus send only a person's choice, never a value the page itself showed
+(#1901).
+
+### Windows: smooth edges
+
+A window region (`SetWindowRgn`) is a 1-bit mask: it left a white ring and jagged edges (PR #8,
+on a Windows VM). The Orb's modes use no region; DWM blends the page's own anti-aliased edge
+(`DwmExtendFrameIntoClientArea` with -1 margins, a transparent WPF background and composition
+target, a transparent WebView2). `AllowsTransparency` stays off: that makes a layered window,
+where WebView2 renders badly. Without a region the transparent pixels would take clicks, so the
+window is sized to the drawn shape: the page draws each surface edge to edge (strip 328x90,
+menu 328x340, settings 328x650, the orb's 56 px square; the same sizes on the Mac,
+`tests/test_orb_hosts.py`). Left over: the corners outside a shape's rounded edge, a few pixels.
+The other choice, `WS_EX_TRANSPARENT` toggled from a cursor timer, passes clicks to other apps
+only together with `WS_EX_LAYERED`, the layered path again.
+
+Not run on a real Windows or Mac display yet: the edges, the click-through corners, other DPI
+scales, a second display, Escape on the Mac. `-CompileOnly` compiles the C# helper with
+Windows PowerShell 5.1, warnings as errors (`tests/test_pill_windows_native_windows.py`).
