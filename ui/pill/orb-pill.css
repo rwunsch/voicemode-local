@@ -139,6 +139,10 @@ body[data-orb-layout] .orb-pigment:not(.orb-blue) {
   background: url(orb-felix.png) center / 100% 100% no-repeat;
   animation: none;
 }
+/* An idle Orb still shows FELIX. Only real speech can start the motion frames. */
+body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=idle], [data-phase=working]) .orb-pigment:not(.orb-blue) {
+  opacity: 1;
+}
 body[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
   content: ""; position: absolute; inset: 0; background-image: url(orb-felix-motion.webp);
   background-size: 1000% 600%; background-repeat: no-repeat;
