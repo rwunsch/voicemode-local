@@ -856,6 +856,17 @@ def _set_barge(ctx, on: bool) -> None:
             ctx.barge_thread.start()
 
 
+def _aimed_elsewhere(msg, ctx) -> bool:
+    """A pick names the floor pid the page saw ("pid"). True when it names another session
+    than the one holding the floor now: the pick was aimed before the floor moved. A message
+    without "pid" (an older page, FELIX's own) is never refused."""
+    if "pid" not in msg:
+        return False
+    floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
+                      st._read_json(ctx.base / "last_floor.json"))
+    return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
+
+
 def handle_command(msg, ctx=None):
     """Apply one command. Anything malformed or unknown is ignored. Returns a line for the
     page ({"window": ...}) when the command has an answer, else None."""
@@ -898,6 +909,8 @@ def handle_command(msg, ctx=None):
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
         st.set_beeps(msg["on"], ctx.base)
     elif cmd in ("set_voice", "set_language"):
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late pick must not change the next session's voice (review 2026-11-29)
         key = "voice" if cmd == "set_voice" else "language"
         sessions, conch = st.live_sessions(ctx.base), read_conch(ctx.home)
         floor, is_holder = _floor(sessions, conch, st._read_json(ctx.base / "last_floor.json"))
@@ -917,6 +930,8 @@ def handle_command(msg, ctx=None):
             _set_override(ctx, floor, **change)
     elif cmd == "random_voice":
         # Per chat: another random free voice of the floor's language; a no-op when none is free.
+        if _aimed_elsewhere(msg, ctx):
+            return
         floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                           st._read_json(ctx.base / "last_floor.json"))
         if floor:

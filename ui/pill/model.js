@@ -194,6 +194,16 @@
     };
   }
 
+  // A voice, language or Another voice message names the session its menu showed (the floor
+  // pid of that render), so one landing after the floor moved to another chat is dropped by
+  // voice_pill.py (review 2026-11-29). No number, no pid: the backend then acts as before.
+  function aimedAt(msg, pid) {
+    var out = {};
+    Object.keys(msg).forEach(function (k) { out[k] = msg[k]; });
+    if (typeof pid === "number") out.pid = pid;
+    return out;
+  }
+
   // Whether a dismissed page stays hidden after a snapshot. The wrapper hides from `visible`;
   // the page only decides when its own hidden flag clears.
   function nextHidden(hidden, prevVisible, snapshotVisible, wasStale) {
@@ -268,7 +278,7 @@
   }
 
   var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
-    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
+    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, aimedAt: aimedAt, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;
 })();

@@ -248,3 +248,50 @@ def test_per_chat_off_a_pick_still_moves_every_chat(ctx, other, monkeypatch):
     vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
     assert st.get_override(other, ctx.base) == {}
     assert st.effective_voice(other, None, ctx.base) == "bf_emma"   # one voice for all, as before
+
+
+# -- late voice / language commands must not hit the next session (review, 2026-11-29) ---------
+# Both pages send the pid of the session the menu showed; the backend drops the command when the
+# floor has moved to another session (as Stop and Done do). No pid (an older page): as before.
+
+def test_set_voice_aimed_at_another_session_is_dropped(ctx, other):
+    _floor(ctx)
+    st.register_session(other, "b", "am_puck", ctx.base)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma", "pid": other}, ctx)
+    assert st.get_override(PID, ctx.base) == {}
+    assert st.get_override(other, ctx.base) == {}
+    assert st.get_last_choice(ctx.base) == {}
+
+
+def test_set_voice_aimed_at_the_floor_applies(ctx):
+    _floor(ctx)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma", "pid": PID}, ctx)
+    assert st.get_override(PID, ctx.base) == {"voice": "bf_emma"}
+
+
+def test_set_language_aimed_at_another_session_is_dropped(ctx, other):
+    _floor(ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German", "pid": other}, ctx)
+    assert st.get_override(PID, ctx.base) == {}
+
+
+def test_random_voice_aimed_at_another_session_is_dropped(ctx, other):
+    _floor(ctx)
+    vp.handle_command({"cmd": "random_voice", "pid": other}, ctx)
+    assert st.get_override(PID, ctx.base) == {}
+    vp.handle_command({"cmd": "random_voice", "pid": PID}, ctx)
+    assert st.get_override(PID, ctx.base)["voice"] in ("am_puck", "bf_emma")
+
+
+@pytest.mark.parametrize("bad", ["123", None, 1.5])
+def test_a_malformed_pid_is_dropped(ctx, bad):
+    _floor(ctx)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma", "pid": bad}, ctx)
+    assert st.get_override(PID, ctx.base) == {}
+
+
+def test_a_command_without_a_pid_still_applies(ctx):
+    """An older page sends no pid: it keeps working."""
+    _floor(ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
+    assert st.get_override(PID, ctx.base)["language"] == "German"

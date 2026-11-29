@@ -425,6 +425,17 @@ test("app.js sends the language's voice before the language", async () => {
   assert.ok(voiceAt >= 0 && langAt > voiceAt, body);
 });
 
+// Review 2026-11-29: the classic voice and language menus name the session they showed (the
+// floor pid of the last render), so a pick landing after the floor moved is dropped.
+test("app.js aims set_voice and set_language at the session the menu showed", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(new URL("../ui/pill/app.js", import.meta.url), "utf8");
+  const lang = app.split('$("language").onchange = function', 2)[1].split("};", 1)[0];
+  assert.equal((lang.match(/M\.aimedAt\(\{ cmd: "set_(voice|language)"[^)]*\}, floorPid\)/g) || []).length, 2, lang);
+  const voice = app.split('$("voice").onchange = function', 2)[1].split("};", 1)[0];
+  assert.match(voice, /M\.aimedAt\(\{ cmd: "set_voice", voice: this\.value \}, floorPid\)/);
+});
+
 // -- 2026-11-17, a tester's feedback (n=1): controls easy to find, a coloured indicator of who
 // is speaking and when an interruption took effect, a voice preview.
 
