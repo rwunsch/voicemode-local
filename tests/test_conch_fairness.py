@@ -244,12 +244,22 @@ class E:
         self.session_id, self.mode = sid, mode
 
 
-def test_only_a_blocked_waiter_counts_as_waiting():
-    # Important 2: a busy callback session keeps working; counting it cut every hold short
-    # and added ~10 s of dead air per turn.
-    assert ch.blocked_waiters([E("A", "callback")], "S") == []
-    assert [e.session_id for e in ch.blocked_waiters([E("A", "callback"), E("W", "wait")], "S")] == ["W"]
-    assert ch.blocked_waiters([E("S", "wait")], "S") == []
+class W:
+    """9.2.0's WaiterEntry as far as blocked_waiters reads it: no mode (VM-2078)."""
+    def __init__(self, sid):
+        self.session_id = sid
+
+
+def test_every_other_waiter_counts_as_waiting():
+    # 9.x has no callback mode (VM-2078), so every queued session is blocked on the mic.
+    assert [e.session_id for e in ch.blocked_waiters([W("A"), W("B")], "S")] == ["A", "B"]
+    assert ch.blocked_waiters([W("S")], "S") == []
+
+
+def test_no_mode_filter_is_left():
+    # The 8.12 filter skipped mode == "callback"; upstream deliberately has no mode-based
+    # skip any more (conch_queue.py, VM-2078), and neither do we.
+    assert [e.session_id for e in ch.blocked_waiters([E("A", "callback")], "S")] == ["A"]
 
 
 def test_a_lapsed_hold_starts_the_count_again():
