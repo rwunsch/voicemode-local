@@ -303,6 +303,35 @@ def test_exchanges_show_timings_flag_the_slowest_three_and_never_the_spoken_text
     assert len(data["exchanges"]) == 12
 
 
+def test_a_missing_exchanges_log_is_just_missing_when_the_switch_is_unset(tmp_path):
+    env = make_env(tmp_path)
+    data = sd.collect_exchanges(env)
+    assert data["exchanges"] == []
+    assert data["lines"][0].startswith("  no exchanges log for today (")
+    assert "VOICEMODE_SAVE_CONVERSATION_TEXT" not in data["lines"][0]
+
+
+@pytest.mark.parametrize("where", ["environment", "voicemode.env"])
+def test_a_missing_exchanges_log_says_why_when_conversation_text_is_off(tmp_path, where):
+    env = make_env(tmp_path)
+    if where == "environment":
+        env.environ["VOICEMODE_SAVE_CONVERSATION_TEXT"] = "False"
+    else:
+        (env.home / ".voicemode" / "voicemode.env").write_text('VOICEMODE_SAVE_CONVERSATION_TEXT="off"\n')
+    data = sd.collect_exchanges(env)
+    assert data["exchanges"] == []
+    text = "\n".join(data["lines"])
+    assert "VOICEMODE_SAVE_CONVERSATION_TEXT is off" in text and "no exchanges log" in text
+
+
+def test_stall_diagnose_reads_the_switch_as_the_voice_server_does():
+    import sys as _sys
+    _sys.path.insert(0, str(REPO / "patches"))
+    import conversation_text
+    for raw in [None, "", "true", "1", "on", "false", "FALSE", " no ", '"off"', "'0'", "flase"]:
+        assert sd.conversation_text_on(raw) is conversation_text.parse(raw), raw
+
+
 def test_debug_log_keeps_the_last_20_matching_lines_once_each(tmp_path):
     env = make_env(tmp_path)
     lines = []

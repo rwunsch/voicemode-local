@@ -121,6 +121,8 @@ When the user asks to show or hide the voice pill, call the `voice_pill` MCP too
 
 When the user says voice mode ends the turn too late or too early, or background noise keeps it listening, call the `voice_sensitivity` MCP tool (status / set with `level` earlier, noisy, later or numbers / reset); it applies at the next listen, no restart. See `docs/voice-sensitivity/README.md`.
 
+**Conversation text** (`patches/patch_conversation_text.py`): default unchanged; `VOICEMODE_SAVE_CONVERSATION_TEXT=false` stops storing conversation text (no exchanges log, TTS_START / STT_COMPLETE events carry only `"chars"`, no transcription files even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG). Log lines and SAVE_AUDIO are not covered; see `docs/conversation-text/README.md`.
+
 ## Never End a Voice Conversation on Your Own Initiative
 
 Only the **user** ends a voice conversation (e.g. "goodbye", "that's all",
