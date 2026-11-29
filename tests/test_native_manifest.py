@@ -27,8 +27,9 @@ FELIX_THREE = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py", "patch_l
 # record_audio_with_silence_detection imports scipy.signal before the stream opens (VM-2254,
 # tools/converse.py:1475); FELIX's own copy stays in tests/fixtures/felix_patches/.
 FELIX_OURS = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py"]
-# Ours, native only: Windows cannot delete an open temp file (WinError 32). Runs last.
-NATIVE_OURS = ["patch_windows_tempfile.py", "patch_native_client_folder.py"]
+# Ours, native only. Runs last. (patch_windows_tempfile.py stood first here until it was retired
+# for 9.2.0: upstream #587 closes each temp file before deleting it.)
+NATIVE_OURS = ["patch_native_client_folder.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
@@ -229,8 +230,7 @@ def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     assert [s["patch"] for s in added] == FELIX_OURS
     ours = [s for s in native if s.get("patch") in NATIVE_OURS]
     assert native[-len(ours):] == ours and [s["patch"] for s in ours] == NATIVE_OURS
-    assert ours[0]["targets"] == ["core.py", "streaming.py"]
-    assert ours[1]["targets"] == ["tools/converse.py"]
+    assert ours[0]["targets"] == ["tools/converse.py"]
     # The provider-keys step is deliberately default-only (FELIX never sets a provider key).
     assert [s for s in native if s not in added and s not in ours] == \
         [s for s in default if s.get("patch") != "patch_env_provider_keys.py"]
@@ -256,8 +256,6 @@ def test_native_list_applies_cleanly_and_is_idempotent(tmp_path, crlf):
     converse = once["tools/converse.py"].decode("utf-8")
     assert "FELIX: NO FFMPEG" in converse and "FELIX: LOAD SCIPY EARLY" not in converse
     assert "FELIX: NO FFMPEG WARNING" in once["server.py"].decode("utf-8")
-    assert "VML: WINDOWS TEMPFILE" in once["core.py"].decode("utf-8")
-    assert "VML: WINDOWS TEMPFILE" in once["streaming.py"].decode("utf-8")
     for rel in SOURCES:
         data = once[rel]
         if crlf:
@@ -266,17 +264,18 @@ def test_native_list_applies_cleanly_and_is_idempotent(tmp_path, crlf):
             assert b"\r\n" not in data, rel
 
 
-def test_native_output_differs_from_default_only_by_felixs_three_and_the_tempfile_fix(tmp_path):
+def test_native_output_differs_from_default_only_by_felixs_patches_and_the_client_folder(tmp_path):
     default, native = _tree(tmp_path / "d"), _tree(tmp_path / "n")
     _apply(PATCHES / "apply.py", default)
     _apply(PATCHES / "apply.py", native, "--native-windows")
     d, n = _files(default), _files(native)
     assert set(d) == set(n)
-    assert {rel for rel in d if d[rel] != n[rel]} == {"tools/converse.py", "server.py", "core.py", "streaming.py",
+    assert {rel for rel in d if d[rel] != n[rel]} == {"tools/converse.py", "server.py",
                                                      "config.py", "tools/configuration_management.py"}
     assert "VML: ENV PROVIDER KEYS" in d["config.py"].decode("utf-8")
     assert "VML: ENV PROVIDER KEYS" not in n["config.py"].decode("utf-8")
-    assert "VML: WINDOWS TEMPFILE" not in d["core.py"].decode("utf-8")
+    # Windows cannot delete an open temp file (WinError 32). Upstream closes first since #587
+    # (9.1.0), which is why patch_windows_tempfile.py was retired; this fails if that regresses.
     assert "os.unlink(tmp_file.name)" not in n["core.py"].decode("utf-8")
 
 

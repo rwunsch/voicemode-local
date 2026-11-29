@@ -491,7 +491,8 @@ VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0>
   natively; `~\.voicemode\voicemode.env` and the environment still are.
 - **Windows cannot delete an open file.** voice-mode deleted each TTS temp file inside the
   `with` that held it open: WinError 32 after playback, so every buffered turn failed and
-  never listened. `patch_windows_tempfile.py` closes first. Upstream 9.0.2 still has it.
+  never listened. `patch_windows_tempfile.py` closed first until upstream did (#587, in 9.1.0);
+  it was retired for 9.2.0.
 - **Check the default input before a spoken test.** On Robert's laptop the default input
   (Jabra Engage 75) recorded digital silence (rms 0.5 over 120 s, n=2) while other mics had
   signal; voice-mode then reports "No speech detected" after the full listen.

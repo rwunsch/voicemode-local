@@ -88,7 +88,7 @@ Deliberately **not** upstreamed: the Docker compose stack itself. See
 
 | Item | What | Downstream |
 |---|---|---|
-| issue #586 -> PR #587 | Windows: TTS temp file deleted while still open (WinError 32), TTS side of #135; fix closes first | `patch_windows_tempfile.py` (native list) until it merges |
+| issue #586 -> PR #587 | Windows: TTS temp file deleted while still open (WinError 32), TTS side of #135; fix closes first | `patch_windows_tempfile.py` (native list) until it merges; retired 2026-11-29 for 9.2.0 (`core.py:37` `_close_and_unlink`) |
 | issue #588 | control channel uses AF_UNIX (none on Windows); an AttributeError there can escape `start_control_listener` (by reading) | `patch_control_transport.py` named pipe; PR offered, not opened |
 
 Drafts: `issue-windows-tts-tempfile.md`, `issue-windows-control-channel.md`. Maintainer on #541

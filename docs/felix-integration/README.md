@@ -246,8 +246,8 @@ Agreed with FELIX-voice on 2026-11-10. Robert's decisions are in
 - `patches/manifest.windows.json`: the native Windows list (26 steps): the same list plus FELIX's
   `patch_no_ffmpeg_gate.py`, `patch_no_ffmpeg_warning.py` (copied from
   felix-framework aea841ffd, line endings kept; FELIX's third, `patch_load_scipy_early.py`, was
-  retired for voice-mode 9.2.0, which imports scipy early itself, VM-2254, so FELIX can drop it), `patch_windows_tempfile.py` (WinError 32 on the buffered
-  TTS path) and `patch_native_client_folder.py`.
+  retired for voice-mode 9.2.0, which imports scipy early itself, VM-2254, so FELIX can drop it) and `patch_native_client_folder.py`. (`patch_windows_tempfile.py`, for WinError 32 on the
+  buffered TTS path, was retired for 9.2.0: upstream #587 closes first.)
 - Apply with `python patches/apply.py [--native-windows] <site-packages/voice_mode>`. Every patch is
   idempotent, CRLF-safe and stops on a missing anchor. Anchored on pristine voice-mode 8.12.0.
 - Order matters: `patch_control_transport.py` (the named-pipe control channel on Windows) must be applied before
