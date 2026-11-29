@@ -174,6 +174,8 @@
       setText($("orbWaiting"), view.waitingText);
       body.toggleAttribute("data-orb-attention", view.attention);
       setText($("orbDock"), view.menu.dock.text);
+      setText($("orbSettingsClose"), view.panels.close);
+      setText($("orbKeyboardClose"), view.panels.close);
       setText(tray, view.menu.tray.text);
       tray.hidden = !view.menu.tray.visible;
       if (panel === "settings") {
@@ -189,10 +191,10 @@
         $("orbPreview").title = $("preview").title;
         setText($("orbPreviewStatus"), $("previewStatus").textContent);
         $("orbBarge").checked = $("barge").getAttribute("aria-checked") === "true";
-        $("orbBarge").disabled = !vm.barge.enabled;
-        $("orbBarge").hidden = !vm.barge.visible;
-        setText($("orbCount"), vm.barge.visible ? vm.barge.countText : "");
-        $("orbBeeps").checked = vm.beeps.on;
+        $("orbBarge").disabled = !view.barge.enabled;
+        $("orbBarge").hidden = !view.barge.visible;
+        setText($("orbCount"), view.barge.visible ? view.barge.countText : "");
+        $("orbBeeps").checked = view.beeps.on;
         $("orbBeeps").disabled = !vm.connected;
         appearanceButtons(M.appearanceOf(data, ui));
         rows($("orbQueue"), view.queue.concat(view.queueMore ? [{ name: view.queueMore, text: "" }] : []), queueRow);
@@ -288,14 +290,14 @@
     $("orbAnotherVoice").addEventListener("click", function () {
       if (voices && voices.another.enabled && panel === "settings") send({ cmd: voices.another.cmd });
     });
-    ["orb", "classic"].forEach(function (value) {
-      $(value === "orb" ? "orbAppearanceOrb" : "orbAppearanceClassic").addEventListener("click", function () {
-        var a = M.appearanceOf(snapshot, ui);
-        if (a.locked || a.value === value) return;
-        panel = "";
-        save({ appearance: value });
-      });
-    });
+    function chooseAppearance(value) {
+      var a = M.appearanceOf(snapshot, ui);
+      if (a.locked || a.value === value) return;
+      panel = "";
+      save({ appearance: value });
+    }
+    $("orbAppearanceOrb").addEventListener("click", function () { chooseAppearance("orb"); });
+    $("orbAppearanceClassic").addEventListener("click", function () { chooseAppearance("classic"); });
     // Only a person's choice is sent (#1901: no late voice push by the page). A change with the
     // value this page itself rendered, or with the panel closed, is not one.
     lang.addEventListener("change", function () {
