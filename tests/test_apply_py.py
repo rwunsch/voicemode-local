@@ -91,9 +91,6 @@ def current_modules(old):
     for name in {s["copy"] for s in steps if "copy" in s}:
         (old / name).parent.mkdir(parents=True, exist_ok=True)  # "../ui/pill/..." leave patches/
         shutil.copyfile(PATCHES / name, old / name)
-    # The shell path and the manifest both invoke the same recorder patch. It
-    # now also applies the input-only mute gate to that seam.
-    shutil.copyfile(PATCHES / "patch_voice_pill.py", old / "patch_voice_pill.py")
     return old
 
 
@@ -121,6 +118,7 @@ INTENDED_SINCE_BASELINE = [
                             "streaming.py", "audio_player.py", "core.py"]),
     ("patch_audio_deadline.py", ["core.py", "tools/converse.py", "control_socket.py"]),   # 2026-11-27: FELIX #2095
     ("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]),   # 2026-11-28: FELIX #2107 per-turn numbers
+    ("patch_mic_mute.py", ["tools/converse.py"]),
     ("patch_pill_done.py", ["control_channel.py", "control_socket.py"]),   # 2026-11-28: Talos #2104 atomic Done
 ]
 # Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).

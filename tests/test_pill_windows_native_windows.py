@@ -247,6 +247,15 @@ def window_owner(hwnd):
     return owner.value, image, title.value
 
 
+def test_native_window_helper_compiles_on_windows_powershell(tmp_path):
+    pill = Pill(tmp_path, "compile")
+    result = subprocess.run([*pill.command, "-CompileOnly"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=120, env=pill.env)
+    assert result.returncode == 0 and "Voice Pill C# compiled" in result.stdout, (
+        result.stdout + result.stderr + pill.log())
+    assert not pill.runs()  # compiling must not start a backend
+
+
 def test_shows_without_taking_focus_when_started_hidden(pills):
     """At least 3 measured starts: a start counts only when a real window had the
     foreground before it. With none, the helper window is made foreground first; if even

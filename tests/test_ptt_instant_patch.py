@@ -244,7 +244,9 @@ def _listen(converse_src, st, fakes):
 
     ns = {
         "asyncio": asyncio, "time": time, "threading": threading, "logger": logging.getLogger("t"),
-        "voice_pill_state": SimpleNamespace(wait_while_paused=wait_while_paused, is_paused=lambda: False),
+        "voice_pill_state": SimpleNamespace(wait_while_paused=wait_while_paused,
+                                            wait_for_mic=wait_while_paused, is_paused=lambda: False,
+                                            mic_mute_state=lambda: (False, 0)),
         "play_audio_feedback": fakes.play_audio_feedback, "openai_clients": {},
         "record_audio_with_silence_detection": fakes.record, "speech_to_text": fakes.speech_to_text,
         "ListenResult": lambda **kw: SimpleNamespace(**kw), "SAMPLE_RATE": 24000,

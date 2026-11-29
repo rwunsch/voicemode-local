@@ -126,6 +126,7 @@
     }, Math.max(0, 501 - (Date.now() - lastSeen)));
     $("orb").setAttribute("aria-label", [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": "));
     $("label").textContent = hoverHint() || vm.stateText;
+    $("classicUnmute").hidden = orbEnabled || !vm.connected || !(snapshot && snapshot.mic_muted);
     $("waiting").textContent = vm.waitingText;
     $("sub").textContent = vm.session || "Voice pill";
     var pid = snapshot && snapshot.floor ? snapshot.floor.pid : null;
@@ -237,6 +238,9 @@
   $("main").onclick = press("primary"); $("ctlPause").onclick = press("primary");
   $("pause").onclick = press("end"); $("ctlMain").onclick = press("end");
   $("ctlMic").onclick = press("mic");
+  $("classicUnmute").onclick = function () {
+    if (!this.hidden && snapshot && snapshot.mic_muted) send({ cmd: "set_mic_muted", on: false });
+  };
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
   // icon's menu, whose wrapper sends {"cmd":"quit"}: hidden until voice restarts or the pill is asked for.
   // Quit is only reachable from the tray, so ui.minimized is true then; left so, the next voice

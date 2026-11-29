@@ -1048,6 +1048,21 @@ cmd_barge() {
 # the file must not match, as `pkill -f` matches the whole line.
 PILL_BACKEND_RE='^[^ ]*python[^ ]* (-m voice_mode\.voice_pill|[^ ]*/voice_pill\.py)( |$)'
 
+cmd_mute() {
+    local action="${1:-status}"
+    case "$action" in status|on|off) ;; *) echo "usage: voicemode-switch mute [on|off|status]" >&2; return 2 ;; esac
+    local voice_python="$SCRIPT_DIR/.venv/bin/python"
+    [ -x "$voice_python" ] || { fail "VoiceMode is not installed in $SCRIPT_DIR"; return 1; }
+    PYTHONPATH="$SCRIPT_DIR/patches" "$voice_python" -c '
+import sys
+from voice_pill_state import mute_control
+try:
+    print(mute_control(sys.argv[1]))
+except OSError as exc:
+    sys.exit(f"Could not write the microphone mute setting: {exc}")
+' "$action"
+}
+
 env_value() { sed -n "s/^$1=//p" "$HOME/.voicemode/voicemode.env" 2>/dev/null | tail -1; }
 
 set_env_value() { with_env_lock _set_env_value "$@"; }
@@ -1762,6 +1777,7 @@ case "${1:-}" in
     compute) cmd_compute "${2:-}" "${3:-}" ;;
     barge) cmd_barge "${2:-}" ;;
     pill) cmd_pill "${2:-}" ;;
+    mute) cmd_mute "${2:-}" ;;
     queue)
         # Upstream's conch queue (8.8.0 epic VM-1610) replaced our voice_queue.py.
         # `voicemode conch status` shows the floor holder + the FIFO waiter list.
@@ -1868,6 +1884,7 @@ PY
         echo "  queue-log Tail the per-session queue event log (debug)"
         echo "  sysaudio  Fold system output into voice input: on|off|status|setup|teardown"
         echo "  pill      Small on-screen status window: pill [on|off|status]"
+        echo "  mute      VoiceMode microphone: mute [on|off|status]"
         echo "  diagnose  Read-only stall snapshot (run during a stall, before /mcp); report in ~/.voicemode/logs"
         echo ""
         echo "After switching modes, restart Claude Code for changes to take effect."

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Gate the existing VoiceMode recorder on the user's persistent input-only mute."""
+import sys
+from pathlib import Path
+
+MARKER = "voicemode-local mic mute"
+WAIT = "    await voice_pill_state.wait_while_paused(until=lambda: control_state.snapshot().is_stopped)\n"
+STOP = '        return ListenResult(outcome="stopped", control=control_state.snapshot(), timings=timings)\n'
+
+EDITS = [
+    ("stop result explains persistent mute",
+     '    result = f"[control: stop] {detail}"\n',
+     '    result = f"[control: stop] {detail}"\n'
+     '    if voice_pill_state.mic_muted():\n'
+     '        result += " | " + voice_pill_state.MIC_MUTED_NOTE\n'),
+    ("fixed recording entry",
+     '    """Record audio from microphone"""\n',
+     '    """Record audio from microphone"""\n'
+     f"    if voice_pill_state.mic_muted():  # {MARKER}\n"
+     "        _voice_pill_discard.set()\n"
+     "        return np.array([], dtype=np.int16)\n"),
+    ("fixed recording poll",
+     "        while sd.get_stream().active:\n"
+     "            if voice_pill_state.is_paused():\n",
+     "        while sd.get_stream().active:\n"
+     "            if voice_pill_state.mic_muted():\n"
+     '                logger.info("Recording discarded: microphone muted in the voice pill")\n'
+     "                sd.stop()\n"
+     "                _voice_pill_discard.set()\n"
+     "                return np.array([])\n"
+     "            if voice_pill_state.is_paused():\n"),
+    ("VAD recording entry",
+     "    _voice_pill_discard.clear()\n    control_state.set_listening(True)\n",
+     "    _voice_pill_discard.clear()\n"
+     "    if voice_pill_state.mic_muted():\n"
+     "        _voice_pill_discard.set()\n"
+     "        return np.array([], dtype=np.int16), False\n"
+     "    control_state.set_listening(True)\n"),
+    ("VAD recording poll",
+     '                    if voice_pill_state.is_paused():\n'
+     '                        logger.info("Recording ended by Pause -- discarding it")\n',
+     '                    if voice_pill_state.mic_muted():\n'
+     '                        logger.info("Recording discarded: microphone muted in the voice pill")\n'
+     '                        if "_vml_ts" in locals():\n'
+     '                            _vml_ts.end("pause")\n'
+     '                        _voice_pill_discard.set()\n'
+     '                        break\n'
+     '                    if voice_pill_state.is_paused():\n'
+     '                        logger.info("Recording ended by Pause -- discarding it")\n'),
+    ("listen start",
+     "    # voicemode-local voice pill: Pause keeps the mic closed. A stop during the wait ends this.\n"
+     + WAIT + "    if control_state.snapshot().is_stopped:\n" + STOP,
+     "    # Input mute must not pause the speaker. Stop can still leave this wait.\n"
+     "    await voice_pill_state.wait_for_mic(until=lambda: control_state.snapshot().is_stopped)\n"
+     "    if control_state.snapshot().is_stopped:\n" + STOP +
+     "    capture_mute_state = voice_pill_state.mic_mute_state()\n"),
+    ("discard mute transitions with the existing relisten",
+     "    if _voice_pill_discard.is_set() or voice_pill_state.is_paused():\n",
+     "    if (_voice_pill_discard.is_set() or voice_pill_state.is_paused() or "
+     "capture_mute_state != voice_pill_state.mic_mute_state() or capture_mute_state[0]):\n"),
+    ("discard on a mute during the finished cue",
+     "    if len(audio_data) == 0:\n"
+     "        # VM-1754: under skip_forward",
+     "    if capture_mute_state != voice_pill_state.mic_mute_state():\n"
+     "        return await listen_and_transcribe(\n"
+     "            control_state, listen_duration_max=listen_duration_max,\n"
+     "            listen_duration_min=listen_duration_min, disable_silence_detection=disable_silence_detection,\n"
+     "            vad_aggressiveness=vad_aggressiveness, chime_enabled=chime_enabled,\n"
+     "            chime_leading_silence=chime_leading_silence, chime_trailing_silence=chime_trailing_silence,\n"
+     "            transport=transport, event_logger=event_logger, pre_listen_pause=pre_listen_pause)\n"
+     "\n"
+     "    if len(audio_data) == 0:\n"
+     "        # VM-1754: under skip_forward"),
+]
+
+
+def apply(target):
+    source = target.read_bytes().decode("utf-8")
+    if MARKER in source:
+        return 0
+    newline = "\r\n" if "\r\n" in source else "\n"
+    text = source.replace("\r\n", "\n")
+    for label, old, new in EDITS:
+        count = text.count(old)
+        if count != 1:
+            print(f"{target}: anchor {label!r} found {count} times, expected 1", file=sys.stderr)
+            return 1
+        text = text.replace(old, new, 1)
+    target.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(apply(Path(sys.argv[1])))

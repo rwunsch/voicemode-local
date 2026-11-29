@@ -37,6 +37,8 @@
     Default in WSL mode: %LOCALAPPDATA%\voicemode-local.
 .PARAMETER PrintNames
     Print the mutex and stop-event names this start would use, then exit.
+.PARAMETER CompileOnly
+    Compile the real native window helper with warnings treated as errors, then exit.
 .PARAMETER Force
     Run even if VOICEMODE_PILL is not true.
 .PARAMETER InstallAutostart
@@ -58,6 +60,7 @@ param(
     [string]$BackendArgs = "",
     [string]$DataDir = "",
     [switch]$PrintNames,
+    [switch]$CompileOnly,
     [switch]$Force,
     [switch]$InstallAutostart,
     [switch]$RemoveAutostart,
@@ -142,7 +145,7 @@ if ($Native -and $Distro) { Refuse "pass -Distro (WSL) or -BackendExe (native), 
 if ($Native -and -not $DataDir) { Refuse "native mode needs -DataDir" }
 # Run decides native by a non-empty -BackendExe: without one it would start wsl.exe with no
 # distro, the opposite of the mode chosen here.
-if ($Native -and -not $BackendExe) { Refuse "native mode needs -BackendExe (or pass -Distro for WSL)" }
+if ($Native -and -not $BackendExe -and -not $CompileOnly) { Refuse "native mode needs -BackendExe (or pass -Distro for WSL)" }
 if ($Native) {
     # One pill per install: the names carry a hash of the folder. voicemode_native.pill_names
     # computes the same: SHA-256 of the full long path, trailing slashes dropped, lowercased, UTF-8.
@@ -228,7 +231,7 @@ try {
     $mutex = New-Object Threading.Mutex($true, $MutexName, [ref]$created)
     if (-not $created) { Log "another pill window is running; exiting"; $mutex = $null; exit 0 }
 
-    if (-not $Native) {
+    if (-not $Native -and -not $CompileOnly) {
         if ($ScriptDir -match '^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)$') {
             if (-not $Distro) { $Distro = $Matches[1] }
             if (-not $Repo) { $Repo = $Matches[2] -replace '\\', '/' }
@@ -248,7 +251,7 @@ try {
     Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Web.Extensions, System.Drawing, System.Windows.Forms
     Add-Type -Path $core
     Add-Type -ReferencedAssemblies @("PresentationFramework", "PresentationCore", "WindowsBase", "System.Xaml", "System.Windows.Forms",
-        "System.Web.Extensions", "System.Drawing", $core) -TypeDefinition @'
+        "System.Web.Extensions", "System.Drawing", $core) -WarningAction Stop -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -668,7 +671,7 @@ document.addEventListener('DOMContentLoaded',function(){
     }
 
     static bool MouseDown() {
-        return ((GetAsyncKeyState(1) | GetAsyncKeyState(2) | GetAsyncKeyState(4)) & 0x8000) != 0;
+        return (((ushort)GetAsyncKeyState(1) | (ushort)GetAsyncKeyState(2) | (ushort)GetAsyncKeyState(4)) & 0x8000) != 0;
     }
 
     void WatchOrbMenu(bool watching) {
@@ -961,6 +964,8 @@ document.addEventListener('DOMContentLoaded',function(){
     }
 }
 '@
+
+    if ($CompileOnly) { Write-Output "Voice Pill C# compiled"; exit 0 }
 
     if (-not $Force) {
         if ($Native) { $on = [VmlPill]::NativePillEnabled() } else { $on = [VmlPill]::PillEnabled($Distro) }

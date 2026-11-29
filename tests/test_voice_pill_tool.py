@@ -72,6 +72,29 @@ def test_registered_on_mcp(tool):
     assert "pill" in mod.voice_pill.__doc__
 
 
+def test_voice_mute_recovers_an_invalid_file_and_voice_stop_preserves_mute(tool):
+    mod, st, _, tools = tool
+    assert mod.voice_mute in tools
+    assert "explicitly" in mod.voice_mute.__doc__
+    path = st.default_base() / "mic-mute.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("invalid JSON")
+    assert "unreadable or invalid" in asyncio.run(mod.voice_mute())
+    assert st.mic_muted()
+    assert "unmuted" in asyncio.run(mod.voice_mute("off"))
+    assert not st.mic_muted()
+    assert "muted in the voice pill" in asyncio.run(mod.voice_mute("on"))
+    asyncio.run(mod.voice_stop())
+    assert st.mic_muted()
+
+
+def test_voice_mute_reports_unreadable_state_without_unmuting(tool, monkeypatch):
+    mod, st, _, _ = tool
+    monkeypatch.setattr(st, "_read_policy", lambda path: (_ for _ in ()).throw(PermissionError(path)))
+    assert "unreadable" in asyncio.run(mod.voice_mute())
+    assert st.mic_muted()
+
+
 def test_show_clears_closed_and_starts_the_window(tool):
     mod, st, pa, _ = tool
     st.set_pill_closed(True)

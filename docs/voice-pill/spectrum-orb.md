@@ -30,6 +30,10 @@ Mute is stored per VoiceMode install. It does not Pause output or mute other app
 The recorder waits without opening an input while muted, closes a recording if it
 notices a mute, and discards any take that crossed a mute toggle before transcription.
 The separate voice-interrupt detector also keeps its input closed while muted.
+Mute survives closing the Pill and ending a session. The classic Pill offers
+**Unmute mic** whenever mute is on. Without either window, use
+`voicemode-switch mute status|on|off` or the `voice_mute` MCP tool. A damaged or
+unreadable mute file keeps the microphone closed and is reported by `status`.
 Ending voice hides the Pill for that floor until its next turn; it does not dismiss
 an unrelated conversation if the active floor changed before the click arrived.
 

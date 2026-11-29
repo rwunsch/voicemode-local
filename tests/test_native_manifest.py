@@ -186,6 +186,8 @@ INTENDED_COPIES += ["audio_deadline.py"]
 INTENDED_STEP_LINES.append(b'    {"copy": "turn_stats.py", "to": "turn_stats.py"},\n')
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_turn_stats.py", "targets": ["tools/converse.py", "control_socket.py"], "why": "RECORDING_END carries per-turn numbers and how the recording ended, no audio or text; the status reply carries listening_since for the pill (FELIX #2107); needs turn_stats.py"},\n')
 INTENDED_PATCHES.append(("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]))
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},\n')
+INTENDED_PATCHES.append(("patch_mic_mute.py", ["tools/converse.py"]))
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill\'s Done in one exchange: skip_forward only while a recording runs, decided under the control state\'s lock (Talos on FELIX #2104); needs voice pill and voice barge"},\n')
 INTENDED_PATCHES.append(("patch_pill_done.py", ["control_channel.py", "control_socket.py"]))
 INTENDED_COPIES += ["turn_stats.py"]
@@ -212,9 +214,6 @@ def test_default_manifest_file_is_unchanged():
 
 def test_default_output_is_byte_identical_to_before(tmp_path):
     old = _patches_at(BEFORE, tmp_path / "old")
-    # Mic mute intentionally extends the existing recorder patch. Run that version
-    # at the same point in the baseline, before the later audio patches.
-    shutil.copyfile(PATCHES / "patch_voice_pill.py", old / "patch_voice_pill.py")
     before, now = _tree(tmp_path / "a"), _tree(tmp_path / "b")
     _apply(old / "apply.py", before)
     for script, targets in INTENDED_PATCHES:

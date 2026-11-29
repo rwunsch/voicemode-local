@@ -75,6 +75,7 @@ def work(tmp_path_factory):
         _patch("patch_voice_barge.py", d / f)
     for f in PILL_FILES:
         _patch("patch_voice_pill.py", d / f)
+    _patch("patch_mic_mute.py", d / "converse.py")
     for f in ("control_channel.py", "control_socket.py"):
         _patch("patch_pill_done.py", d / f)   # manifest order: after the pill and barge patches
     return d

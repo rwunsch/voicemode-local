@@ -578,6 +578,21 @@ def mic_muted(base=None) -> bool:
     return mic_mute_state(base)[0]
 
 
+MIC_MUTED_NOTE = "Microphone muted in the voice pill."
+
+
+def mute_control(action: str = "status", base=None) -> str:
+    """Shared status and recovery for the pill, MCP tool and CLI."""
+    if action not in ("status", "on", "off"):
+        raise ValueError("Use mute status, on or off.")
+    if action != "status":
+        set_mic_muted(action == "on", base)
+    on, revision = mic_mute_state(base)
+    if revision < 0:
+        return f"{MIC_MUTED_NOTE} The saved mute setting is unreadable or invalid; input stays closed."
+    return MIC_MUTED_NOTE if on else "VoiceMode microphone is unmuted."
+
+
 async def wait_for_mic(until, poll: float = 0.08, base=None) -> None:
     while (mic_muted(base) or is_paused(base)) and not until():
         await asyncio.sleep(poll)
