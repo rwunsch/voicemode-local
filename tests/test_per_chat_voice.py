@@ -138,7 +138,8 @@ def test_a_session_keeps_its_voice_on_later_turns(base, others):
 def test_a_language_with_one_voice_gives_that_voice(base, others):
     enter(ME, "p_de_thorsten", base)
     (b,) = others(1)
-    enter(b, "p_de_eva", base)                       # German, but only one German voice here
+    st.set_last_choice(None, "German", base)         # its language (an explicit voice is kept)
+    enter(b, None, base)                             # German, but only one German voice here
     assert st.get_override(b, base)["voice"] == "p_de_thorsten"
 
 
@@ -172,7 +173,8 @@ def test_per_chat_off_is_todays_behaviour(base, others, monkeypatch):
 def test_the_voice_follows_the_sessions_language(base, others):
     enter(ME, "af_sky", base)
     (b,) = others(1)
-    enter(b, "em_alex", base)                        # its first turn is Spanish
+    st.set_last_choice(None, "Spanish", base)        # its first turn is Spanish
+    enter(b, None, base)
     assert st.get_override(b, base)["voice"] in POOL["Spanish"]
 
 
@@ -245,7 +247,9 @@ def test_a_random_voice_is_asked_about_once(base, others):
 def test_no_question_for_a_language_with_one_voice(base, others):
     enter(ME, "p_de_thorsten", base)
     (b,) = others(1)
-    enter(b, "p_de_eva", base)
+    st.set_last_choice(None, "German", base)
+    enter(b, None, base)
+    assert st.get_override(b, base)["voice"] == "p_de_thorsten"
     assert "voice_session_voice" not in st.result_note(b, base=base)
 
 
@@ -381,7 +385,8 @@ def test_no_german_model_no_dm_martin_for_a_new_session(german_pool, others, mon
     seen = _candidates(monkeypatch)
     enter(ME, "af_sky", german_pool)
     (b,) = others(1)
-    enter(b, "p_de_thorsten", german_pool)
+    st.set_last_choice(None, "German", german_pool)  # German by its language: an explicit voice is kept
+    enter(b, None, german_pool)
     assert seen and all("dm_martin" not in s for s in seen)
     assert st.get_override(b, german_pool)["voice"] in ("p_de_thorsten", "p_de_eva")
 
@@ -391,7 +396,8 @@ def test_with_the_german_model_dm_martin_can_be_picked(german_pool, others, monk
     seen = _candidates(monkeypatch)
     enter(ME, "af_sky", german_pool)
     (b,) = others(1)
-    enter(b, "p_de_thorsten", german_pool)
+    st.set_last_choice(None, "German", german_pool)  # German by its language: an explicit voice is kept
+    enter(b, None, german_pool)
     assert any("dm_martin" in s for s in seen)
     assert st.get_override(b, german_pool)["voice"] == "dm_martin"
 
@@ -407,12 +413,13 @@ def test_no_german_model_no_dm_martin_on_reroll(german_pool, others, monkeypatch
 def test_experimental_voices_are_not_assigned_unless_allowed(german_pool, others, monkeypatch):
     enter(ME, "af_sky", german_pool)
     (b,) = others(1)
-    enter(b, "jf_alpha", german_pool)                # Japanese: hidden in the pill by default
+    st.set_last_choice(None, "Japanese", german_pool)   # Japanese: hidden in the pill by default
+    enter(b, None, german_pool)
     assert st.get_override(b, german_pool) == {}
     monkeypatch.setenv("VOICEMODE_PILL_LANGUAGES", "English,Japanese")    # naming it opts in
     (c,) = others(1)
-    enter(c, "jf_alpha", german_pool)
-    assert st.get_override(c, german_pool)["voice"] == "jm_kumo"
+    enter(c, None, german_pool)
+    assert st.get_override(c, german_pool)["voice"] in ("jf_alpha", "jm_kumo")
 
 
 def test_the_pool_listing_is_not_filtered(german_pool, monkeypatch, tmp_path):
@@ -421,3 +428,52 @@ def test_the_pool_listing_is_not_filtered(german_pool, monkeypatch, tmp_path):
     monkeypatch.setattr(st, "install_dirs", lambda: _models(tmp_path, german=False), raising=False)
     assert "dm_martin" in st.voice_pool()["German"]
     assert st.speakable_pool() == {"English": ["af_sky", "am_puck"], "German": ["p_de_thorsten", "p_de_eva"]}
+
+
+# -- an explicit caller voice wins (owner decision, review 2026-11-29) -----------------------
+# Sessions that pass a fixed voice per product (STACK af_heart, FORUM am_echo ...) keep it: no
+# random voice is assigned over it, and no question is asked. A random voice is given only when
+# the caller passed no voice, or just the install's default (converse passes TTS_VOICES[0] for
+# none, so the two cannot be told apart and are treated alike).
+
+def test_an_explicit_voice_is_kept_for_a_second_session(base, others):
+    enter(ME, "af_sky", base)
+    (b,) = others(1)
+    enter(b, "bf_emma", base)                       # explicit, not the default (af_sky)
+    assert st.get_override(b, base) == {}
+    assert st.effective_voice(b, "bf_emma", base) == "bf_emma"
+    assert "voice_session_voice" not in st.result_note(b, base=base)
+    enter(b, "bf_emma", base)                       # later turns: still its own
+    assert st.get_override(b, base) == {}
+
+
+def test_an_explicit_voice_of_another_language_is_kept(base, others):
+    enter(ME, "af_sky", base)
+    (b,) = others(1)
+    enter(b, "em_alex", base)
+    assert st.get_override(b, base) == {}
+    assert st.effective_voice(b, "em_alex", base) == "em_alex"
+
+
+def test_no_voice_gives_a_random_one(base, others):
+    enter(ME, "af_sky", base)
+    (b,) = others(1)
+    enter(b, None, base)
+    assert st.get_override(b, base)["voice"] in ("am_puck", "bf_emma")
+
+
+def test_the_install_default_gives_a_random_one(base, others):
+    assert st._install_default() == "af_sky"
+    enter(ME, "af_sky", base)
+    (b,) = others(1)
+    enter(b, "af_sky", base)
+    assert st.get_override(b, base)["voice"] in ("am_puck", "bf_emma")
+    assert "voice_session_voice" in st.result_note(b, base=base)
+
+
+def test_an_explicit_voice_is_not_counted_free_for_a_third(base, others):
+    enter(ME, "af_sky", base)
+    b, c = others(2)
+    enter(b, "bf_emma", base)                       # explicit, registered with it
+    enter(c, None, base)
+    assert st.get_override(c, base)["voice"] == "am_puck"
