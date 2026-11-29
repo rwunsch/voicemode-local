@@ -104,10 +104,36 @@
     return [{ keys: ["Ctrl", "Space"], text: "tap: voice off, hold: talk" }];
   }
 
-  function presentation(ui, orb) {
+  // The classic pill's window shape from the saved UI state.
+  function presentation(ui) {
     if (ui.minimized) return "dot";
-    if (ui.mini && orb) return "mini";
     return ui.docked ? (ui.tucked ? "tab" : ui.dockOpen ? "docked" : "rail") : ui.expanded ? "expanded" : "pill";
+  }
+
+  // Which look the page shows (Robert, 2026-11-29). The backend's appearance {value, locked}
+  // resolves VOICEMODE_PILL_APPEARANCE (wins when set, locked) and the saved choice; the
+  // page's own ui.appearance wins while not locked, so a switch shows at once. An older
+  // backend without the field: its orb flag; neither: classic.
+  var APPEARANCES = ["orb", "classic"];
+  function appearanceOf(snapshot, ui) {
+    var a = snapshot && snapshot.appearance;
+    var value = a && APPEARANCES.indexOf(a.value) >= 0 ? a.value : snapshot && snapshot.orb === true ? "orb" : "classic";
+    var locked = !!(a && a.locked && APPEARANCES.indexOf(a.value) >= 0);
+    var chosen = ui && ui.appearance;
+    if (!locked && a && APPEARANCES.indexOf(chosen) >= 0) value = chosen;
+    return { orb: value === "orb", value: value, locked: locked };
+  }
+
+  // The 500 ms click guard (v1.2.26) for any page: seen() each render with what a button
+  // means now, allows() at a click. First sight counts as a change, as in app.js setSpot.
+  function createGuard(ms) {
+    var wait = ms == null ? GUARD_MS : ms, kinds = {}, at = {};
+    return {
+      seen: function (which, kind, now) {
+        if (kinds[which] !== kind || !(which in kinds)) { kinds[which] = kind; at[which] = now; }
+      },
+      allows: function (which, now) { return !(which in at) || now - at[which] >= wait; },
+    };
   }
 
   function orbLevel(snapshot, phase, lastSeenMs, nowMs) {
@@ -123,7 +149,6 @@
       // Never show the last known state: a stale "Listening" is worse than none.
       return { connected: false, phase: "disconnected", label: LABELS.disconnected, mode: "pill", side: null,
         primary: HIDDEN, end: button("voiceoff", "stop", "Voice off", STOP, false), mic: HIDDEN, stop: off,
-        orbControls: { pause: HIDDEN, end: HIDDEN },
         close: { action: "minimize", hint: closeHint(snapshot && snapshot.platform) },
         indicator: indicatorFor("disconnected", "", false),
         inTurn: false, pickersEnabled: false, minimizeEnabled: true, queue: [], queueMore: "", voice: null, language: null, keys: [], session: "", stateText: LABELS.disconnected, waitingText: "",
@@ -175,19 +200,12 @@
     var end = endShown ? button("voiceoff", "stop", "Voice off", STOP, floorOn) : HIDDEN;
     var wakeText = s.wake && s.wake.text ? s.wake.text : "";
     var interrupted = !!(extra && extra.interruptedUntil != null && nowMs < extra.interruptedUntil);
-    // The Orb has independent Pause and End actions. The classic primary can change
-    // to Done while listening, which must never replace the Orb's Pause command.
-    var orbPause = phase === "paused" ? button("resume", "resume", "Resume", RESUME, true, { pressed: true })
-      : button("pause", "pause", "Pause", PAUSE, inTurn);
-    var orbEnd = wakeable ? button("wake", "wake", "Start voice", "", true)
-      : button("endvoice", "end_voice", "End voice", STOP, floorOn && phase !== "stopped");
-    var mode = presentation(ui, s.orb === true);
+    var mode = presentation(ui);
     return {
       connected: true, phase: phase, inTurn: inTurn, label: LABELS[phase] || LABELS.idle, mode: mode,
       side: mode === "docked" || mode === "rail" || mode === "tab" ? (ui.side === "left" ? "left" : "right") : null,
       primary: primary,
       end: end,
-      orbControls: { pause: orbPause, end: orbEnd },
       // Panel only (Robert 2026-11-27): while you talk, Pause is the mute for an interruption.
       mic: phase === "listening" ? button("pausemic", "pause", "Pause mic", PAUSE, floorOn) : HIDDEN,
       // The close button shrinks to the tray / menu bar; Quit is in that icon's menu.
@@ -213,6 +231,61 @@
       wakeText: wakeText,
       waitingText: waiting ? "+" + waiting + " waiting" : "",
     };
+  }
+
+  // The Orb's controls and texts: the classic pill's, under the same words (PR #8 review,
+  // Robert 2026-11-28/29). Left spot = the classic primary (Pause, Done, Resume, Wake, Resume
+  // voice); right spot = Voice off; one Mute beside them (instead of classic's Pause mic).
+  function orbView(vm, snapshot) {
+    var s = snapshot || {}, known = typeof s.mic_muted === "boolean", muted = s.mic_muted === true;
+    var mute = button(muted ? "unmute" : "mute", "set_mic_muted", muted ? "Unmute mic" : "Mute mic", "",
+      !!vm.connected && known, { on: !muted, toggle: true, pressed: muted,
+        hint: muted ? "Unmute mic: listen to you again" : "Mute mic: keep the microphone closed; replies still play" });
+    var floating = !!(s.ui && s.ui.orbDocked === false);
+    return {
+      primary: vm.primary, end: vm.end, mute: mute,
+      stateText: vm.stateText, session: vm.session, waitingText: vm.waitingText,
+      queue: vm.queue, queueMore: vm.queueMore, barge: vm.barge, beeps: vm.beeps, keys: vm.keys,
+      // Shown even with the controls folded away: they need the person now.
+      attention: !!vm.connected && ((vm.phase === "listening" && !!s.still_listening) || vm.phase === "not_responding"),
+      menu: {
+        settings: { text: "Voice settings" },
+        dock: { text: floating ? "Dock" : "Undock" },
+        tray: { text: s.platform === "mac" ? "Minimize to menu bar" : "Minimize to system tray",
+          visible: s.platform !== "mac" },
+        keyboard: { text: "Keyboard controls" },
+        quit: { text: "Quit pill", hint: "Hide the pill until voice starts again" },
+      },
+      panels: { close: "Close" },
+    };
+  }
+
+  // The voice menu for the speaking session (docs/voice-pill/per-chat-interface.md). With the
+  // per-chat fields (voice_per_chat, voice_choices, floor.voice) it lists the floor language's
+  // voices, names the session using each taken one, and offers Another voice; without them
+  // (an older backend) it is today's list, and set_voice acts as before.
+  function voiceMenu(vm, snapshot) {
+    var s = snapshot || {}, floor = s.floor || {};
+    var current = floor.voice || vm.voice || null;
+    var perChat = s.voice_per_chat === true && Array.isArray(s.voice_choices) && s.voice_choices.length > 0;
+    var names = {};
+    (s.sessions || []).forEach(function (r) { names[r.pid] = r.label || "session " + r.pid; });
+    var items;
+    if (perChat) {
+      items = s.voice_choices.filter(function (c) { return c && typeof c.id === "string"; }).map(function (c) {
+        var by = c.in_use_by != null && c.in_use_by !== floor.pid ? names[c.in_use_by] || "session " + c.in_use_by : null;
+        return { id: c.id, takenBy: by, label: by ? c.id + " (" + by + ")" : c.id };
+      });
+      if (current && !items.some(function (i) { return i.id === current; })) {
+        items.push({ id: current, takenBy: null, label: current });
+      }
+    } else {
+      items = (vm.voices || []).map(function (id) { return { id: id, takenBy: null, label: id }; });
+    }
+    var free = items.some(function (i) { return i.id !== current && !i.takenBy; });
+    return { session: vm.session, current: current, language: floor.language || vm.language, items: items,
+      another: { visible: perChat, enabled: perChat && !!vm.connected && !!vm.pickersEnabled && free,
+        text: "Another voice", cmd: "random_voice" } };
   }
 
   // Whether a dismissed page stays hidden after a snapshot. The wrapper hides from `visible`;
@@ -289,7 +362,8 @@
   }
 
   var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
-    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
+    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
+    orbView: orbView, voiceMenu: voiceMenu, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;
 })();
