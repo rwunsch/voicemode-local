@@ -201,6 +201,24 @@ test("a voice pick names the session the menu showed, not a later floor", () => 
   assert.deepEqual(p.commands().at(-1), { cmd: "set_voice", voice: "af_nova", pid: 8 });
 });
 
+test("a late language pick in the Orb names the session the menu showed, not a later floor", () => {
+  // The Orb's language change goes through classic's handler; it must carry the Orb's own pid
+  // (rendered.pid), not classic's floorPid, which render() has already moved (reviewer, 2026-11-29).
+  const p = page();
+  const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" } });
+  p.show(s7);
+  p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+  p.show(s7);
+  p.$("orbLanguage").open = true;                             // the list is open for alpha
+  const s8 = snap({ floor: { pid: 8, label: "beta", voice: "bf_emma" },
+    sessions: [{ pid: 8, label: "beta", state: "talking" }] });
+  p.show(s8);                                                 // the floor moves to beta meanwhile
+  const before = p.commands().length;
+  p.$("orbLanguage").value = "German"; p.$("orbLanguage").dispatch("change");   // the late pick
+  const sent = p.commands().slice(before);
+  assert.ok(sent.every((c) => c.pid !== 8), JSON.stringify(sent));
+});
+
 test("an open list lets go when the floor moves: a pick in it is never sent for the new chat", () => {
   // Classic does the same (app.js: a focused select is blurred when the floor pid changes).
   for (const which of ["orbVoice", "orbLanguage"]) {

@@ -818,11 +818,12 @@ def get_last_choice(base=None) -> dict:
 def _choice(pid, base, home, own: bool) -> dict:
     """own: per chat, the session passes a voice of its own (Robert, 2026-11-29). Then only a
     choice made for it counts: an override kept for it by keep_other_chats (a copy of what it
-    followed) is not, and the pill's last choice is not."""
+    followed) is not, a random voice it got while it passed none is not (its own voice beats
+    random), and the pill's last choice is not."""
     override = get_override(pid, base)
     if own:
-        kept = override and _read_json(_override_path(pid, base)).get("assigned") == "kept"
-        return {} if kept else override
+        assigned = override and _read_json(_override_path(pid, base)).get("assigned")
+        return {} if assigned in ("kept", "random") else override
     if override or not _setting_on(REMEMBER_LAST_SETTING, home):
         return override
     return get_last_choice(base)
