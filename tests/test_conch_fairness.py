@@ -303,7 +303,6 @@ def test_the_patch_names_a_reserved_free_mic(pristine_converse):
 
 @pytest.mark.parametrize("script,name,marker", [
     ("patch_conch_fairness.py", "converse.py", "VML: CONCH FAIRNESS"),
-    ("patch_conch_wakers.py", "conch_queue.py", "VML: CONCH WAKERS"),
 ])
 def test_an_older_patch_text_is_reported_not_silently_kept(tmp_path, script, name, marker):
     # v1.1.1 final review minor: the marker alone decided "applied", so a venv patched with

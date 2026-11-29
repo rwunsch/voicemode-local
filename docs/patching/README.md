@@ -120,9 +120,9 @@ uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-
 ./patches/apply.sh
 ```
 
-Since v1.1.2, `patch_conch_wakers.py` and `patch_conch_fairness.py` say so on stderr when
-a file carries their marker but not their current text ("carries an older version of
-this patch; it is kept"). They still exit 0 and change nothing.
+Since v1.1.2, `patch_conch_fairness.py` (and `patch_conch_wakers.py`, until it was retired for 9.2.0) says so on stderr when
+a file carries its marker but not its current text ("carries an older version of
+this patch; it is kept"). It still exits 0 and changes nothing.
 
 Since 2026-11-29 this can no longer happen silently. `apply.py` writes the patch set it
 applied (a sha256 over the manifest and every file it lists) to

@@ -188,7 +188,7 @@ EXPECTED_MARKERS = {
         "simple_failover.py": ["NO SILENT SWAP (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
         "tools/converse.py": ["voicemode-local listen overrun",
                               "voicemode-local session name", HOLD, "LANGUAGE-LOCKED VOICES",
-                              BARGE, PILL, INSTANT, "VML: CONCH WAKERS", "VML: CONCH FAIRNESS",
+                              BARGE, PILL, INSTANT, "VML: CONCH FAIRNESS",
                               "voicemode-local vad override"],
         "config.py": ["VML: ENV ALLOWLIST", "VML: ENV PROVIDER KEYS"],
         "tools/configuration_management.py": ["VML: ENV ALLOWLIST"],

@@ -64,18 +64,12 @@ Three things to know when using `mcp__voicemode__converse`:
    does not queue you at all. Pass `wait_for_conch=true` to join the FIFO
    waiter queue — you then appear in `voicemode conch status`. It fast-fails if
    the holder dies, so you cannot be stuck behind a corpse.
-2. **`conch_mode`** decides how you are served once queued. `"wait"` (the
-   default) blocks until the floor is granted to you; prefer it. `"callback"`
-   returns immediately — your message is **not** spoken at call time — and you
-   are woken when your turn comes, then take the floor by calling converse
-   again. Upstream can only wake through tmux, so `patches/conch_wakers.py`
-   (2026-11-11) wakes per harness: `VOICEMODE_CONCH_WAKE_COMMAND`, Claude Code's
-   session socket (`session_wake.py`, POSIX), or upstream's tmux. **Where none
-   can reach the session, callback is served as wait** (FELIX/Copilot today), so
-   an unwoken callback can no longer block the queue. A woken session that stays
-   away past 10 s may be passed and keeps its place; a busy one is skipped and
-   re-woken (max 5). Validated live on WSL with Claude Code, 2026-11-11 (n=1 per case). Never downgrade a queued
-   question to text, and never give up.
+2. **`conch_mode` is gone** in voice-mode 9.2.0: upstream removed callback mode
+   (VM-2078), and 9.2.0's converse has no `conch_mode` parameter. A queued call
+   always waits until the floor is granted to it. Our per-harness wakers for
+   callback mode (`patches/conch_wakers.py`, 2026-11-11) were retired with it
+   (docs/upstream/9.2.0-batches.md, B1). Never downgrade a queued question to
+   text, and never give up.
 3. **`hold_conch=true`** keeps the floor *across turns* — use it when your next
    converse call continues the same thread (asking a question you will answer,
    or speaking across several turns) so another agent cannot cut in mid-thought.

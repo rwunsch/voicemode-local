@@ -211,6 +211,9 @@ Agreed with FELIX-voice on 2026-11-10. Robert's decisions are in
     come". A spent `conch give` becomes an ordinary grant.
   - Patch targets: `tools/converse.py`, `conch_notify.py`, `conch_queue.py`, `conch.py`.
     The manifests add `conch_notify.py`, `conch_queue.py` and `conch.py` to `unshare`.
+  - **Retired 2026-11-29** for voice-mode 9.2.0, which removed callback mode (VM-2078):
+    both files, the step and the three `unshare` entries are gone
+    (docs/upstream/9.2.0-batches.md, B1).
 - **Fair holds (`conch_hold.py`, `patch_conch_fairness.py`).** While another chat is
   blocked waiting (wait mode), a `hold_conch` turn with no reply releases the mic, and at
   most 3 held turns in a row keep it (`VOICEMODE_CONCH_HOLD_MAX_TURNS`). A speak-only
