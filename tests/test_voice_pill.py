@@ -1896,3 +1896,56 @@ def test_still_listening_setting(monkeypatch, tmp_path):
         assert vp.still_after(tmp_path) == 30.0
     monkeypatch.setenv("VOICEMODE_PILL_STILL_LISTENING_S", "0")
     assert vp.still_after(tmp_path) == 0.0
+
+
+def test_chat_selection_waits_for_the_turn_and_confirms_actual_holder(ctx, monkeypatch):
+    holder = {"pid": 1, "session_id": "chat-a", "label": "Current"}
+    conch = {"holder": holder, "waiters": [{"pid": 2, "session_id": "chat-b", "label": "Next"}]}
+    monkeypatch.setattr(vp, "read_conch", lambda home: conch)
+    monkeypatch.setattr(st, "live_sessions", lambda base: [dict(holder), {"pid": 3, "label": "Unidentified"}])
+    starts = []
+    monkeypatch.setattr(vp, "_chat_worker", lambda ctx, intent, reservation: (starts.append(intent["id"]), intent["result"].put(True)))
+    class ImmediateThread:
+        def __init__(self, *, target, args, daemon):
+            self.run = lambda: target(*args)
+        def start(self):
+            self.run()
+    monkeypatch.setattr(vp.threading, "Thread", ImmediateThread)
+    selected = {"cmd": "select_chat", "id": "chat-b"}
+    vp.handle_command({**selected, "id": "chat-bogus"}, ctx)
+    assert ctx.chat_handoff is None
+    vp.handle_command(selected, ctx)
+    chats = vp.chat_choices(st.live_sessions(ctx.base), conch)
+    assert chats["active"] == "chat-a"
+    assert {r["id"] for r in chats["choices"]} == {"chat-a", "chat-b"}
+    assert vp._chat_update(ctx, chats, conch, "listening")["state"] == "pending"
+    vp.handle_command({"cmd": "cancel_chat", "id": "chat-b"}, ctx)
+    assert vp._chat_update(ctx, chats, conch, "working") is None and starts == []
+    vp.handle_command(selected, ctx)
+    conch["holder"] = None
+    chats = vp.chat_choices(st.live_sessions(ctx.base), conch)
+    assert vp._chat_update(ctx, chats, conch, "working")["state"] == "switching"
+    assert starts == ["chat-b"] and chats["active"] is None
+    assert vp._chat_update(ctx, chats, conch, "working")["state"] == "switching"
+    conch["holder"] = conch["waiters"].pop()
+    chats = vp.chat_choices(st.live_sessions(ctx.base), conch)
+    assert chats["active"] == "chat-b"
+    assert vp._chat_update(ctx, chats, conch, "speaking") is None
+
+
+def test_send_now_is_hidden_before_threshold_and_never_sent_while_muted(ctx, monkeypatch):
+    holder = {"pid": os.getpid(), "session_id": "chat-a", "label": "Current"}
+    monkeypatch.setattr(vp, "read_conch", lambda home: {"holder": holder, "waiters": []})
+    monkeypatch.setattr(vp, "still_after", lambda home: 30)
+    status = {"listening": True, "listening_since": time.time() - 10}
+    monkeypatch.setattr(st, "_status", lambda sock: status)
+    received = []
+    monkeypatch.setattr(st, "request_done", lambda sock, **kw: received.append(kw))
+    assert "send_recording" not in vp.gather(ctx)
+    status["listening_since"] -= 30
+    token = vp.gather(ctx)["send_recording"]
+    vp.handle_command({"cmd": "send_recording", **token}, ctx)
+    st.set_mic_muted(True, ctx.base)
+    vp.handle_command({"cmd": "send_recording", **token}, ctx)
+    assert "send_recording" not in vp.gather(ctx)
+    assert received == [{"recording": token["started"]}]

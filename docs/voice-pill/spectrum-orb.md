@@ -3,8 +3,8 @@
 The Orb starts docked at the screen edge and stays on top. The first appearance shows
 the horizontal controls briefly. Then hover or explicit keyboard focus reveals
 the controls, and the native window shrinks to the Orb when they fade. The compact,
-strip and settings frames share the same screen anchor. Mute, Pause/Resume and
-the red End voice action are on the strip. The Settings gear opens Voice settings,
+strip and settings frames share the same screen anchor. Mute, Pause/Resume when
+relevant, and the red Voice off action are on the strip. The Settings gear opens Voice settings,
 docking and a keyboard guide; a click outside dismisses the menu.
 After undocking, drag the Orb itself to move it;
 a click still acts on the conversation. Redock restores the last dock position.
@@ -12,6 +12,18 @@ To choose a new one, drag the floating Orb to the left or right screen edge
 and drop it at the desired height. On Windows, the Settings menu also offers the system tray.
 The classic appearance remains available
 through the existing `VOICEMODE_PILL_APPEARANCE=classic` setting.
+
+The strip shows the current voice status and the chat name from VoiceMode's
+session state. The chat name opens a separate chooser for registered VoiceMode
+sessions and current queue entries. A selection made during a turn is shown as
+**Next** and can be cancelled until the handoff starts. The chooser only calls a
+chat **Active** after VoiceMode confirms it has the channel. An idle chat needs
+a supported session waker to take the channel; waiting chats can take it directly.
+
+Automatic end-of-speech stays the default. **Send now** only appears when the
+server reports a long recording (`VOICEMODE_PILL_STILL_LISTENING_S`, 30 seconds by
+default). It sends that recording for transcription and keeps the conversation
+going. It is disabled once sent. Classic retains its existing Done control.
 
 The Orb uses the approved 18 November FELIX exports: the still and the recorded
 motion frames. The asset preparation crops the Orb itself to transparent

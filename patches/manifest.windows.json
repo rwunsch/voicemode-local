@@ -85,6 +85,7 @@
     {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill's Done in one exchange: skip_forward only while a recording runs, decided under the control state's lock (Talos on FELIX #2104); needs voice pill and voice barge"},
     {"copy": "conversation_text.py", "to": "conversation_text.py", "why": "whether conversation text may be stored: VOICEMODE_SAVE_CONVERSATION_TEXT, default true"},
     {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text's length only, no transcription files; default unchanged; needs conversation_text.py"},
+    {"patch": "patch_orb_controls.py", "targets": ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"], "why": "stable Orb chat IDs, temporary handoff leases and recording-scoped Send now"},
     {"patch": "patch_windows_tempfile.py", "targets": ["core.py", "streaming.py"], "why": "close temp audio files before deleting them; Windows refuses to delete an open file (WinError 32)"},
     {"patch": "patch_native_client_folder.py", "targets": ["tools/converse.py"], "why": "the session label uses the client's folder; voice-mode itself runs in the runtime folder"}
   ]

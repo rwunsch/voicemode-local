@@ -402,7 +402,7 @@ def register_session(pid: int, label: str, voice: str | None, base=None) -> None
 
 
 def touch_session(pid: int, voice: str | None = None, base=None,
-                  label: str | None = None) -> None:
+                  label: str | None = None, *, session_id: str | None = None) -> None:
     path = _session_path(pid, base)
     s = _read_json(path)
     if not s:
@@ -412,6 +412,10 @@ def touch_session(pid: int, voice: str | None = None, base=None,
         s["voice"] = voice
     if label is not None:
         s["label"] = label
+    if session_id:
+        s["session_id"] = session_id
+    else:
+        s.pop("session_id", None)
     _write_json(path, s)
 
 
@@ -973,7 +977,7 @@ def _default_autostart():
     return pill_autostart.ensure
 
 
-async def enter(pid: int, label: str, voice: str | None, base=None) -> str | None:
+async def enter(pid: int, label: str, voice: str | None, base=None, *, session_id: str | None = None) -> str | None:
     """Runs before the conch is taken: a waiting session must not hold the floor.
 
     Returns a message for the agent if this session was stopped, else None.
@@ -986,7 +990,7 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
         if not any(s["pid"] != pid for s in live_sessions(base)):
             set_pill_closed(False, base)
         register_session(pid, label, voice, base)
-    touch_session(pid, voice, base, label=label)
+    touch_session(pid, voice, base, label=label, session_id=session_id)
     hook = autostart_hook if autostart_hook is not None else _default_autostart()
     if hook is not None:
         # On its own thread: the hook waits for a middle process (POSIX detach), and this is
@@ -1201,17 +1205,19 @@ def _status(path: Path) -> dict:
     return reply if isinstance(reply, dict) else {}
 
 
-def request_done(path: Path):
+def request_done(path: Path, *, recording=None):
     """The pill's Done in one exchange (Talos on FELIX #2104): True if the server applied it,
     False if it refused (no recording running, or speaking), None if this server has no
     vml_done (older voice server: no reply), so the caller falls back to the old check."""
     if not _use_pipe() and not path.exists():
         return False
     try:
-        reply = _exchange(path, {"command": "vml_done"}, want_reply=True)
+        payload = {"command": "vml_done"} if recording is None else {
+            "command": "vml_send_recording", "recording": recording}
+        reply = _exchange(path, payload, want_reply=True)
     except (OSError, ValueError):
         return None
-    if isinstance(reply, dict) and reply.get("action") == "vml_done":
+    if isinstance(reply, dict) and reply.get("action") == payload["command"]:
         return bool(reply.get("applied"))
     return None
 

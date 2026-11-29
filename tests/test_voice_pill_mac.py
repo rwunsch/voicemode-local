@@ -60,7 +60,7 @@ def test_orb_anchor_does_not_move_when_revealing_controls():
         for cy in (120, 405, 770):
             state = m.WindowState(mode="orb-docked", side=side, dock_y=cy)
             x0, y0, row, _ = m.geometry(state, AREA)
-            for surface in ("strip", "menu", "settings"):
+            for surface in ("strip", "strip-pending", "menu", "chats", "settings"):
                 state.on_window({"mode": "orb-docked", "side": side, "surface": surface})
                 (x, y, w, h), above = m.orb_geometry(state, AREA)
                 assert (x if side == "left" else x + w - row) == x0

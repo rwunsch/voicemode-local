@@ -389,6 +389,7 @@ def queue(tmp_path, monkeypatch):
         shutil.copyfile(Path(raw) / name, pkg / name)
         if name != "file_lock.py":
             assert _apply(pkg / name).returncode == 0, name
+    assert _load("patch_orb_controls").apply(pkg / "conch_queue.py") == 0
     shutil.copyfile(PATCHES / "conch_wakers.py", pkg / "conch_wakers.py")
     (pkg / "__init__.py").write_text("")
     (pkg / "utils" / "__init__.py").write_text("")
@@ -487,6 +488,44 @@ def test_a_give_to_a_callback_session_holds_for_the_ttl(queue):
     assert queue.Q.granted_to() == "A"
     _age_grant(queue, 31)
     assert queue.Q.granted_to() == "B"
+
+
+def test_summoned_local_chat_expires_without_displacing_regular_waiters(queue):
+    from datetime import datetime, timedelta
+
+    queue.Q.register("summoned", mode="callback", expires=datetime.now() + timedelta(seconds=10))
+    assert queue.Q.grant("summoned") is True
+    queue.Q.register("regular", mode="wait")
+    summoned = next(p for p in queue.Conch.LOCK_FILE.parent.glob("conch.queue.d/*.json")
+                    if json.loads(p.read_text()).get("session_id") == "summoned")
+    entry = json.loads(summoned.read_text())
+    entry["expires"] = (datetime.now() - timedelta(seconds=1)).isoformat()
+    summoned.write_text(json.dumps(entry))
+    assert [w.session_id for w in queue.Q.list()] == ["regular"]
+    assert queue.Q.granted_to() != "summoned"
+
+
+def test_pill_yields_only_the_observed_idle_reservation(queue):
+    pill = _load("voice_pill", as_name="voice_pill_conch_test")
+    lockfile = queue.Conch.LOCK_FILE
+    source = queue.Conch(agent_name="source", session_id="source")
+    assert source.try_acquire()
+    queue.Q.register("target", mode="wait")
+    assert queue.Q.grant("target")
+    active = json.loads(lockfile.read_text())
+    pill._yield_idle_reservation(lockfile, [active["pid"], "source", active["acquired"]], "target")
+    assert json.loads(lockfile.read_text()) == active
+    source.release(hold=True)
+    reserved = json.loads(lockfile.read_text())
+    assert reserved["held"] is True
+    pill._yield_idle_reservation(lockfile, [reserved["pid"], "source", "stale"], "target")
+    assert json.loads(lockfile.read_text()) == reserved
+    pill._yield_idle_reservation(lockfile, [reserved["pid"], "source", reserved["acquired"]], "target")
+    assert queue.Conch.get_holder() is None
+    assert queue.Q.granted_to() == "target"
+    target = queue.Conch(agent_name="target", session_id="target")
+    assert target.try_acquire()
+    target.release()
 
 
 def test_the_sixth_grant_event_sends_no_wake(queue):

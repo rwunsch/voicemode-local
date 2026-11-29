@@ -145,7 +145,7 @@ if ($Native -and $Distro) { Refuse "pass -Distro (WSL) or -BackendExe (native), 
 if ($Native -and -not $DataDir) { Refuse "native mode needs -DataDir" }
 # Run decides native by a non-empty -BackendExe: without one it would start wsl.exe with no
 # distro, the opposite of the mode chosen here.
-if ($Native -and -not $BackendExe -and -not $CompileOnly) { Refuse "native mode needs -BackendExe (or pass -Distro for WSL)" }
+if ($Native -and -not $BackendExe) { Refuse "native mode needs -BackendExe (or pass -Distro for WSL)" }
 if ($Native) {
     # One pill per install: the names carry a hash of the folder. voicemode_native.pill_names
     # computes the same: SHA-256 of the full long path, trailing slashes dropped, lowercased, UTF-8.
@@ -288,7 +288,7 @@ public class VmlPill {
     const int WIDTH = 350, DEFAULT_H = 68;
     const int MIN_WIDTH = 320, MAX_WIDTH = 640;
     const int TAB_W = 22, TAB_H = 64, RAIL_W = 76, MINI_SIZE = 68;
-    const int ORB_ROW = 56, ORB_OPEN_WIDTH = 328, ORB_DOCK_MARGIN = 14;
+    const int ORB_ROW = 56, ORB_CONTEXT = 36, ORB_HANDOFF = 28, ORB_OPEN_WIDTH = 328, ORB_DOCK_MARGIN = 14;
     static readonly IntPtr TOPMOST = new IntPtr(-1);
     const string HOST = "pill.voicemode.example";
     const string BRIDGE = @"
@@ -733,6 +733,7 @@ document.addEventListener('DOMContentLoaded',function(){
     }
 
     void Place() {
+        if (IsOrbMode() && dragTimer != null) return;
         // A slide outlasting the page's timer would otherwise carry the window past the monitor edge.
         if (slideTimer != null) { slideTimer.Stop(); slideTimer = null; }
         bool edge = mode == "docked" || mode == "rail" || mode == "tab";
@@ -745,9 +746,14 @@ document.addEventListener('DOMContentLoaded',function(){
         int x = hasPos ? posX : a.right - w - Scale(16), y = hasPos ? posY : a.bottom - Scale(DEFAULT_H) - Scale(16);
         if (IsOrbMode()) {
             int row = Scale(ORB_ROW), widest = Math.Min(Scale(ORB_OPEN_WIDTH), a.right - a.left);
-            bool openOrb = orbSurface == "strip" || orbSurface == "menu" || orbSurface == "settings";
+            bool openOrb = orbSurface == "strip" || orbSurface == "strip-pending" || orbSurface == "menu" ||
+                           orbSurface == "chats" || orbSurface == "settings";
             w = openOrb ? widest : Math.Min(a.right - a.left, row);
-            h = Scale(orbSurface == "settings" ? 433 : orbSurface == "menu" ? 210 : ORB_ROW);
+            h = Scale(orbSurface == "settings" ? 433 + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "menu" ? 210 + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "chats" ? 260 + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "strip-pending" ? ORB_ROW + ORB_CONTEXT + ORB_HANDOFF :
+                      orbSurface == "strip" ? ORB_ROW + ORB_CONTEXT : ORB_ROW);
             bool leftSide = side == "left";
             int anchorY = (hasDock ? dockCy : (a.top + a.bottom) / 2) - row / 2;
             int anchorX = leftSide ? a.left : a.right - row;
@@ -820,6 +826,7 @@ document.addEventListener('DOMContentLoaded',function(){
         RECT start; GetWindowRect(hwnd, out start);
         var area = MonitorAt(start.left, start.top).rcWork;
         int height = start.bottom - start.top;
+        bool startedAbove = orbAbove;
         POINT c; GetCursorPos(out c);
         var r = CurrentOrigin();
         dragDx = c.x - r.x; dragDy = c.y - r.y; moved = false;
@@ -828,7 +835,7 @@ document.addEventListener('DOMContentLoaded',function(){
             POINT p; GetCursorPos(out p);
             bool pressed = (GetAsyncKeyState(1) & 0x8000) != 0;
             if (fromOrb && !moved && Math.Max(Math.Abs(p.x - c.x), Math.Abs(p.y - c.y)) < Scale(5)) {
-                if (!pressed) { dragTimer.Stop(); dragTimer = null; }
+                if (!pressed) { dragTimer.Stop(); dragTimer = null; Apply(); }
                 return;
             }
             int nx = vertical ? r.x : p.x - dragDx;
@@ -844,7 +851,7 @@ document.addEventListener('DOMContentLoaded',function(){
                 if (moved) {
                     bool orbMode = IsOrbMode();
                     int row = orbMode ? Scale(ORB_ROW) : height;
-                    int anchorTop = orbMode && orbAbove ? r.y + height - row : r.y;
+                    int anchorTop = orbMode && startedAbove ? r.y + height - row : r.y;
                     if (vertical) { dockCy = anchorTop + row / 2; hasDock = true; }
                     else {
                         posX = orbMode && side == "right" ? r.x + start.right - start.left - row : r.x;

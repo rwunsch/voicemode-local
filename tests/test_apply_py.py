@@ -122,6 +122,7 @@ INTENDED_SINCE_BASELINE = [
     ("patch_mic_mute.py", ["tools/converse.py"]),
     ("patch_pill_done.py", ["control_channel.py", "control_socket.py"]),   # 2026-11-28: Talos #2104 atomic Done
     ("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]),   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
+    ("patch_orb_controls.py", ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"]),
 ]
 # Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).
 INTENDED_COPIES_SINCE_BASELINE = ["session_wake.py"]

@@ -197,6 +197,8 @@ INTENDED_STEP_LINES.append(b'    {"copy": "conversation_text.py", "to": "convers
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text\'s length only, no transcription files; default unchanged; needs conversation_text.py"},\n')
 INTENDED_PATCHES.append(("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]))
 INTENDED_COPIES += ["conversation_text.py"]
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_orb_controls.py", "targets": ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"], "why": "stable Orb chat IDs, temporary handoff leases and recording-scoped Send now"},\n')
+INTENDED_PATCHES.append(("patch_orb_controls.py", ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"]))
 # Text edits those additions force on lines that were already there: (now, before).
 INTENDED_EDITS = [
     (b'    "audio_player.py",\n', b''),

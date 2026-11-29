@@ -98,6 +98,8 @@ class Context:
         self.barge_running = False        # a worker is applying it (set and cleared under the lock)
         self.barge_lock = threading.Lock()
         self.wake = None                  # the last Wake: label, ok, detail, at, claude_pid
+        self.chat_handoff = None          # local intent; never interrupts or revokes another grant
+        self.last_chat = None
         self.replies = queue.Queue()      # window lines for the page from worker threads
         self.preview_lock = threading.Lock()
         self.preview_running = False      # one preview at a time (set and cleared under the lock)
@@ -134,6 +136,13 @@ def _label(entry: dict) -> str:
     return (os.path.basename(str(project).rstrip("/")) if project else "") or entry.get("agent") or "voice"
 
 
+def _chat_id(value):
+    if (isinstance(value, str) and 0 < len(value) <= 128 and value.isascii()
+            and value[0].isalnum() and all(c.isalnum() or c in "-_.:" for c in value)):
+        return value
+    return None
+
+
 def read_conch(home) -> dict:
     """{"holder": {pid,label,voice}|None, "waiters": [{pid,label,seq}] in queue order}."""
     home = Path(home)
@@ -142,6 +151,10 @@ def read_conch(home) -> dict:
     pid = data.get("pid")
     if pid_alive(pid) and not (data.get("held") and _expired(data.get("expires"))):
         holder = {"pid": pid, "label": _label(data), "voice": data.get("voice")}
+        if sid := _chat_id(data.get("session_id")):
+            holder["session_id"] = sid
+        if data.get("held") is True and isinstance(data.get("acquired"), str):
+            holder["reservation"] = [pid, data.get("session_id"), data["acquired"]]
     waiters = []
     try:
         files = list((home / "conch.queue.d").glob("*.json"))
@@ -150,9 +163,12 @@ def read_conch(home) -> dict:
     for f in files:
         w = st._read_json(f)
         wpid = w.get("pid")
-        live = pid_alive(wpid) if wpid is not None else (w.get("expires") and not _expired(w["expires"]))
+        expires = w.get("expires")
+        live = (pid_alive(wpid) if wpid is not None else bool(expires)) and not _expired(expires)
         if live and isinstance(w.get("seq"), int):
             waiters.append({"pid": wpid, "label": _label(w), "seq": w["seq"]})
+            if sid := _chat_id(w.get("session_id")):
+                waiters[-1].update(session_id=sid, label=w.get("agent") or _label(w))
     waiters.sort(key=lambda w: w["seq"])
     return {"holder": holder, "waiters": waiters}
 
@@ -648,6 +664,121 @@ def wake_view(ctx, now=None):
     return {"text": f"No answer from {w['label']}", "ok": False}
 
 
+def chat_choices(sessions, conch):
+    """Only floor owners, real waiters, and registered live voice sessions."""
+    holder = conch["holder"] or {}
+    sid = holder.get("session_id")
+    rows = {}
+    for entry in [*conch["waiters"], holder, *(s for s in sessions if not s.get("stopped"))]:
+        if key := _chat_id(entry.get("session_id")):
+            rows[key] = {"id": key, "label": str(entry.get("label") or "Voice chat")[:64]}
+    return {"active": sid, "choices": list(rows.values())}
+
+
+def _yield_idle_reservation(lockfile, expected, grantee):
+    """Yield only the observed between-turn reservation, under the conch lock.
+
+    A new call may have already retaken the floor. Never clear an active lock,
+    a newer reservation, or the lock of another chat. Leave the inode in place.
+    """
+    from voice_mode.conch_queue import ConchQueue
+    from voice_mode.file_lock import lock_exclusive, unlock
+
+    try:
+        with lockfile.open("r+b") as f:
+            lock_exclusive(f.fileno())
+            try:
+                data = json.load(f)
+                if (data.get("held") is True
+                        and [data.get("pid"), data.get("session_id"), data.get("acquired")] == expected
+                        and os.path.samestat(os.fstat(f.fileno()), lockfile.stat())
+                        and ConchQueue.granted_to() == grantee):
+                    f.seek(0)
+                    f.write(b"{}\n")
+                    f.truncate()
+                    f.flush()
+            finally:
+                unlock(f.fileno())
+    except (OSError, ValueError):
+        pass  # The grant can still be used when a racing turn releases normally.
+
+
+def _give_chat(home, base, session_id, reservation):
+    """Only in the short-lived child: use upstream's queue and notification APIs.
+
+    Look up the exact ID (the human-facing CLI also accepts prefixes and names).
+    """
+    from voice_mode.conch import Conch
+    from voice_mode.conch_ops import _list_running_sessions, notify_granted_session
+    from voice_mode.conch_queue import ConchQueue
+    from voice_mode.conch_wakers import waker_for
+
+    Conch.LOCK_FILE = Path(home) / "conch"
+    if not any(w.session_id == session_id for w in ConchQueue.list()):
+        registered = next((s for s in st.live_sessions(base)
+                           if s.get("session_id") == session_id and not s.get("stopped")), None)
+        if registered and waker_for(registered["pid"]) in ("claude-code", "command"):
+            pid, label, project = registered["pid"], registered.get("label"), None
+        else:
+            target = next((s for s in _list_running_sessions() if s.session_id == session_id), None)
+            if not target:
+                return 1  # no way to wake it; do not reserve the floor
+            pid, label, project = target.pid, target.agent or target.name, target.project_path
+        if not pid_alive(pid):
+            return 1
+        ConchQueue.register(session_id, agent=label, project_path=project, mode="callback", pid=pid,
+                            expires=datetime.fromtimestamp(time.time() + 30))
+    if not ConchQueue.grant(session_id):
+        return 1
+    if reservation:
+        _yield_idle_reservation(Conch.LOCK_FILE, reservation, session_id)
+    notify_granted_session(session_id)
+    return 0
+
+
+def _chat_worker(ctx, intent, reservation):
+    try:
+        flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--give-chat", str(ctx.home), str(ctx.base),
+                                 intent["id"], json.dumps(reservation)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=15, **flags)
+        intent["result"].put(result.returncode == 0)
+    except (OSError, subprocess.SubprocessError):
+        intent["result"].put(False)
+
+
+def _chat_update(ctx, chats, conch, phase, now=None):
+    intent = ctx.chat_handoff
+    if not intent:
+        return None
+    now = time.monotonic() if now is None else now
+    state, holder = intent["state"], conch["holder"]
+    reservation = holder and holder.get("reservation")
+    if chats["active"] == intent["id"]:
+        ctx.chat_handoff = None
+        return None
+    if state == "pending":
+        if all(row["id"] != intent["id"] for row in chats["choices"]):
+            intent.update(state="unavailable", at=now)
+        elif ((not holder or reservation) and phase not in ("speaking", "listening", "holding", "paused", "mic-muted")):
+            intent.update(state="switching", at=now, result=queue.Queue(maxsize=1))
+            threading.Thread(target=_chat_worker, args=(ctx, intent, reservation), daemon=True).start()
+    elif state == "switching":
+        try:
+            granted = intent["result"].get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            if not granted:
+                intent.update(state="unavailable", at=now)
+        if now - intent["at"] >= 30:
+            intent.update(state="no_answer", at=now)
+    elif now - intent["at"] >= 6:
+        ctx.chat_handoff = None
+        return None
+    return {key: intent[key] for key in ("id", "label", "state")}
+
+
 def gather(ctx) -> dict:
     sessions = st.live_sessions(ctx.base)
     ptt = st.ptt_recent(base=ctx.base)
@@ -657,8 +788,9 @@ def gather(ctx) -> dict:
     barge = {"enabled": _barge_enabled(ctx.home), "available": st.barge_available(),
              "count": st.interruptions_since(_midnight(), ctx.base)}
     platform = detect_platform()
-    return build_snapshot(
-        st._status(ctx.sock), sessions, conch, paused=st.is_paused(ctx.base),
+    status = st._status(ctx.sock)
+    snap = build_snapshot(
+        status, sessions, conch, paused=st.is_paused(ctx.base),
         ptt=ptt, closed=st.pill_closed(ctx.base), mic_muted=st.mic_muted(ctx.base),
         last_floor=_remember_floor(ctx, conch),
         # The choice in force, as the voice and the recognition language resolve it: without
@@ -672,6 +804,18 @@ def gather(ctx) -> dict:
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         orb=(st.setting("VOICEMODE_PILL_APPEARANCE", "", ctx.home) or "").lower().strip() != "classic",
         still_after_s=still_after(ctx.home))
+    if snap["orb"]:
+        chats = chat_choices(sessions, conch)
+        if conch["holder"]:
+            ctx.last_chat = chats["active"]
+        chats["current"] = ctx.last_chat
+        snap["chats"] = chats
+        snap["chat_handoff"] = _chat_update(ctx, chats, conch, snap["phase"])
+        snap["turn_in_progress"] = bool(conch["holder"] and not conch["holder"].get("reservation"))
+        if snap["still_listening"]:
+            snap["send_recording"] = {"pid": (conch["holder"] or {}).get("pid"),
+                                      "started": status["listening_since"]}
+    return snap
 
 
 STILL_LISTENING_SETTING = "VOICEMODE_PILL_STILL_LISTENING_S"
@@ -942,6 +1086,27 @@ def handle_command(msg, ctx=None):
             st.send_control(ctx.sock, "pill_interrupt", message=playback_id)
     elif cmd == "set_mic_muted" and type(msg.get("on")) is bool:
         st.set_mic_muted(msg["on"], ctx.base)
+    elif cmd == "select_chat":
+        selected = _chat_id(msg.get("id"))
+        if not selected or (ctx.chat_handoff and ctx.chat_handoff["state"] == "switching"):
+            return
+        chats = chat_choices(st.live_sessions(ctx.base), read_conch(ctx.home))
+        if selected != chats["active"]:
+            choice = next((row for row in chats["choices"] if row["id"] == selected), None)
+            if choice:
+                ctx.chat_handoff = {**choice, "state": "pending", "at": time.monotonic()}
+    elif cmd == "cancel_chat":
+        if ctx.chat_handoff and ctx.chat_handoff["state"] == "pending" and msg.get("id") == ctx.chat_handoff["id"]:
+            ctx.chat_handoff = None
+    elif cmd == "send_recording":
+        pid, started = msg.get("pid"), msg.get("started")
+        holder = read_conch(ctx.home)["holder"]
+        threshold = still_after(ctx.home)
+        same_floor = type(pid) is int and holder["pid"] == pid if holder else pid is None
+        if (same_floor and type(started) in (int, float)
+                and math.isfinite(started) and threshold > 0 and time.time() - started >= threshold
+                and not st.is_paused(ctx.base) and not st.mic_muted(ctx.base)):
+            st.request_done(ctx.sock, recording=started)
     elif cmd == "done":
         # The pill's Done (FELIX #2094): ends the user's turn and sends what was said
         # (skip_forward while recording). Only while the server is listening: skip_forward is
@@ -966,6 +1131,8 @@ def handle_command(msg, ctx=None):
         if cmd == "end_voice" and (not floor or type(msg.get("pid")) is not int or msg["pid"] != floor["pid"]):
             return  # a delayed click must not end the next session
         if floor:
+            if ctx.chat_handoff and ctx.chat_handoff["state"] == "pending":
+                ctx.chat_handoff = None
             # A live socket belongs to the holder's turn; only a holder may be cut by it.
             st.mark_stopped(floor["pid"], True, ctx.base, hide=(cmd == "end_voice"))
             if not (is_holder and st.send_control(ctx.sock, "stop")):
@@ -1165,6 +1332,8 @@ def _log_prune(msg: str) -> None:
 def main(argv=None) -> int:
     if argv and argv[0] == "--play-wav":   # the preview's child: play stdin, then exit
         return play_wav_bytes(sys.stdin.buffer.read())
+    if argv and argv[0] == "--give-chat":
+        return _give_chat(argv[1], argv[2], argv[3], json.loads(argv[4])) if len(argv) == 5 and _chat_id(argv[3]) else 1
     ctx = Context()
     print(f"voice_pill: started pid={os.getpid()} base={ctx.base} home={ctx.home} sock={ctx.sock} "
           f"TZ={os.environ.get('TZ', '')}", file=sys.stderr, flush=True)

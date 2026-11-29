@@ -7,6 +7,9 @@
     var lang = $("orbLanguage"), voice = $("orbVoice"), mute = $("orbMute"), end = $("orbEnd");
     var menu = $("orbMenu"), settings = $("orbSettings"), strip = $("orbStrip"), keys = $("orbKeyboardHelp");
     var tray = $("orbTray"), pause = $("orbPause"), gear = $("orbSettingsToggle");
+    var context = $("orbContext"), chatsPanel = $("orbChats"), chatToggle = $("orbChatToggle");
+    var chatChoices = $("orbChatChoices"), handoffRow = $("orbHandoff"), cancelChat = $("orbCancelChat");
+    var sendNow = $("orbSend"), sentRecording, returnFocus;
     var panel = "", active = false, opened = false, hover = false, intro = false, pinned = false;
     var introTimer, closeTimer, lastFrame = "", mutePending, muted, vm, snapshot, ui, watchingMenu = false;
     var appearance = matchMedia("(prefers-color-scheme: dark)");
@@ -37,20 +40,23 @@
       body.dataset.orbReveal = String(visible);
       orb.setAttribute("aria-expanded", String(visible));
       gear.setAttribute("aria-expanded", String(panel === "menu"));
-      strip.inert = !visible;
+      chatToggle.setAttribute("aria-expanded", String(panel === "chats"));
+      strip.inert = context.inert = !visible;
       menu.hidden = panel !== "menu";
       settings.hidden = panel !== "settings";
       keys.hidden = panel !== "keyboard";
+      chatsPanel.hidden = panel !== "chats";
       if (visible || first) {
         clearTimeout(closeTimer);
-        layout(visible ? (panel === "keyboard" ? "menu" : panel || "strip") : "compact");
+        var surface = panel === "keyboard" ? "menu" : panel || (handoffRow.hidden ? "strip" : "strip-pending");
+        layout(visible ? surface : "compact");
       } else if (was) {
         clearTimeout(closeTimer);
         closeTimer = setTimeout(function () {
           if (active && body.dataset.orbReveal === "false") layout("compact");
         }, EXIT_MS);
       }
-      watchMenu(opened && panel === "menu");
+      watchMenu(opened && (panel === "menu" || panel === "chats"));
     }
     function finishIntro() { clearTimeout(introTimer); intro = false; }
     function beginIntro() {
@@ -60,7 +66,7 @@
     }
     function backToOrb() {
       panel = "";
-      if (card.dataset.keyboard === "true") gear.focus();
+      if (card.dataset.keyboard === "true") (returnFocus && !returnFocus.hidden ? returnFocus : orb).focus();
       showRegion();
     }
     function closeKeyboardHelp() {
@@ -74,6 +80,64 @@
       send({ window: { keyboard: false } });
     }
     function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
+    function updateContext(model, data) {
+      var chats = data.chats || {}, rows = model.connected && Array.isArray(chats.choices) ? chats.choices : [];
+      var current = rows.find(function (row) { return row.id === chats.current; });
+      var label = current ? current.label : model.connected && data.floor && data.floor.label || "";
+      chatToggle.hidden = !rows.length;
+      chatToggle.setAttribute("aria-label", label ? "Switch voice chat, current: " + label : "Switch voice chat");
+      chatToggle.title = label ? "Switch voice chat: " + label : "Switch voice chat";
+      setText($("orbChatName"), label || "Choose chat");
+      if (panel === "chats" && !rows.length) backToOrb();
+      var handoff = model.connected && data.chat_handoff;
+      var pending = handoff && handoff.state === "pending", switching = handoff && handoff.state === "switching";
+      handoffRow.hidden = !handoff;
+      body.toggleAttribute("data-orb-handoff", !!handoff);
+      cancelChat.hidden = !pending;
+      if (handoff) {
+        var prefix = pending ? "Next: " : switching ? "Switching to " : handoff.state === "no_answer" ? "No answer from " : "Unavailable: ";
+        setText($("orbHandoffText"), prefix + handoff.label);
+        $("orbHandoffText").title = prefix + handoff.label;
+      }
+      var recording = model.connected && model.phase === "listening" && !data.mic_muted &&
+        data.still_listening === true && data.send_recording;
+      var recordingKey = recording && recording.pid + ":" + recording.started;
+      if (sentRecording !== recordingKey) sentRecording = null;
+      sendNow.hidden = !recording;
+      sendNow.disabled = !recording || !!sentRecording || !!mutePending;
+      setText(sendNow, sentRecording ? "Sending…" : "Send now");
+      var status = model.phase === "listening" && data.still_listening ? "Still listening"
+        : model.phase === "working" && data.turn_in_progress ? "Processing…" : model.stateText || model.label;
+      setText($("orbStatus"), status);
+      $("orbStatus").title = status;
+      if (panel !== "chats") return;
+      var focus = Array.from(chatChoices.children).find(function (el) { return el.matches(":focus-within"); });
+      var key = JSON.stringify([rows, chats.active, handoff && handoff.id, pending, switching]);
+      if (chatChoices.dataset.rows === key) return;
+      chatChoices.dataset.rows = key;
+      chatChoices.replaceChildren.apply(chatChoices, rows.map(function (row) {
+        var button = document.createElement("sp-action-button"), content = document.createElement("span"), name = document.createElement("span");
+        var detail = document.createElement("span"), activeChat = row.id === chats.active;
+        var duplicate = rows.some(function (other) { return other.id !== row.id && other.label === row.label; });
+        var status = activeChat ? "Active" : (pending || switching) && handoff.id === row.id ? "Next" : "";
+        button.className = "orb-chat-choice";
+        button.setAttribute("size", "s");
+        button.setAttribute("quiet", "");
+        button.dataset.chat = row.id;
+        button.disabled = !!switching && !activeChat;
+        if (activeChat) button.setAttribute("aria-current", "true");
+        name.className = "orb-chat-label";
+        name.textContent = duplicate ? row.label + " · " + row.id.slice(0, 8) : row.label;
+        detail.className = "orb-chat-detail";
+        detail.textContent = status;
+        button.title = name.textContent;
+        content.className = "orb-chat-content";
+        content.append(name, detail);
+        button.append(content);
+        if (focus && focus.dataset.chat === row.id && !button.disabled) requestAnimationFrame(function () { button.focus(); });
+        return button;
+      }));
+    }
     function picker(el, values, value) {
       var key = values.join("\u0000");
       if (el.dataset.values !== key) {
@@ -95,10 +159,11 @@
           delete body.dataset.orbReveal;
           delete body.dataset.orbAbove;
           delete body.dataset.orbFloating;
+          delete body.dataset.orbHandoff;
           orb.removeAttribute("aria-expanded");
         }
         active = opened = pinned = hover = false; panel = ""; lastFrame = "";
-        menu.hidden = settings.hidden = keys.hidden = true;
+        menu.hidden = settings.hidden = keys.hidden = chatsPanel.hidden = true;
         watchMenu(false);
         finishIntro(); clearTimeout(closeTimer);
         return;
@@ -117,13 +182,14 @@
       mute.disabled = !vm.connected || typeof data.mic_muted !== "boolean" || !!mutePending;
       var actions = vm.orbControls;
       var wake = actions.end.kind === "wake", paused = actions.pause.pressed;
-      setText(end, wake ? "Start voice" : "End voice");
+      setText(end, wake ? "Start voice" : "Voice off");
       end.variant = wake ? "accent" : "negative";
       end.disabled = !actions.end.enabled;
       setText(pause, paused ? "Resume" : "Pause");
       pause.setAttribute("aria-label", paused ? "Resume voice" : "Pause voice");
       pause.toggleAttribute("selected", paused);
       pause.disabled = !actions.pause.enabled;
+      pause.hidden = vm.phase !== "speaking" && vm.phase !== "holding" && vm.phase !== "paused";
       setText($("orbDock"), ui && ui.orbDocked === false ? "Redock" : "Undock");
       tray.hidden = data.platform === "mac";
       if (panel === "settings") {
@@ -140,6 +206,7 @@
         $("orbBeeps").checked = vm.beeps.on;
         $("orbBeeps").disabled = !vm.connected;
       }
+      updateContext(vm, data);
       showRegion();
     }
     function point(el) {
@@ -154,20 +221,24 @@
       update(vm, snapshot, ui, active, opened);
       if (panel === "settings" && card.dataset.keyboard === "true") $("orbSettingsDone").focus();
       if (panel === "menu" && card.dataset.keyboard === "true") $("orbOpenSettings").focus();
+      if (panel === "chats" && card.dataset.keyboard === "true") {
+        var first = chatChoices.querySelector("sp-action-button:not([disabled]):not([aria-current])") || chatChoices.firstElementChild;
+        if (first) first.focus();
+      }
     }
     window.pillOrbAbove = function (above) { body.dataset.orbAbove = String(above); };
     window.pillOrbDismissMenu = function () {
-      if (panel !== "menu") return;
+      if (panel !== "menu" && panel !== "chats") return;
       panel = "";
       hover = pinned = false;
       finishIntro();
       if (card.dataset.keyboard === "true") releaseKeyboard(); else showRegion();
     };
     document.addEventListener("click", function (e) {
-      if (panel !== "menu" || !e.detail) return;
+      if ((panel !== "menu" && panel !== "chats") || !e.detail) return;
       var path = e.composedPath();
-      if (path.includes(menu) || path.includes(gear)) return;
-      // The first click around an open menu dismisses it, even over End voice.
+      if (path.includes(panel === "menu" ? menu : chatsPanel) || path.includes(gear) || path.includes(chatToggle)) return;
+      // Dismissing a popover must not also activate an underlying control.
       e.preventDefault();
       e.stopImmediatePropagation();
       backToOrb();
@@ -186,7 +257,28 @@
       finishIntro(); pinned = false; panel = "";
       showRegion();
     });
-    gear.addEventListener("click", function () { openedPanel("menu"); });
+    gear.addEventListener("click", function () { returnFocus = gear; openedPanel("menu"); });
+    chatToggle.addEventListener("click", function () { returnFocus = chatToggle; openedPanel("chats"); });
+    chatChoices.addEventListener("click", function (event) {
+      var target = event.composedPath().find(function (el) { return el.dataset && el.dataset.chat; });
+      if (!target || target.disabled || target.hasAttribute("aria-current")) return;
+      send({ cmd: "select_chat", id: target.dataset.chat });
+      backToOrb();
+    });
+    cancelChat.addEventListener("click", function () {
+      if (snapshot.chat_handoff && snapshot.chat_handoff.state === "pending") {
+        send({ cmd: "cancel_chat", id: snapshot.chat_handoff.id });
+        if (card.dataset.keyboard === "true") (chatToggle.hidden ? orb : chatToggle).focus();
+      }
+    });
+    sendNow.addEventListener("click", function () {
+      var recording = snapshot.send_recording;
+      if (sendNow.disabled || sendNow.hidden || !recording) return;
+      sentRecording = recording.pid + ":" + recording.started;
+      send({ cmd: "send_recording", pid: recording.pid, started: recording.started });
+      if (card.dataset.keyboard === "true") (chatToggle.hidden ? orb : chatToggle).focus();
+      updateContext(vm, snapshot);
+    });
     $("orbOpenSettings").addEventListener("click", function () { openedPanel("settings"); });
     $("orbSettingsDone").addEventListener("click", backToOrb);
     pause.addEventListener("click", function () { if (!pause.disabled) send({ cmd: vm.orbControls.pause.cmd }); });

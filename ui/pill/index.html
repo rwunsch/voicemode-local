@@ -31,11 +31,28 @@
   <div id="orbStrip" aria-label="Voice controls" role="group">
     <sp-action-button id="orbMute" size="s">Mute mic</sp-action-button>
     <sp-action-button id="orbPause" size="s" aria-label="Pause voice">Pause</sp-action-button>
-    <sp-button id="orbEnd" size="s" variant="negative" treatment="fill">End voice</sp-button>
+    <sp-button id="orbEnd" size="s" variant="negative" treatment="fill">Voice off</sp-button>
     <sp-action-button id="orbSettingsToggle" size="s" quiet label="Settings" title="Settings" aria-expanded="false" aria-controls="orbMenu">
       <sp-icon-settings slot="icon" aria-hidden="true"></sp-icon-settings>
     </sp-action-button>
   </div>
+  <div id="orbContext" inert>
+    <div class="orb-context-row">
+      <span id="orbStatus" role="status"></span>
+      <sp-action-button id="orbSend" size="s" quiet hidden>Send now</sp-action-button>
+      <sp-action-button id="orbChatToggle" size="s" quiet aria-expanded="false" aria-controls="orbChats" hidden>
+        <span id="orbChatName"></span><span aria-hidden="true">⌄</span>
+      </sp-action-button>
+    </div>
+    <div class="orb-context-row" id="orbHandoff" hidden>
+      <span id="orbHandoffText" role="status"></span>
+      <sp-action-button id="orbCancelChat" size="s" quiet>Cancel</sp-action-button>
+    </div>
+  </div>
+  <section id="orbChats" class="orb-panel" aria-labelledby="orbChatsTitle" hidden>
+    <strong id="orbChatsTitle">Switch voice chat</strong>
+    <div id="orbChatChoices"></div>
+  </section>
   <section id="orbMenu" class="orb-panel" aria-label="Orb settings" hidden>
     <sp-action-button id="orbOpenSettings" size="s" quiet>Voice settings</sp-action-button>
     <sp-divider size="s"></sp-divider>
@@ -45,7 +62,7 @@
   </section>
   <section id="orbSettings" class="orb-panel" aria-labelledby="orbSettingsTitle" hidden>
     <div class="row between"><strong id="orbSettingsTitle">Voice settings</strong>
-      <sp-button size="s" variant="secondary" id="orbSettingsDone">Done</sp-button></div>
+      <sp-button size="s" variant="secondary" id="orbSettingsDone">Close</sp-button></div>
     <div><sp-field-label for="orbLanguage">Language</sp-field-label>
       <sp-picker id="orbLanguage" label="Language" size="s" force-popover></sp-picker></div>
     <div><sp-field-label for="orbVoice">Voice</sp-field-label>
@@ -58,7 +75,7 @@
   </section>
   <section id="orbKeyboardHelp" class="orb-panel" aria-labelledby="orbKeyboardTitle" hidden>
     <div class="row between"><strong id="orbKeyboardTitle">Keyboard controls</strong>
-      <sp-button size="s" variant="secondary" id="orbKeyboardDone">Done</sp-button></div>
+      <sp-button size="s" variant="secondary" id="orbKeyboardDone">Close</sp-button></div>
     <div class="row"><kbd>Tab</kbd> / <kbd>Shift</kbd> + <kbd>Tab</kbd> Move between controls</div>
     <div class="row"><kbd>Enter</kbd> / <kbd>Space</kbd> Use the focused control</div>
     <div class="row"><kbd>Esc</kbd> Return to your app</div>
