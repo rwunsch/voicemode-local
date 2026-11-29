@@ -226,7 +226,7 @@ def test_floor_follows_conch_holder_and_sessions_get_states():
     s = snap(sessions=[sess(10, "a"), sess(11, "b"), sess(12, "c")],
              conch={"holder": {"pid": 10, "label": "x", "voice": None},
                     "waiters": [{"pid": 11, "label": "b", "seq": 3}]})
-    assert s["floor"] == {"pid": 10, "label": "a"}
+    assert {k: s["floor"][k] for k in ("pid", "label")} == {"pid": 10, "label": "a"}  # + voice, language (per chat)
     assert {x["pid"]: (x["state"], x["position"]) for x in s["sessions"]} == {
         10: ("talking", None), 11: ("waiting", 1), 12: ("working", None)}
 
@@ -234,7 +234,7 @@ def test_floor_follows_conch_holder_and_sessions_get_states():
 def test_floor_falls_back_to_last_holder():
     last = {"pid": 11, "label": "b"}
     s = snap(sessions=[sess(10, "a"), sess(11, "b")], last_floor=last)
-    assert s["floor"] == {"pid": 11, "label": "b"}
+    assert {k: s["floor"][k] for k in ("pid", "label")} == {"pid": 11, "label": "b"}  # + voice, language (per chat)
     assert {x["pid"]: x["state"] for x in s["sessions"]} == {10: "working", 11: "working"}
     # a holder that is gone is not resurrected
     assert snap(sessions=[sess(10, "a")], last_floor=last)["floor"] is None
@@ -302,7 +302,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert json.loads(json.dumps(s)) == s
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
-                      "voices_by_language", "still_listening"}
+                      "voices_by_language", "still_listening", "voice_per_chat", "voice_choices"}
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
     assert s["barge"] == {"enabled": True, "available": False, "count": 2}
@@ -354,9 +354,9 @@ def test_read_conch_corrupt_files_read_as_empty(ctx):
 def test_gather_remembers_last_holder(ctx, child):
     st.register_session(child.pid, "kid", None, ctx.base)
     write_conch(ctx, child.pid)
-    assert vp.gather(ctx)["floor"] == {"pid": child.pid, "label": "kid"}
+    assert {k: vp.gather(ctx)["floor"][k] for k in ("pid", "label")} == {"pid": child.pid, "label": "kid"}
     (ctx.home / "conch").unlink()
-    assert vp.gather(ctx)["floor"] == {"pid": child.pid, "label": "kid"}
+    assert {k: vp.gather(ctx)["floor"][k] for k in ("pid", "label")} == {"pid": child.pid, "label": "kid"}
 
 
 # -- commands ---------------------------------------------------------------
