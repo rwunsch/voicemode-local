@@ -421,6 +421,7 @@ def _listen_ns(work, st, control, monkeypatch, record, state=None):
         record_audio_with_silence_detection=record, SAVE_AUDIO=False, AUDIO_DIR=None,
         COMMAND_SKIP_BACK=control.COMMAND_SKIP_BACK, SAMPLE_RATE=24000,
         _voice_pill_discard=threading.Event(), _voice_barge_pending=threading.Event(),
+        pronounce_enabled=lambda: False,   # 9.x: pronunciation rules on transcripts, off here
     )
     exec("from dataclasses import dataclass, field\nfrom typing import Any, List", ns)
     _lift(work, "converse.py", ["ListenResult", "listen_and_transcribe"], ns)
