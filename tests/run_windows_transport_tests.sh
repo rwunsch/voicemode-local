@@ -67,11 +67,12 @@ APPLY_ENV=""
 if [ -n "${VM812_SRC:-}" ]; then
     mkdir -p "$DIR/vm812" "$DIR/expected/voice_mode/tools"
     # The same files as tests/test_apply_windows.py SOURCES (config.py and
-    # configuration_management.py since the env allowlist patch).
-    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py converse.py conch_notify.py conch_queue.py conch.py config.py configuration_management.py; do
+    # configuration_management.py since the env allowlist patch, conversation_logger.py since
+    # the conversation text switch).
+    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py converse.py conch_notify.py conch_queue.py conch.py config.py configuration_management.py conversation_logger.py; do
         cp "$VM812_SRC/$f" "$DIR/vm812/$f"
     done
-    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py conch_notify.py conch_queue.py conch.py config.py; do
+    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py conch_notify.py conch_queue.py conch.py config.py conversation_logger.py; do
         cp "$DIR/vm812/$f" "$DIR/expected/voice_mode/$f"
     done
     cp "$DIR/vm812/converse.py" "$DIR/expected/voice_mode/tools/converse.py"

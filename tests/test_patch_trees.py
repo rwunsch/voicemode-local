@@ -46,6 +46,7 @@ SOURCES = {
     "conch.py": "conch.py",
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "conversation_logger.py": "conversation_logger.py",
 }
 
 # felix-framework aea841ffd, plugins/voicemode/dependencies.json "patches", in order.

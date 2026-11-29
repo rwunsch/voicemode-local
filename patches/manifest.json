@@ -11,7 +11,8 @@
     "conch_queue.py",
     "conch.py",
     "config.py",
-    "tools/configuration_management.py"
+    "tools/configuration_management.py",
+    "conversation_logger.py"
   ],
   "steps": [
     {"patch": "patch_listen_overrun.py", "targets": ["tools/converse.py"],
@@ -87,6 +88,8 @@
     {"copy": "turn_stats.py", "to": "turn_stats.py"},
     {"patch": "patch_turn_stats.py", "targets": ["tools/converse.py", "control_socket.py"], "why": "RECORDING_END carries per-turn numbers and how the recording ended, no audio or text; the status reply carries listening_since for the pill (FELIX #2107); needs turn_stats.py"},
     {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill's Done in one exchange: skip_forward only while a recording runs, decided under the control state's lock (Talos on FELIX #2104); needs voice pill and voice barge"},
+    {"copy": "conversation_text.py", "to": "conversation_text.py", "why": "whether conversation text may be stored: VOICEMODE_SAVE_CONVERSATION_TEXT, default true"},
+    {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text's length only, no transcription files; default unchanged; needs conversation_text.py"},
     {"patch": "patch_env_provider_keys.py", "targets": ["config.py", "tools/configuration_management.py"], "why": "optional: the two provider keys upstream reads may also come from voicemode.env; not in the Windows manifest or FELIX"}
   ]
 }

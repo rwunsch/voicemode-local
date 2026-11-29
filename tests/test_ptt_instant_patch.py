@@ -34,7 +34,8 @@ SOURCES = {"control_channel.py": "control_channel.py", "control_socket.py": "con
            "core.py": "core.py", "simple_failover.py": "simple_failover.py",
            "streaming.py": "streaming.py", "server.py": "server.py", "tools/converse.py": "converse.py",
            "conch_notify.py": "conch_notify.py", "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
-           "config.py": "config.py", "tools/configuration_management.py": "configuration_management.py"}
+           "config.py": "config.py", "tools/configuration_management.py": "configuration_management.py",
+           "conversation_logger.py": "conversation_logger.py"}
 
 
 def _src() -> Path:
