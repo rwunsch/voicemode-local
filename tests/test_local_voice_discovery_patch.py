@@ -1,4 +1,4 @@
-"""patches/patch_local_voice_discovery.py on pristine voice-mode 9.2.0 (VM812_SRC).
+"""patches/patch_local_voice_discovery.py on pristine voice-mode 9.2.0 (VM_SRC).
 
 9.2.0's resolver accepts a bare provider voice only when known_provider_voices() names it,
 and every non-OpenAI endpoint there is seeded with the Kokoro set (provider_discovery.py
@@ -36,9 +36,9 @@ KOKORO_DE = {"voices": ["af_sky", "dm_martin"]}
 
 
 def _src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 9.2.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine 9.2.0 sources)")
     src = Path(raw)
     if "def known_provider_voices" not in (src / "provider_discovery.py").read_text(encoding="utf-8"):
         pytest.skip(f"{src} is not voice-mode 9.x (no known_provider_voices)")

@@ -5,7 +5,7 @@ else the project folder. This patch folds our sources into it: the Claude sessio
 user-set name, the session-label file and the Copilot chat title, between the two.
 
 Run:
-    VM812_SRC=<dir with pristine 9.2.0 converse.py> pytest tests/test_session_name.py
+    VM_SRC=<dir with pristine 9.2.0 converse.py> pytest tests/test_session_name.py
 """
 import os
 import re
@@ -22,12 +22,12 @@ PATCHES = REPO / "patches"
 
 @pytest.fixture(scope="module")
 def src_dir() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     p = Path(raw)
     if not (p / "converse.py").exists():
-        pytest.fail(f"VM812_SRC={p} has no converse.py")
+        pytest.fail(f"VM_SRC={p} has no converse.py")
     return p
 
 

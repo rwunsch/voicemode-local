@@ -1,4 +1,4 @@
-"""patches/patch_heard_text_switch.py on pristine voice-mode 9.2.0 heard.py (VM812_SRC/heard.py).
+"""patches/patch_heard_text_switch.py on pristine voice-mode 9.2.0 heard.py (VM_SRC/heard.py).
 
 Two changes to upstream's heard log ($VOICEMODE_BASE_DIR/logs/conversations/heard_*.jsonl):
 - VOICEMODE_SAVE_CONVERSATION_TEXT=false (also 0, no, off) makes heard.append write nothing
@@ -25,9 +25,9 @@ SETTING = "VOICEMODE_SAVE_CONVERSATION_TEXT"
 
 
 def _src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 9.2.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine 9.2.0 sources)")
     path = Path(raw) / "heard.py"
     if not path.is_file():
         pytest.skip(f"{path} missing: heard.py is new in voice-mode 9.x")

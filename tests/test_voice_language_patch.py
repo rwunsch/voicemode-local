@@ -5,7 +5,7 @@ tool description; each parameter's text lives once in _PARAM_DESCRIPTIONS and bo
 signatures (the MCP wrapper and _converse_core) take it through _param(name). The note goes
 into the "voice" entry, so both registrations carry it.
 
-Run with: VM812_SRC=<dir holding pristine 9.2.0 converse.py>
+Run with: VM_SRC=<dir holding pristine 9.2.0 converse.py>
 """
 import ast
 import os
@@ -21,9 +21,9 @@ MARKER = "LANGUAGE-LOCKED VOICES"
 
 
 def _src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine voice-mode sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     return Path(raw) / "converse.py"
 
 

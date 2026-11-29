@@ -88,7 +88,7 @@ where it came from.
   section "Windows native".
 - **Tests.** `tests/test_voicemode_native.py` has the launcher's and the switch's Linux tests (push-to-talk included), `tests/test_install_ps1.py` install.ps1's, and `tests/test_conftest_release_check.py` 3 more. `tests/test_voicemode_native_windows.py`
   has 8 Windows tests (4 added for the switch and install.ps1), run by `tests/run_windows_transport_tests.sh`. `tests/conftest.py`
-  turns a skip caused by a missing `VM812_SRC` into a failure under `VOICEMODE_RELEASE_CHECK=1`,
+  turns a skip caused by a missing `VM_SRC` into a failure under `VOICEMODE_RELEASE_CHECK=1`,
   and prints a loud warning otherwise.
 
 The launcher starts push-to-talk only when enabled. Since v1.1.1 it no longer starts the pill:
@@ -467,7 +467,7 @@ Tests, from WSL. `tests/test_voicemode_native_windows.py` needs about 2.2 GB fre
 (the 2026-11-29 VM run):
 
 ```bash
-VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0> \
+VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM_SRC=<pristine 9.2.0> \
   VOICEMODE_RELEASE_CHECK=1 tests/run_windows_transport_tests.sh -s
 ```
 

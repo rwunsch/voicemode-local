@@ -128,10 +128,10 @@ def test_the_cli_applies_it(target):
     assert "_tts_timeout(base_url)" in target.read_text(), r.stderr
 
 
-@pytest.mark.skipif(not os.environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not os.environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_applies_to_pristine_8_12_0(tmp_path):
     t = tmp_path / "simple_failover.py"
-    shutil.copy(Path(os.environ["VM812_SRC"]) / "simple_failover.py", t)
+    shutil.copy(Path(os.environ["VM_SRC"]) / "simple_failover.py", t)
     assert run(t)[0] == 0
     assert "timeout=_tts_timeout(base_url)" in t.read_text()
 
@@ -156,12 +156,12 @@ print("RESULT " + json.dumps(out))
 
 
 def _real(tmp_path, env):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC is not set")
+        pytest.skip("VM_SRC is not set")
     pkg = Path(raw).parent / "pkg" / "voice_mode"
     if not (pkg / "simple_failover.py").is_file():
-        pytest.skip(f"no pristine package beside VM812_SRC: {pkg}")
+        pytest.skip(f"no pristine package beside VM_SRC: {pkg}")
     root = tmp_path / "root"
     shutil.copytree(pkg, root / "voice_mode")
     assert run(root / "voice_mode" / "simple_failover.py")[0] == 0

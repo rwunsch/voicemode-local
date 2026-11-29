@@ -7,12 +7,12 @@ in proportion to the text, and voice-mode 8.12.0 patched by manifest.windows.jso
 list FELIX's Windows setup runs). Only the sound device is replaced; the HTTP client,
 timeout, failover and fallback code are voice-mode's own.
 
-The tree is the pristine package beside VM812_SRC (VM812_SRC/../pkg/voice_mode, 9.2.0 on
+The tree is the pristine package beside VM_SRC (VM_SRC/../pkg/voice_mode, 9.2.0 on
 this branch) when there is one, else the installed voice_mode package, with the pristine
-sources from VM812_SRC laid over it, so the patch input is pristine whatever this venv was
+sources from VM_SRC laid over it, so the patch input is pristine whatever this venv was
 patched with.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_tts_long_text_live.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_tts_long_text_live.py
 """
 import importlib.util
 import json
@@ -125,9 +125,9 @@ DRIVER = textwrap.dedent('''
 
 
 def _src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     return Path(raw)
 
 
@@ -139,7 +139,7 @@ def _installed_voice_mode() -> Path:
 
 
 def _base_package(src: Path) -> Path:
-    """The pristine package beside VM812_SRC (VM812_SRC/../pkg/voice_mode) when there is one,
+    """The pristine package beside VM_SRC (VM_SRC/../pkg/voice_mode) when there is one,
     else the installed voice_mode. 9.2.0's sources import 9.x-only modules (url_match,
     _sounddevice, ...), so laying them over an installed 8.12.0 package cannot run."""
     beside = src.parent / "pkg" / "voice_mode"

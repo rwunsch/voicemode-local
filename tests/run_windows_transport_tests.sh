@@ -19,7 +19,7 @@
 #                                            Win32_Process.Create outlives the caller's job
 #                                            (the full host test needs psutil, else it skips)
 #   tests/test_heard_text_switch_patch.py    heard.py patched for 9.x: without fcntl it locks
-#                                            with the real msvcrt (needs VM812_SRC, else skips)
+#                                            with the real msvcrt (needs VM_SRC, else skips)
 #
 # Copies the modules they load and the test files into a fresh folder under the
 # Windows temp dir (same patches/ + tests/ layout as the repo), runs pytest there
@@ -28,7 +28,8 @@
 #
 # Usage: tests/run_windows_transport_tests.sh [extra pytest args]
 #   VML_WIN_PY overrides the interpreter (default: "py -3.14"); it needs pytest.
-#   VM812_SRC, the pristine voice-mode sources (9.2.0 on this branch), enables the apply.py
+#   VM_SRC (old name VM812_SRC, still accepted), the pristine voice-mode sources (9.2.0 on
+#   this branch), enables the apply.py
 #   check and the heard tests; without it they skip (and fail when VOICEMODE_RELEASE_CHECK=1,
 #   see tests/conftest.py). The files staged are test_apply_windows.py's SOURCES, read from
 #   that file, so the two lists cannot drift apart again (B2 added three to one of them only).
@@ -38,6 +39,7 @@ set -euo pipefail
 
 REPO="$(dirname "$(dirname "$(readlink -f "$0")")")"
 WIN_PY="${VML_WIN_PY:-py -3.14}"
+VM_SRC="${VM_SRC:-${VM812_SRC:-}}"
 
 WIN_TEMP="$(powershell.exe -NoProfile -Command '[IO.Path]::GetTempPath()' | tr -d '\r')"
 DIR="$(wslpath -u "$WIN_TEMP")vml-transport-tests-$$-$(date +%s)"
@@ -68,7 +70,7 @@ for v in VML_MODEL_SOURCE VOICEMODE_RELEASE_CHECK; do
     if [ -n "${!v:-}" ]; then PASS_ENV="$PASS_ENV\$env:$v='${!v}'; "; fi
 done
 APPLY_ENV=""
-if [ -n "${VM812_SRC:-}" ]; then
+if [ -n "$VM_SRC" ]; then
     mkdir -p "$DIR/vm812" "$DIR/expected/voice_mode"
     # tests/test_apply_windows.py SOURCES, as "<path in voice_mode> <flat name>" lines.
     SOURCES="$(python3 -c 'import ast, sys
@@ -77,12 +79,12 @@ for n in ast.parse(open(sys.argv[1], encoding="utf-8").read()).body:
         for rel, name in ast.literal_eval(n.value).items(): print(rel, name)' "$REPO/tests/test_apply_windows.py")"
     [ -n "$SOURCES" ] || { echo "[windows-transport] no SOURCES in tests/test_apply_windows.py" >&2; exit 1; }
     while read -r rel name; do
-        cp "$VM812_SRC/$name" "$DIR/vm812/$name"
+        cp "$VM_SRC/$name" "$DIR/vm812/$name"
         mkdir -p "$(dirname "$DIR/expected/voice_mode/$rel")"
         cp "$DIR/vm812/$name" "$DIR/expected/voice_mode/$rel"
     done <<< "$SOURCES"
     python3 "$REPO/patches/apply.py" --package-dir "$DIR/expected/voice_mode" >/dev/null
-    APPLY_ENV="\$env:VML_APPLY_SRC='$(wslpath -w "$DIR/vm812")'; \$env:VML_APPLY_EXPECTED='$(wslpath -w "$DIR/expected/voice_mode")'; \$env:VM812_SRC='$(wslpath -w "$DIR/vm812")'; "
+    APPLY_ENV="\$env:VML_APPLY_SRC='$(wslpath -w "$DIR/vm812")'; \$env:VML_APPLY_EXPECTED='$(wslpath -w "$DIR/expected/voice_mode")'; \$env:VM_SRC='$(wslpath -w "$DIR/vm812")'; "
 fi
 TESTS_WIN=""
 for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply_windows.py \

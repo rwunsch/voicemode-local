@@ -194,9 +194,9 @@ def test_interval_setting(monkeypatch, raw, want):
 
 @pytest.fixture
 def pristine_converse(tmp_path):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine voice-mode sources, now 9.2.0)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources, now 9.2.0)")
     target = tmp_path / "converse.py"
     shutil.copyfile(Path(raw) / "converse.py", target)
     return target
@@ -326,7 +326,7 @@ def test_a_current_patch_is_quiet_on_the_second_pass(pristine_converse):
     assert again.returncode == 0 and again.stderr == ""
 
 
-@pytest.mark.skipif(not __import__("os").environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not __import__("os").environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_the_tool_description_says_to_queue_again_rather_than_stop(tmp_path):
     """Windows 2026-11-13: a Copilot chat 'released the voice channel' for another session
     and then stopped talking. The description every harness reads must say how to share
@@ -337,7 +337,7 @@ def test_the_tool_description_says_to_queue_again_rather_than_stop(tmp_path):
     import sys
     from pathlib import Path
     t = tmp_path / "converse.py"
-    shutil.copy(Path(os.environ["VM812_SRC"]) / "converse.py", t)
+    shutil.copy(Path(os.environ["VM_SRC"]) / "converse.py", t)
     patcher = Path(__file__).resolve().parent.parent / "patches" / "patch_conch_fairness.py"
     r = subprocess.run([sys.executable, str(patcher), str(t)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr

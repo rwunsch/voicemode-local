@@ -4,7 +4,7 @@ Stephan saw a transcription "in another language": Whisper guesses the language 
 recording. When the pill's language override (voice_pill_state.get_override(pid)) is set
 for this session, its ISO code goes to the STT endpoint as `language`; unset, today's
 behaviour (auto-detect, or VOICEMODE_WHISPER_LANGUAGE). Run in a stand-in package with the
-real voice_pill_state.py and voice_languages.py; applied to pristine 8.12.0 with VM812_SRC."""
+real voice_pill_state.py and voice_languages.py; applied to pristine voice-mode sources (VM_SRC)."""
 import asyncio
 import importlib
 import os
@@ -178,10 +178,10 @@ def test_idempotent_and_drift(tmp_path):
     assert r.returncode == 1 and "ANCHOR DRIFT" in r.stderr and drift.read_bytes() == before
 
 
-@pytest.mark.skipif(not os.environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not os.environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_applies_to_pristine_8_12_0(tmp_path):
     target = tmp_path / "simple_failover.py"
-    shutil.copy(Path(os.environ["VM812_SRC"]) / "simple_failover.py", target)
+    shutil.copy(Path(os.environ["VM_SRC"]) / "simple_failover.py", target)
     r = _run(target)
     assert r.returncode == 0, r.stderr
     text = target.read_text(encoding="utf-8")

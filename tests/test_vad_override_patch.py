@@ -204,9 +204,9 @@ def test_no_provider_key_text():
 # -- the real thing: pristine 8.12.0 and the whole manifest ---------------------------
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC is not set")
+        pytest.skip("VM_SRC is not set")
     return Path(raw)
 
 

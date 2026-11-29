@@ -36,11 +36,12 @@ def _shim(bindir: Path, name: str, body: str) -> None:
     p.chmod(p.stat().st_mode | stat.S_IXUSR)
 
 
-@pytest.fixture
-def staged(tmp_path):
-    raw = os.environ.get("VM812_SRC")
+@pytest.fixture(params=["VM_SRC", "VM812_SRC"])
+def staged(tmp_path, request):
+    # VM812_SRC is the old name of VM_SRC; the runner accepts either.
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine voice-mode sources, now 9.2.0)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources, now 9.2.0)")
     bindir, wintemp, log = tmp_path / "bin", tmp_path / "wintemp", tmp_path / "log"
     bindir.mkdir(), wintemp.mkdir(), log.mkdir()
     # GetTempPath answers the fake temp dir; the pytest run records the staged tree and its
@@ -52,7 +53,8 @@ def staged(tmp_path):
           'cp -r "$d" "' + str(log / "tree") + '"\n'
           'exit 0\n')
     _shim(bindir, "wslpath", 'echo "$2"\n')
-    env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", VM812_SRC=raw)
+    env = {k: v for k, v in os.environ.items() if k not in ("VM_SRC", "VM812_SRC")}
+    env.update({"PATH": f"{bindir}:{os.environ['PATH']}", request.param: raw})
     r = subprocess.run(["bash", str(RUNNER)], capture_output=True, text=True, env=env, timeout=300)
     return r, log
 
@@ -71,12 +73,12 @@ def test_the_runner_stages_every_source_and_its_linux_apply_succeeds(staged):
 
 def test_the_runner_also_runs_the_heard_tests_on_windows_with_the_sources(staged):
     # heard.py without fcntl (B2) is simulated on Linux; on Windows the same tests meet the
-    # real msvcrt. They read VM812_SRC/heard.py, so the runner passes the staged folder.
+    # real msvcrt. They read VM_SRC/heard.py, so the runner passes the staged folder.
     r, log = staged
     assert r.returncode == 0, r.stdout + r.stderr
     command = (log / "command").read_text()
     assert "test_heard_text_switch_patch.py" in command
-    assert "$env:VM812_SRC=" in command
+    assert "$env:VM_SRC=" in command
     assert (log / "tree" / "tests" / "test_heard_text_switch_patch.py").is_file()
 
 

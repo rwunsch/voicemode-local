@@ -5,7 +5,7 @@ no_ffmpeg_warning) in FELIX's order relative to ours. FELIX's third, load_scipy_
 retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1). WSL and Mac
 keep ffmpeg and patches/manifest.json, whose output must not change by one byte.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources, server.py included>
+Run with: VM_SRC=<dir holding pristine voice-mode sources, server.py included>
 """
 import json
 import os
@@ -45,13 +45,13 @@ SOURCES = {
 
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     src = Path(raw)
     for name in SOURCES.values():
         if not (src / name).is_file():
-            pytest.fail(f"VM812_SRC={src} has no {name}")
+            pytest.fail(f"VM_SRC={src} has no {name}")
     return src
 
 

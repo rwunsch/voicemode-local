@@ -19,12 +19,12 @@ MARKER = "voicemode-local audio deadline"
 
 
 def _pkg_src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     pkg = Path(raw).parent / "pkg" / "voice_mode"
     if not (pkg / "core.py").is_file():
-        pytest.fail(f"no pristine package beside VM812_SRC: {pkg}")
+        pytest.fail(f"no pristine package beside VM_SRC: {pkg}")
     return pkg
 
 

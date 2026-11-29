@@ -144,9 +144,9 @@ listed input changes, so it picks up new text by itself.
 - `tests/test_patch_trees.py`: the four trees, CRLF, and a drift case per patch.
 - `tests/test_apply_py.py`: the byte-identical check against the old `apply.sh`, the
   hard-link break, and how the manifest is handled.
-- `tests/test_apply_windows.py`, through `VM812_SRC=... tests/run_windows_transport_tests.sh`:
+- `tests/test_apply_windows.py`, through `VM_SRC=... tests/run_windows_transport_tests.sh`:
   `apply.py` under `py -3.14` on pristine copies in a temp folder (deleted afterwards).
   The output must match what Linux produced, byte for byte. LF and CRLF input are both
   tested, with and without `PYTHONUTF8`.
 
-`VM812_SRC` must also hold `server.py`, which FELIX's patches modify.
+`VM_SRC` must also hold `server.py`, which FELIX's patches modify.

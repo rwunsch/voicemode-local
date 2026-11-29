@@ -11,7 +11,7 @@ Each is applied twice: the second pass must change nothing. Then every file must
 compile, carry its markers, and name no global the pristine file does not define
 (a patch that compiles can still call a helper only another patch supplies).
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources, server.py included> pytest tests/test_patch_trees.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources, server.py included> pytest tests/test_patch_trees.py
 
 FELIX's scripts are copied verbatim into tests/fixtures/felix_patches/ from
 felix-framework aea841ffd (feat/voice-opt-in, plugins/voicemode/patches/); its
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
 FELIX = Path(__file__).resolve().parent / "fixtures" / "felix_patches"
 
-# relative path in the package -> file name in VM812_SRC
+# relative path in the package -> file name in VM_SRC
 SOURCES = {
     "control_channel.py": "control_channel.py",
     "control_socket.py": "control_socket.py",
@@ -93,13 +93,13 @@ NO_DOUBLE = "TTS NO DOUBLE SYNTHESIS (voicemode-local)"   # 2026-11-14
 
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     src = Path(raw)
     for name in SOURCES.values():
         if not (src / name).is_file():
-            pytest.fail(f"VM812_SRC={src} has no {name}")
+            pytest.fail(f"VM_SRC={src} has no {name}")
     return src
 
 

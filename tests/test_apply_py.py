@@ -6,7 +6,7 @@ with the same mode, to what apply.sh at BASELINE produced. BASELINE is the last
 commit before apply.py existed; its patches/ directory is taken from git, so the
 comparison is computed, not read from a stored answer.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_apply_py.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_apply_py.py
 """
 import io
 import json
@@ -48,9 +48,9 @@ SOURCES = {
 
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     return Path(raw)
 
 

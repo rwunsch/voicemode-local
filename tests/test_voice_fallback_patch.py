@@ -1,6 +1,6 @@
 """patches/patch_voice_fallback.py: the wrappers it appends to simple_failover.py and
 tools/converse.py, run in a small stand-in package (any package name: the wrappers import
-relatively), and its application to pristine voice-mode 8.12.0 (VM812_SRC)."""
+relatively), and its application to pristine voice-mode sources (VM_SRC)."""
 import asyncio
 import importlib
 import json
@@ -174,9 +174,9 @@ def test_crlf_is_kept(tmp_path):
     assert b"\n" not in data.replace(b"\r\n", b"")
 
 
-@pytest.mark.skipif(not os.environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not os.environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_applies_to_pristine_8_12_0_through_apply_py(tmp_path):
-    src = Path(os.environ["VM812_SRC"])
+    src = Path(os.environ["VM_SRC"])
     pkg = tmp_path / "voice_mode"
     (pkg / "tools").mkdir(parents=True)
     for name in ("control_channel.py", "control_socket.py", "core.py", "simple_failover.py", "streaming.py",
@@ -209,9 +209,9 @@ PROFILE_STUBS = {
 
 
 def _src920():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 9.2.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine 9.2.0 sources)")
     src = Path(raw)
     if not (src / "voice_profiles.py").is_file():
         pytest.skip(f"{src} has no voice_profiles.py: not voice-mode 9.x")

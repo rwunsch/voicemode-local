@@ -136,10 +136,10 @@ def test_the_settings_pass_the_env_allowlist():
         assert name in PATCHER.read_text(encoding="utf-8")
 
 
-@pytest.mark.skipif(not os.environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not os.environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_applies_to_pristine_8_12_0_both_docstrings(tmp_path):
     target = tmp_path / "converse.py"
-    shutil.copy(Path(os.environ["VM812_SRC"]) / "converse.py", target)
+    shutil.copy(Path(os.environ["VM_SRC"]) / "converse.py", target)
     assert _run(target).returncode == 0
     text = target.read_text(encoding="utf-8")
     assert text.count("@_vml_echo_labels\n") == 2

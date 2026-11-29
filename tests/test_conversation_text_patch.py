@@ -1,4 +1,4 @@
-"""patches/patch_conversation_text.py against pristine voice-mode 9.2.0 (VM812_SRC's package).
+"""patches/patch_conversation_text.py against pristine voice-mode 9.2.0 (VM_SRC's package).
 
 VOICEMODE_SAVE_CONVERSATION_TEXT=false stops voice-mode storing what was said and heard:
   - conversation_logger writes no exchanges_<date>.jsonl (callers still get None back);
@@ -9,7 +9,7 @@ Unset (the default), every store is byte-for-byte what pristine voice-mode write
 9.x's heard log has the same switch through patch_heard_text_switch.py (its own tests).
 
 Each case runs in a child process with its own HOME and base dir, against the full pristine
-package (VM812_SRC/../pkg/voice_mode) and the same package after patches/apply.py.
+package (VM_SRC/../pkg/voice_mode) and the same package after patches/apply.py.
 """
 import json
 import os
@@ -29,12 +29,12 @@ TARGETS = ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"
 
 
 def _pkg_src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     pkg = Path(raw).parent / "pkg" / "voice_mode"
     if not (pkg / "conversation_logger.py").is_file():
-        pytest.fail(f"no pristine package beside VM812_SRC: {pkg}")
+        pytest.fail(f"no pristine package beside VM_SRC: {pkg}")
     return pkg
 
 

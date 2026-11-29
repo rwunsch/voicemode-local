@@ -1,6 +1,6 @@
 """patch_control_transport on pristine 9.2.0 control_socket.py.
 
-Run with: VM812_SRC=<dir holding pristine 9.2.0 sources> pytest tests/test_control_transport_patch.py
+Run with: VM_SRC=<dir holding pristine 9.2.0 sources> pytest tests/test_control_transport_patch.py
 
 The patched control_socket.py is executed for real against a stub voice_mode
 package (stub config and history buffer, the real 9.2.0 control_channel, the
@@ -28,9 +28,9 @@ MARKER = "voicemode-local control transport"
 
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     return Path(raw)
 
 
