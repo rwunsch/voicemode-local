@@ -498,8 +498,9 @@ VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0>
 
 - **No ffmpeg natively.** voice-mode 8.12 refuses `converse` without ffmpeg. Native setup
   therefore applies `patches/manifest.windows.json` (`apply.py --native-windows`): our list
-  plus FELIX's `patch_no_ffmpeg_gate.py`, `patch_no_ffmpeg_warning.py` and
-  `patch_load_scipy_early.py`, in FELIX's place right after `patch_simple_failover.py`. They are copied from
+  plus FELIX's `patch_no_ffmpeg_gate.py` and `patch_no_ffmpeg_warning.py`, in FELIX's place right
+  after `patch_simple_failover.py` (FELIX's `patch_load_scipy_early.py` was retired for 9.2.0:
+  upstream VM-2254 imports scipy early itself). They are copied from
   aea841ffd and changed only to keep CRLF. WSL and Mac keep ffmpeg and `manifest.json`;
   `tests/test_native_manifest.py` checks that their output is byte-identical to d30ec68.
   The Windows test strips every ffmpeg/ffprobe folder from PATH.

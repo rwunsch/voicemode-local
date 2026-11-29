@@ -153,7 +153,7 @@ def test_setup_installs_and_selects_a_patched_runtime(install, monkeypatch):
         assert (package / name).is_file(), name
     assert (runtime / "services" / "whisper" / "whisper-server.exe").is_file()
     converse = (package / "tools" / "converse.py").read_text(encoding="utf-8")
-    assert "FELIX: NO FFMPEG" in converse and "FELIX: LOAD SCIPY EARLY" in converse
+    assert "FELIX: NO FFMPEG" in converse
     assert "FELIX: NO FFMPEG WARNING" in (package / "server.py").read_text(encoding="utf-8")
     assert (runtime / "services" / "kokoro-onnx-server.py").is_file()
     # The whisper build this machine's choice gives (auto: CUDA with an NVIDIA GPU), recorded, and

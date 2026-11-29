@@ -613,7 +613,7 @@ def test_runtime_inputs_cover_lock_servers_and_every_patch(vn):
     listed = {f"patches/{s.get('patch') or s.get('copy')}" for s in manifest["steps"]}
     assert {"scripts/windows/dependencies.json", "scripts/windows/requirements.lock",
             "kokoro-onnx-server.py", "patches/apply.py", "patches/manifest.windows.json",
-            "patches/patch_no_ffmpeg_gate.py", "patches/patch_load_scipy_early.py"} <= names
+            "patches/patch_no_ffmpeg_gate.py", "patches/patch_no_ffmpeg_warning.py"} <= names
     assert listed <= names
     data, digest = vn.manifest()
     assert re.fullmatch(r"[0-9a-f]{64}", digest)

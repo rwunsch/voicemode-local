@@ -1,7 +1,8 @@
 """The native Windows patch list: patches/manifest.windows.json, `apply.py --native-windows`.
 
-Native Windows has no ffmpeg, so it adds FELIX's three patches (no_ffmpeg_gate,
-no_ffmpeg_warning, load_scipy_early) in FELIX's order relative to ours. WSL and Mac
+Native Windows has no ffmpeg, so it adds FELIX's no-ffmpeg patches (no_ffmpeg_gate,
+no_ffmpeg_warning) in FELIX's order relative to ours. FELIX's third, load_scipy_early, was
+retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1). WSL and Mac
 keep ffmpeg and patches/manifest.json, whose output must not change by one byte.
 
 Run with: VM812_SRC=<dir holding pristine 8.12.0 sources, server.py included>
@@ -22,6 +23,10 @@ REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
 BEFORE = "d30ec68"  # the last commit before the native list existed
 FELIX_THREE = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py", "patch_load_scipy_early.py"]
+# The two of FELIX's three we still carry. load_scipy_early was retired for 9.2.0, whose
+# record_audio_with_silence_detection imports scipy.signal before the stream opens (VM-2254,
+# tools/converse.py:1475); FELIX's own copy stays in tests/fixtures/felix_patches/.
+FELIX_OURS = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py"]
 # Ours, native only: Windows cannot delete an open temp file (WinError 32). Runs last.
 NATIVE_OURS = ["patch_windows_tempfile.py", "patch_native_client_folder.py"]
 SOURCES = {
@@ -216,48 +221,27 @@ def test_default_output_is_byte_identical_to_before(tmp_path):
     assert "FELIX: NO FFMPEG" not in (now / "tools/converse.py").read_text(encoding="utf-8")
 
 
-def test_default_manifest_loads_scipy_before_recording(tmp_path):
-    """2026-11-17: the recording loop imports scipy.signal on its first chunk, with the 5 s
-    stall backstop already running; a cold import took 6.5 s and ended the turn after one
-    chunk. WSL/Linux/Mac need the same early import native Windows already had."""
-    names = [s.get("patch") or s.get("copy") for s in _steps("manifest.json")]
-    assert names.count("patch_load_scipy_early.py") == 1
-    assert names.index("patch_simple_failover.py") < names.index("patch_load_scipy_early.py") \
-        < names.index("patch_session_name.py")
-    pkg = _tree(tmp_path)
-    _apply(PATCHES / "apply.py", pkg)
-    once = _files(pkg)
-    assert b"FELIX: LOAD SCIPY EARLY" in once["tools/converse.py"]
-    assert b"FELIX: NO FFMPEG" not in once["tools/converse.py"]   # ffmpeg stays on WSL/Mac
-    _apply(PATCHES / "apply.py", pkg)
-    assert _files(pkg) == once   # idempotent
-
-
 # -- native Windows ---------------------------------------------------------
 
 def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     default, native = _steps("manifest.json"), _steps("manifest.windows.json")
-    added = [s for s in native if s.get("patch") in FELIX_THREE]
-    assert [s["patch"] for s in added] == FELIX_THREE
+    added = [s for s in native if s.get("patch") in FELIX_OURS]
+    assert [s["patch"] for s in added] == FELIX_OURS
     ours = [s for s in native if s.get("patch") in NATIVE_OURS]
     assert native[-len(ours):] == ours and [s["patch"] for s in ours] == NATIVE_OURS
     assert ours[0]["targets"] == ["core.py", "streaming.py"]
     assert ours[1]["targets"] == ["tools/converse.py"]
     # The provider-keys step is deliberately default-only (FELIX never sets a provider key).
-    # Likewise load_scipy_early: the default list now has it too (2026-11-17), right after
-    # simple_failover; native keeps FELIX's own position for it (third of its three), and the
-    # patch is idempotent, so the two lists agree on the result.
     assert [s for s in native if s not in added and s not in ours] == \
-        [s for s in default if s.get("patch") not in ("patch_env_provider_keys.py", "patch_load_scipy_early.py")]
+        [s for s in default if s.get("patch") != "patch_env_provider_keys.py"]
     # FELIX's order: listen_overrun, simple_failover, then its three (turns_playback_stop
     # stood between the first two until it was retired for 9.2.0).
     names = [s.get("patch") or s.get("copy") for s in native]
     at = names.index("patch_simple_failover.py")
-    assert names[at + 1:at + 4] == FELIX_THREE
+    assert names[at + 1:at + 3] == FELIX_OURS
     targets = {s["patch"]: s["targets"] for s in added}
     assert targets == {"patch_no_ffmpeg_gate.py": ["tools/converse.py"],
-                       "patch_no_ffmpeg_warning.py": ["server.py"],
-                       "patch_load_scipy_early.py": ["tools/converse.py"]}
+                       "patch_no_ffmpeg_warning.py": ["server.py"]}
     unshare = json.loads((PATCHES / "manifest.windows.json").read_text(encoding="utf-8"))["unshare"]
     assert "server.py" in unshare
 
@@ -270,7 +254,7 @@ def test_native_list_applies_cleanly_and_is_idempotent(tmp_path, crlf):
     _apply(PATCHES / "apply.py", pkg, "--native-windows")
     assert _files(pkg) == once
     converse = once["tools/converse.py"].decode("utf-8")
-    assert "FELIX: NO FFMPEG" in converse and "FELIX: LOAD SCIPY EARLY" in converse
+    assert "FELIX: NO FFMPEG" in converse and "FELIX: LOAD SCIPY EARLY" not in converse
     assert "FELIX: NO FFMPEG WARNING" in once["server.py"].decode("utf-8")
     assert "VML: WINDOWS TEMPFILE" in once["core.py"].decode("utf-8")
     assert "VML: WINDOWS TEMPFILE" in once["streaming.py"].decode("utf-8")
@@ -297,8 +281,7 @@ def test_native_output_differs_from_default_only_by_felixs_three_and_the_tempfil
 
 
 @pytest.mark.parametrize("script,rel", [("patch_no_ffmpeg_gate.py", "tools/converse.py"),
-                                        ("patch_no_ffmpeg_warning.py", "server.py"),
-                                        ("patch_load_scipy_early.py", "tools/converse.py")])
+                                        ("patch_no_ffmpeg_warning.py", "server.py")])
 def test_our_copies_keep_crlf(tmp_path, script, rel):
     """The case test_patch_trees marks xfail for FELIX's own scripts, which write LF."""
     pkg = _tree(tmp_path, crlf=True)
@@ -309,7 +292,7 @@ def test_our_copies_keep_crlf(tmp_path, script, rel):
 
 
 def test_our_copies_record_provenance():
-    for name in FELIX_THREE:
+    for name in FELIX_OURS:
         text = (PATCHES / name).read_text(encoding="utf-8")
         assert "felix-framework" in text and "aea841ffd" in text, name
 
@@ -357,7 +340,7 @@ def test_ffmpeg_check_passes_without_ffmpeg_on_path_natively(tmp_path, monkeypat
     assert available is False and result == "passed"
 
 
-@pytest.mark.parametrize("name", FELIX_THREE)
+@pytest.mark.parametrize("name", FELIX_OURS)
 def test_our_copies_fail_loudly_on_drift_and_write_nothing(tmp_path, name):
     target = tmp_path / "target.py"
     target.write_bytes(b"x = 1\r\n")

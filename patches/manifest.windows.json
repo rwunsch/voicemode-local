@@ -1,5 +1,5 @@
 {
-  "_about": "Native Windows only: manifest.json's steps with FELIX's three no-ffmpeg / scipy patches added in FELIX's place, after simple_failover (felix-framework aea841ffd dependencies.json order). Native Windows has no ffmpeg; WSL and Mac keep it and use manifest.json. Selected by apply.py --native-windows. tests/test_native_manifest.py keeps the two lists in step.",
+  "_about": "Native Windows only: manifest.json's steps with FELIX's two no-ffmpeg patches added in FELIX's place (its third, load_scipy_early, retired for 9.2.0: upstream VM-2254 imports scipy early itself), after simple_failover (felix-framework aea841ffd dependencies.json order). Native Windows has no ffmpeg; WSL and Mac keep it and use manifest.json. Selected by apply.py --native-windows. tests/test_native_manifest.py keeps the two lists in step.",
   "unshare": [
     "tools/converse.py",
     "simple_failover.py",
@@ -19,7 +19,6 @@
     {"patch": "patch_simple_failover.py", "targets": ["simple_failover.py"], "why": "no silent OpenAI voice swap; configurable STT timeout"},
     {"patch": "patch_no_ffmpeg_gate.py", "targets": ["tools/converse.py"], "why": "converse runs without ffmpeg (WAV only)"},
     {"patch": "patch_no_ffmpeg_warning.py", "targets": ["server.py"], "why": "no false 'voice will fail' warning without ffmpeg"},
-    {"patch": "patch_load_scipy_early.py", "targets": ["tools/converse.py"], "why": "import scipy.signal at start, not mid-recording (voicemode#545)"},
     {"patch": "patch_session_name.py", "targets": ["tools/converse.py"], "why": "a distinguishable session name in the conch"},
     {"patch": "patch_control_hold.py", "targets": ["control_channel.py"], "why": "push-to-talk hold_start/hold_end commands"},
     {"patch": "patch_converse_hold.py", "targets": ["tools/converse.py"], "why": "push-to-talk hold in the recording loop"},
