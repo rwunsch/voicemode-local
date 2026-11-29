@@ -180,7 +180,13 @@
       tray.hidden = !view.menu.tray.visible;
       if (panel === "settings") {
         setText($("orbVoiceFor"), voices.session ? "Voice for " + voices.session : "");
-        rendered.pid = voices.pid;   // the session this menu shows: its picks name it
+        if (voices.pid !== rendered.pid && (lang.open || voice.open)) {
+          // The floor moved under an open list (as classic, app.js): let go of it. Its pid
+          // stays this render, so a pick landing late names the old chat and the backend drops it.
+          lang.open = voice.open = false;
+        } else {
+          rendered.pid = voices.pid;   // the session this menu shows: its picks name it
+        }
         picker(lang, vm.languages.map(function (l) { return { id: l, label: l }; }), voices.language, "language");
         picker(voice, voices.items, voices.current, "voice");
         lang.disabled = voice.disabled = !vm.pickersEnabled;
