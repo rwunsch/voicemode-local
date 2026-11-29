@@ -116,7 +116,7 @@ The marker makes a patch idempotent, but it also means a patch whose text change
 needs pristine files again:
 
 ```bash
-uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==8.12.0"
+uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==9.2.0"
 ./patches/apply.sh
 ```
 

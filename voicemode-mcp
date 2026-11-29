@@ -132,7 +132,7 @@ ensure_ptt_listener
 # VOICEMODE_PILL=true (macOS, WSL and native Windows alike); the launcher no longer does.
 
 # --- Our tools: voice_stop and voice_barge -----------------------------------
-# With no tool setting, upstream 8.12 loads only converse and service
+# With no tool setting, upstream (8.12 and 9.2) loads only converse and service
 # (tools/__init__.py), which hides voice_stop and voice_barge. voice_stop is how a
 # session leaves the pill at once (else only when this server exits). Same rule as
 # the native launcher (voicemode_native.tool_selection): with no tool setting in the

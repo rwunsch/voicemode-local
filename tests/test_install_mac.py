@@ -474,7 +474,7 @@ def test_installs_the_readme_packages_with_the_pinned_voice_mode(tmp_path):
         assert p in brew
     assert any("venv" in c and "--python 3.12" in c for c in b.calls("uv"))
     pip = " ".join(b.calls("uv pip install"))
-    for p in ("voice-mode==8.12.0", "kokoro-onnx", "soundfile", "numpy", "piper-tts", "pynput"):
+    for p in ("voice-mode==9.2.0", "kokoro-onnx", "soundfile", "numpy", "piper-tts", "pynput"):
         assert p in pip, p
     assert b.calls("apply")
 

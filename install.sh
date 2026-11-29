@@ -272,7 +272,7 @@ if [ ! -d "$VENV_DIR" ]; then
 fi
 # Pinned: our patch anchors (patches/*.py, see patches/apply.sh)
 # target this exact upstream version. Bump deliberately and re-verify the anchors.
-VOICE_MODE_VERSION="8.12.0"
+VOICE_MODE_VERSION="9.2.0"
 echo "  Installing voice-mode==$VOICE_MODE_VERSION into local venv..."
 # --reinstall-package: patches are never re-applied over an older patch set (apply.py refuses),
 # so an update must start from pristine voice-mode even when the version is unchanged.

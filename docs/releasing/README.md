@@ -55,7 +55,7 @@ by another session does not count.
 6. **Apply locally.** Reinstall pristine voice-mode, then patch it. A plain apply on an
    already patched venv keeps old patch text (see `docs/patching/README.md`):
    ```bash
-   uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==8.12.0"
+   uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==9.2.0"
    ./patches/apply.sh
    ```
    Then check that the release's own markers are in
