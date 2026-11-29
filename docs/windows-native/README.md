@@ -409,13 +409,16 @@ not only passed, because every launch reads it too). The setting is part of the 
 changing it makes the runtime out of date until setup runs. There is one lock for both: with Piper
 off the piper-tts wheel is still installed (about 34 MB download), unused.
 
-**Not verified on Windows** (2026-11-29, written on Linux): that the win_amd64 wheel loads its
-bundled espeak-ng there, the setup check, the service under the voice host, and the time Piper
-needs before `/health` answers (it loads and warms up the default voice first; on Linux the warm-up
-took 4.9 s, n=1). On Linux the setup check passed with the real wheel and both models (n=1), and
-`piper-proxy.py` with the runtime's arguments answered `/health`, listed the two voices, spoke
-`p_de_eva` (200, 55,340 bytes) and refused a voice not in the file with 404 (n=1).
-`tests/test_voicemode_native_windows.py` checks the install and a German request on Windows.
+**Run on Windows** (2026-11-29, Hyper-V VM, Windows 10.0.26200, Python 3.12.10, no GPU, n=1 each,
+by FELIX-voice, at 8b19c9f; 853303b differs only in a WSL-mode install.ps1 line and a Linux test):
+`setup --no-questions` exit 0 in 209 s, with Kokoro and both Piper voices synthesised in memory
+(thorsten 22,050 Hz, eva 16,000 Hz); `serve` started Piper on 127.0.0.1:28900 and `/health` answered
+after 14 s, listing p_de_thorsten and p_de_eva; `VOICEMODE_TTS_BASE_URLS` was Kokoro's 28880, then
+28900; a p_de_thorsten request returned a 88,652-byte WAV in 1.04 s; `status` printed
+`Piper TTS: on (p_de_thorsten, p_de_eva)`. With `VOICEMODE_NATIVE_PIPER=false` setup (119 s) left only
+28880 and 22022 and a Kokoro-only TTS list. `tests/test_voicemode_native_windows.py`: 11 passed,
+4 skipped (no nvidia-smi; no whisper files in `VML_MODEL_SOURCE`). The install used 1.25 GB. Not yet:
+heard by a person, or run through a real MCP client.
 
 ## How to recreate
 
