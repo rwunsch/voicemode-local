@@ -32,6 +32,7 @@ def tool(monkeypatch, tmp_path):
     spec.loader.exec_module(st)
     monkeypatch.setattr(st, "upstream_home", lambda: tmp_path / ".voicemode")
     monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in POOL.items()})
+    monkeypatch.setattr(st, "install_dirs", lambda: [], raising=False)   # no model folders: as before
 
     tools = []
     server = types.ModuleType("voice_mode.server")
@@ -176,6 +177,25 @@ def test_random_is_not_asked_about_again(tool, others):
     st.register_session(ME, "demo", "af_sky")
     run(mod.voice_session_voice("random"))
     assert "voice_session_voice" not in st.result_note(ME)
+
+
+def test_random_never_picks_a_voice_the_pill_hides(tool, monkeypatch, tmp_path):
+    """dm_martin without the German Kokoro model fails on every server: the pill hides it,
+    and the tool's random pick and its free-voice list leave it out too."""
+    mod, st, _, _ = tool
+    d = tmp_path / "install" / "models" / "kokoro"
+    d.mkdir(parents=True)
+    (d / "kokoro-v1.0.onnx").write_bytes(b"x")
+    monkeypatch.setattr(st, "install_dirs", lambda: [tmp_path / "install"])
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", "http://127.0.0.1:8880/v1,http://127.0.0.1:8881/v1")
+    monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {"German": ["dm_martin", "p_de_thorsten", "p_de_eva"]})
+    st.register_session(ME, "demo", "p_de_thorsten")
+    st.set_override(ME, "p_de_thorsten", "German")
+    status = run(mod.voice_session_voice("status"))
+    assert "dm_martin" not in status and "p_de_eva" in status
+    for _ in range(20):
+        run(mod.voice_session_voice("random"))
+        assert st.get_override(ME)["voice"] != "dm_martin"
 
 
 def test_an_installed_voice_of_the_language_is_set(tool):

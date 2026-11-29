@@ -195,28 +195,18 @@ def voice_language(voice) -> str:
     return language_from_id(voice) or "English"
 
 
-LANGUAGES_SETTING = "VOICEMODE_PILL_LANGUAGES"   # e.g. "English" or "English,German"
-PIPER_PORT = ":8881"                             # piper-proxy, which serves p_de_* (voicemode-switch)
-KOKORO_MODEL = Path("models/kokoro/kokoro-v1.0.onnx")
-GERMAN_MODEL = (Path("models/kokoro-de-martin/kokoro-martin.onnx"),   # kokoro-onnx-server.py:
-                Path("models/kokoro-de-martin/voices-martin.npz"))    # <model-dir>-de-martin
+# The filter of which voices can speak here lives in voice_pill_state (the voice server picks
+# per-chat voices with it too, and never imports this module); these names stay for callers.
+LANGUAGES_SETTING = st.LANGUAGES_SETTING         # e.g. "English" or "English,German"
+PIPER_PORT = st.PIPER_PORT                       # piper-proxy, which serves p_de_* (voicemode-switch)
+KOKORO_MODEL = st.KOKORO_MODEL
+GERMAN_MODEL = st.GERMAN_MODEL
+listed_languages = st.listed_languages
 
 
 def _install_dirs():
-    """Folders that may hold models/kokoro: the install this backend runs from (a repo
-    checkout, or a native runtime whose .venv runs it), and the repo beside voicemode-switch."""
-    dirs = [Path(sys.prefix).parent, Path(__file__).resolve().parent.parent,
-            st.default_switch().parent]
-    return list(dict.fromkeys(dirs))
-
-
-def listed_languages(home=None):
-    """The languages VOICEMODE_PILL_LANGUAGES names, lower-cased (a comma list of the names
-    the pill shows: English, German, Spanish ...), or None when it is unset or blank."""
-    raw = (st.setting(LANGUAGES_SETTING, "", home) or "").strip()
-    if not raw:
-        return None
-    return [x.strip().lower() for x in raw.split(",") if x.strip()]
+    """Folders that may hold models/kokoro (voice_pill_state.install_dirs)."""
+    return st.install_dirs()
 
 
 def german_available(home=None) -> bool:
@@ -244,38 +234,13 @@ def german_available(home=None) -> bool:
     return not found_english
 
 
-GERMAN_VOICES = ("dm_martin", "p_de_thorsten", "p_de_eva")
+GERMAN_VOICES = st.GERMAN_VOICES
 
 
 def german_voices(home=None) -> list:
-    """The German voices that can speak here, for the pill's voice list (2026-11-16: dm_martin
-    was offered with Piper in the chain but no German Kokoro model, and failed on every server).
-    dm_martin needs the German Kokoro model; p_de_* need Piper in the TTS chain or a configured
-    p_de_* voice. With no evidence either way, all are offered, as before: a wrong no hides a
-    working voice."""
-    kokoro_german = None   # True: model found; False: English Kokoro found without it
-    for d in _install_dirs():
-        try:
-            if all((d / f).is_file() for f in GERMAN_MODEL):
-                kokoro_german = True
-                break
-            if (d / KOKORO_MODEL).is_file():
-                kokoro_german = False
-        except OSError:
-            continue
-    configured = []
-    for name in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE"):
-        configured += [v.strip() for v in (st.setting(name, "", home) or "").split(",")]
-    piper = (PIPER_PORT in (st.setting("VOICEMODE_TTS_BASE_URLS", "", home) or "")
-             or any(v.startswith("p_de_") for v in configured))
-    if kokoro_german is None and not piper:
-        return list(GERMAN_VOICES)
-    out = []
-    if kokoro_german is not False or "dm_martin" in configured:
-        out.append("dm_martin")
-    if piper:
-        out += ["p_de_thorsten", "p_de_eva"]
-    return out
+    """The German voices that can speak here, for the pill's voice list
+    (voice_pill_state.german_voices, in this backend's install folders)."""
+    return st.german_voices(home, _install_dirs())
 
 
 # -- every local voice, by language (2026-11-16) -----------------------------------------
@@ -284,7 +249,7 @@ def german_voices(home=None) -> list:
 # language_name}]}, Kokoro-FastAPI {"voices": [ids]}. Choosing any language already works:
 # voice_pill_state.language_note tells the model to write in it.
 
-EXPERIMENTAL_LANGUAGES = ("Japanese", "Chinese")   # Kokoro ja / zh: espeak-only phonemising, 2026-11-17
+EXPERIMENTAL_LANGUAGES = st.EXPERIMENTAL_LANGUAGES   # Kokoro ja / zh: espeak-only phonemising, 2026-11-17
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 VOICES_TIMEOUT_S = 1.0
 VOICES_CACHE_S = 60.0          # the snapshot loop runs every 0.25-1 s: do not ask every tick
@@ -321,33 +286,8 @@ def _local_voice_urls(raw):
     return [u + "/audio/voices" for u in _local_base_urls(raw)]
 
 
-def _id_quality(voice):
-    """A voice's quality from its id alone, for servers that say nothing: Kokoro's j (Japanese)
-    and z (Chinese) voices are experimental (2026-11-17, round trips n=1); Piper's p_<code>_
-    voices and every other Kokoro voice are good."""
-    if not isinstance(voice, str) or voice.startswith("p_"):
-        return "good"
-    return "experimental" if language_from_id(voice) in EXPERIMENTAL_LANGUAGES else "good"
-
-
-def _voice_entries(body):
-    """[(voice id, language, quality)] from either answer shape; anything else gives nothing.
-    quality is the server's own "quality" when it is "experimental", else classed by the id
-    when the server gave none; an unknown value counts as good."""
-    out = []
-    if isinstance(body, dict) and isinstance(body.get("data"), list):
-        for item in body["data"]:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                continue
-            name = item.get("language_name")
-            lang = name if isinstance(name, str) and name else language_from_id(item["id"])
-            said = item.get("quality")
-            quality = ("experimental" if said == "experimental" else "good") if isinstance(said, str) \
-                else _id_quality(item["id"])
-            out.append((item["id"], lang, quality))
-    elif isinstance(body, dict) and isinstance(body.get("voices"), list):
-        out = [(v, language_from_id(v), _id_quality(v)) for v in body["voices"] if isinstance(v, str)]
-    return [(v, lang, q) for v, lang, q in out if lang]
+_id_quality = st.id_quality          # shared with the voice server (voice_pill_state)
+_voice_entries = st.voice_entries
 
 
 def _ask_servers(raw):
@@ -423,19 +363,8 @@ def voices_by_language(home=None, wait=True) -> dict:
                 _start_refresh(raw)
         if hit is None:
             return {}
-        allowed = set(german_voices(home))
-        listed = listed_languages(home)   # VOICEMODE_PILL_LANGUAGES: only these, when set
-        out = {}
         by_lang, experimental = hit[1]
-        for lang, ids in by_lang.items():
-            if listed is not None and lang.lower() not in listed:
-                continue
-            opted_in = listed is not None and lang.lower() in listed   # naming a language opts in
-            keep = [v for v in ids if (v not in GERMAN_VOICES or v in allowed)
-                    and (opted_in or v not in experimental)]
-            if keep:
-                out[lang] = keep
-        return out
+        return st.speakable(by_lang, experimental, home, _install_dirs())   # the shared filter
     except Exception:  # noqa: BLE001 - a broken list hides the menus, never the pill
         return {}
 

@@ -26,7 +26,7 @@ Labels: `label` is the resolved name, including the override.
 
 ## Commands (pill → backend), additions
 - `{"cmd": "set_voice", "voice": <id>}` and `{"cmd": "set_language", "language": <name>}`: unchanged; act on the floor's session.
-- NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language. A no-op when there is none.
+- NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language, among the voices the pill shows (never one it hides, such as dm_martin without its model). A no-op when there is none.
 
 ## MCP tools (registered in voice_barge_tool, so FELIX's VOICEMODE_TOOLS_ENABLED needs no change)
 - `voice_session_voice(action: "status" | "random" | <voice id>)`: the calling session's voice.

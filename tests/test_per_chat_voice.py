@@ -46,6 +46,7 @@ def base(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "capture_backend", lambda: None)   # no barge note
     monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in POOL.items()})
     monkeypatch.setattr(st, "autostart_hook", lambda b: None)
+    monkeypatch.setattr(st, "install_dirs", lambda: [], raising=False)   # no model folders: as before
     st._KEPT_NOTES.clear()
     return tmp_path / "pill"
 
@@ -337,3 +338,86 @@ def test_a_corrupt_last_speaker_file_names_the_session(base):
     assert st.name_prefix(ME, base) == "demo: "
     st.mark_spoken(ME, base)
     assert st.name_prefix(ME, base) == ""
+
+
+# -- only voices that can speak here are picked (the pill's filter, 2026-11-29) ---------------
+
+def _models(tmp_path, german):
+    """An install folder with the English Kokoro model, and the German one when german."""
+    d = tmp_path / "install"
+    (d / "models" / "kokoro").mkdir(parents=True, exist_ok=True)
+    (d / "models" / "kokoro" / "kokoro-v1.0.onnx").write_bytes(b"x")
+    if german:
+        (d / "models" / "kokoro-de-martin").mkdir(parents=True, exist_ok=True)
+        for name in ("kokoro-martin.onnx", "voices-martin.npz"):
+            (d / "models" / "kokoro-de-martin" / name).write_bytes(b"x")
+    return [d]
+
+
+def _candidates(monkeypatch):
+    """Every list pick_voice chooses from, in order."""
+    seen = []
+
+    def choice(seq):
+        seen.append(list(seq))
+        return list(seq)[0]
+    monkeypatch.setattr(st.random, "choice", choice)
+    return seen
+
+
+GERMAN_POOL = {"English": ["af_sky", "am_puck"], "German": ["dm_martin", "p_de_thorsten", "p_de_eva"],
+               "Japanese": ["jf_alpha", "jm_kumo"]}
+
+
+@pytest.fixture
+def german_pool(base, monkeypatch):
+    monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in GERMAN_POOL.items()})
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", "http://127.0.0.1:8880/v1,http://127.0.0.1:8881/v1")
+    return base
+
+
+def test_no_german_model_no_dm_martin_for_a_new_session(german_pool, others, monkeypatch, tmp_path):
+    monkeypatch.setattr(st, "install_dirs", lambda: _models(tmp_path, german=False), raising=False)
+    seen = _candidates(monkeypatch)
+    enter(ME, "af_sky", german_pool)
+    (b,) = others(1)
+    enter(b, "p_de_thorsten", german_pool)
+    assert seen and all("dm_martin" not in s for s in seen)
+    assert st.get_override(b, german_pool)["voice"] in ("p_de_thorsten", "p_de_eva")
+
+
+def test_with_the_german_model_dm_martin_can_be_picked(german_pool, others, monkeypatch, tmp_path):
+    monkeypatch.setattr(st, "install_dirs", lambda: _models(tmp_path, german=True), raising=False)
+    seen = _candidates(monkeypatch)
+    enter(ME, "af_sky", german_pool)
+    (b,) = others(1)
+    enter(b, "p_de_thorsten", german_pool)
+    assert any("dm_martin" in s for s in seen)
+    assert st.get_override(b, german_pool)["voice"] == "dm_martin"
+
+
+def test_no_german_model_no_dm_martin_on_reroll(german_pool, others, monkeypatch, tmp_path):
+    monkeypatch.setattr(st, "install_dirs", lambda: _models(tmp_path, german=False), raising=False)
+    st.register_session(ME, "demo", "p_de_thorsten", german_pool)
+    seen = _candidates(monkeypatch)
+    assert st.reroll_voice(ME, german_pool) == "p_de_eva"
+    assert all("dm_martin" not in s for s in seen)
+
+
+def test_experimental_voices_are_not_assigned_unless_allowed(german_pool, others, monkeypatch):
+    enter(ME, "af_sky", german_pool)
+    (b,) = others(1)
+    enter(b, "jf_alpha", german_pool)                # Japanese: hidden in the pill by default
+    assert st.get_override(b, german_pool) == {}
+    monkeypatch.setenv("VOICEMODE_PILL_LANGUAGES", "English,Japanese")    # naming it opts in
+    (c,) = others(1)
+    enter(c, "jf_alpha", german_pool)
+    assert st.get_override(c, german_pool)["voice"] == "jm_kumo"
+
+
+def test_the_pool_listing_is_not_filtered(german_pool, monkeypatch, tmp_path):
+    """voice_pool stays every installed voice (an explicit choice is checked against it);
+    speakable_pool is what random picks draw from."""
+    monkeypatch.setattr(st, "install_dirs", lambda: _models(tmp_path, german=False), raising=False)
+    assert "dm_martin" in st.voice_pool()["German"]
+    assert st.speakable_pool() == {"English": ["af_sky", "am_puck"], "German": ["p_de_thorsten", "p_de_eva"]}
