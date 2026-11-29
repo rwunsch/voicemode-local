@@ -679,3 +679,64 @@ call, no restart; both settings come from the environment, else voicemode.env.
   `VOICEMODE_PILL_REMEMBER_LAST=false`, which also stops remembering for the voice.
 
 Not checked on a real Mac or Windows run yet; the tests use fake state folders.
+
+## Per-chat voices and names (2026-11-29)
+
+Decided by Robert; the contract with the pill window is `per-chat-interface.md` beside this file.
+`VOICEMODE_VOICE_PER_CHAT` (environment, else voicemode.env; default true; false/0/no/off = one
+voice for all and no spoken names, as before).
+
+**How a session gets its voice** (`voice_pill_state.assign_voice`, at the session's first turn,
+before its voice is resolved):
+- The first live session keeps the default voice, or the pill's remembered last pick.
+- Every new session (another session is live) gets a random voice of its language that no
+  other live session uses (each one's override, else the voice of its last turn). Its language
+  is that of its choice in force (override, else the last pick), else of the voice it was called
+  with. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
+  (127.0.0.1 / localhost, `/audio/voices`, kept 60 s): never a cloud voice.
+- A language with one installed voice gets that voice. With every voice taken, a random one of
+  the language (two sessions then share a voice). No local voice of the language: nothing is
+  assigned, as before.
+- The pick is kept as the session's override, marked `assigned: random`. A voice the user
+  chooses (pill or `voice_session_voice`) overwrites it and is kept. A directory lock
+  (`<pill dir>/voice_pick.lock`, waits at most 1 s) keeps two sessions starting together off the
+  same free voice.
+- The voice follows the language, as before: a caller voice of the session's language is
+  replaced by the session's voice; one of another language is kept for that turn.
+
+**The one-time question.** The first converse result after a random assignment carries one line
+naming the voice and asking the model to ask the user whether it is good or another random one
+should be picked (`voice_session_voice`). Once per session (a marker in `<pill dir>/voice_asked/`
+holding the session's start, like the barge notice); not for a one-voice language, not when per
+chat is off, not after the user chose.
+
+**The spoken name** (`patches/patch_spoken_name.py`). The session's name (the pill's label: the
+resolved session name) is said before its message, in its own voice, on its first spoken turn and
+whenever another session spoke last. `<pill dir>/last_speaker.json` holds the last speaker (pid
+and start), shared by every voice server; it is written after a spoken turn. The seam:
+`text_to_speech_with_failover` and `synthesize_turn_with_failover` are rebound to wrappers that
+put "<name>: " before the text sent to TTS, so it is one request with no extra round trip. The
+caller's `message`, which converse passes to the exchanges log, the statistics and the
+transcription, is not changed: the name is never stored as something the assistant said. With
+`VOICEMODE_SAVE_CONVERSATION_TEXT=false`, the event log's TTS_START carries the length (now with
+the name) and nothing else, as before. Upstream's own `logger.info` of the first 50/100
+characters of the TTS text (not covered by that switch, see `docs/conversation-text/README.md`)
+now begins with the name.
+
+**Tools** (in `voice_barge_tool`, so `VOICEMODE_TOOLS_ENABLED` needs no change):
+- `voice_session_name(name="")`: writes `~/.voicemode/session_names/<id>.txt` under
+  `CLAUDE_CODE_SESSION_ID`, else `COPILOT_AGENT_SESSION_ID`; "" removes it. An id with a path in
+  it is refused. `patches/patch_session_label_override.py` reads it under the Copilot id, ranked
+  above the Copilot chat title; a name set at launch or by the user for the Claude session ranks
+  above it, and the tool says so.
+- `voice_session_voice(action)`: "status" (voice, language, other free voices), "random" (another
+  free voice of the language, no question) or a voice id (installed and of the language).
+
+**Pill** (`voice_pill.py`): `sessions[i].voice` / `.language`, `floor.voice` / `.language`,
+`voice_per_chat`, `voice_choices` (the floor's language, each id with `in_use_by`), and the command
+`{"cmd": "random_voice"}` (no-op when no other voice is free). The pill's random pick is not
+written as the remembered last choice.
+
+Tests: `tests/test_per_chat_voice.py`, `test_per_chat_tools.py`, `test_per_chat_pill.py`,
+`test_per_chat_patches.py` (fake voice lists and sleeping child processes as other sessions).
+Not checked yet: a real multi-session run with sound, on any platform.
