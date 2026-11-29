@@ -126,9 +126,17 @@ def _steps(name):
 #   patches:    (script, targets), applied to the baseline's output
 #   copies:     "to" names of added copy steps
 #   edits:      (now, before) text edits those additions force on lines already there
+# Per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29): two converse steps, in both lists.
+PER_CHAT_LINES = [
+    b'    {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},\n',
+    b'    {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session\'s name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},\n',
+]
+PER_CHAT_PATCHES = [("patch_session_label_override.py", ["tools/converse.py"]),
+                    ("patch_spoken_name.py", ["tools/converse.py"])]
 INTENDED = {
-    "manifest.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
-    "manifest.windows.json": {"step_lines": [], "patches": [], "copies": [], "edits": []},
+    "manifest.json": {"step_lines": PER_CHAT_LINES, "patches": PER_CHAT_PATCHES, "copies": [], "edits": []},
+    "manifest.windows.json": {"step_lines": PER_CHAT_LINES, "patches": PER_CHAT_PATCHES, "copies": [],
+                              "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
