@@ -25,7 +25,7 @@ Existing fields keep their meaning: floor {pid, label}, sessions [{pid, label, s
 Labels: `label` is the resolved name, including the override.
 
 ## Commands (pill → backend), additions
-- `{"cmd": "voice", "voice": <id>}` and `{"cmd": "language", ...}`: unchanged; act on the floor's session.
+- `{"cmd": "set_voice", "voice": <id>}` and `{"cmd": "set_language", "language": <name>}`: unchanged; act on the floor's session.
 - NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language. A no-op when there is none.
 
 ## MCP tools (registered in voice_barge_tool, so FELIX's VOICEMODE_TOOLS_ENABLED needs no change)

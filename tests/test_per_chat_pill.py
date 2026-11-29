@@ -160,3 +160,17 @@ def test_the_voice_commands_are_unchanged(ctx):
     _floor(ctx)
     vp.handle_command({"cmd": "set_voice", "voice": "am_puck"}, ctx)
     assert st.get_override(PID, ctx.base) == {"voice": "am_puck"}
+
+
+def test_the_contract_doc_names_only_commands_the_backend_handles():
+    """docs/voice-pill/per-chat-interface.md once said {"cmd": "voice"} / {"cmd": "language"};
+    the backend's commands are set_voice / set_language."""
+    import re
+    doc = (PATCHES.parent / "docs" / "voice-pill" / "per-chat-interface.md").read_text(encoding="utf-8")
+    named = set(re.findall(r'\{"cmd":\s*"([a-z_]+)"', doc))
+    src = (PATCHES / "voice_pill.py").read_text(encoding="utf-8")
+    handled = set(re.findall(r'cmd == "([a-z_]+)"', src))
+    for group in re.findall(r'cmd in \(([^)]*)\)', src):
+        handled |= set(re.findall(r'"([a-z_]+)"', group))
+    assert {"set_voice", "set_language", "random_voice"} <= named
+    assert named <= handled, named - handled
