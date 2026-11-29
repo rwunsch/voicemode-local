@@ -111,7 +111,7 @@ INTENDED_SINCE_BASELINE = [
     ("patch_git_timeout.py", ["config.py"]),   # 2026-11-13: transcript-saving git call bounded (5 s, stdin closed)
     ("patch_tts_chunks.py", ["simple_failover.py"]),   # 2026-11-14: long replies in parts
     ("patch_tts_no_double_synthesis.py", ["core.py", "streaming.py"]),   # 2026-11-14: no second request after a timeout
-    ("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py"]),   # 2026-11-17: uninstalled voice
+    ("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py", "voice_profiles.py"]),   # 2026-11-17: uninstalled voice; voice_profiles.py 2026-11-29 (9.2.0 B2)
     ("patch_echo_labels.py", ["tools/converse.py"]),   # 2026-11-17: echo labels from settings
     ("patch_stt_language.py", ["simple_failover.py"]),   # 2026-11-17: STT language follows the pill
     ("patch_load_scipy_early.py", ["tools/converse.py"]),   # 2026-11-17: scipy.signal loaded before the stall backstop starts

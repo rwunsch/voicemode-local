@@ -288,3 +288,65 @@ def test_a_fallback_is_never_a_cloud_voice():
 def test_suffix():
     assert vf.suffix([]) == ""
     assert vf.suffix(["A.", "B."]) == " | A. B."
+
+
+# -- at resolution time (voice-mode 9.x: the resolver refuses before any endpoint is tried) --
+
+AT_RESOLUTION = [("af_sky", "English"), ("bm_george", "English"), ("p_de_thorsten", "German")]
+
+
+def _resolution_fallback(voice, configured=("bm_george", "af_sky"), installed=AT_RESOLUTION):
+    return vf.resolution_fallback(voice, base_urls=["http://127.0.0.1:1/v1"], configured=list(configured),
+                                  is_local=lambda url: True, installed=lambda: list(installed))
+
+
+@pytest.mark.parametrize("voice,expected", [
+    ("dm_martin", "p_de_thorsten"),     # German, not installed: an installed German voice
+    ("p_de_eva", "p_de_thorsten"),
+    ("bf_nobody", "bm_george"),         # English: the first configured English voice
+    ("ff_nobody", "bm_george"),         # French, none installed: the first configured voice
+])
+def test_resolution_fallback_chooses_as_with_fallback(voice, expected):
+    with vf.notes_scope() as notes:
+        assert _resolution_fallback(voice) == expected
+    assert notes == [vf.note(voice, expected)]
+
+
+@pytest.mark.parametrize("voice", ["xx_nonexistent", "nova", "", None, "af_sky/x", "af_nobody[1]",
+                                   "./clip.wav", "/abs/clip.wav", "~/clip.wav"])
+def test_resolution_fallback_leaves_names_without_a_language_or_not_bare_refused(voice):
+    """A typo that names no language, a path, a group walk or an index stays Unresolvable."""
+    with vf.notes_scope() as notes:
+        assert _resolution_fallback(voice) is None
+    assert notes == []
+
+
+def test_resolution_fallback_with_nothing_installed_is_none():
+    with vf.notes_scope() as notes:
+        assert _resolution_fallback("dm_martin", installed=[]) is None
+    assert notes == []
+
+
+def test_the_note_is_recorded_once_per_converse_call():
+    """The resolver runs several times in one turn (converse, then each TTS request)."""
+    with vf.notes_scope() as notes:
+        for _ in range(3):
+            assert _resolution_fallback("dm_martin") == "p_de_thorsten"
+    assert notes == [vf.note("dm_martin", "p_de_thorsten")]
+
+
+def test_resolution_fallback_never_raises():
+    def broken():
+        raise OSError("down")
+    assert vf.resolution_fallback("dm_martin", base_urls=[], configured=[], is_local=lambda u: True,
+                                  installed=broken) is None
+
+
+def test_resolution_fallback_asks_local_servers_only(servers):
+    """Through installed_voices: a non-local endpoint is never asked, so never chosen."""
+    local = servers({"voices": ["af_sky", "p_de_thorsten"]})
+    remote = servers({"voices": ["dm_cloud"]})
+    with vf.notes_scope() as notes:
+        used = vf.resolution_fallback("dm_martin", base_urls=[remote, local], configured=[],
+                                      is_local=lambda url: url == local)
+    assert used == "p_de_thorsten" and notes == [vf.note("dm_martin", "p_de_thorsten")]

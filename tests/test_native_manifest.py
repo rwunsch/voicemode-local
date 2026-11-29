@@ -153,8 +153,8 @@ INTENDED_COPIES += ["tts_chunks.py"]
 # 2026-11-17: an uninstalled voice is spoken with an installed one of its language, never a 500.
 INTENDED_STEP_LINES.append(b'    {"copy": "voice_languages.py", "to": "voice_languages.py", "why": "which language a local voice speaks, and ISO codes of language names"},\n')
 INTENDED_STEP_LINES.append(b'    {"copy": "voice_fallback.py", "to": "voice_fallback.py", "why": "an uninstalled voice is spoken with an installed voice of its language"},\n')
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_voice_fallback.py", "targets": ["simple_failover.py", "tools/converse.py"], "why": "an uninstalled voice is spoken with an installed one of its language, never a 500, and converse says so; needs voice_fallback.py"},\n')
-INTENDED_PATCHES.append(("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py"]))
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_voice_fallback.py", "targets": ["simple_failover.py", "tools/converse.py", "voice_profiles.py"], "why": "an uninstalled voice is spoken with an installed one of its language, never a 500, and converse says so; on 9.x also where the resolver refuses it; needs voice_fallback.py"},\n')
+INTENDED_PATCHES.append(("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py", "voice_profiles.py"]))   # voice_profiles.py: 2026-11-29 (9.2.0 B2)
 INTENDED_COPIES += ["voice_languages.py", "voice_fallback.py"]
 # 2026-11-17: echo labels from settings; STT language follows the pill.
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_echo_labels.py", "targets": ["tools/converse.py"], "why": "the transcript echo lines\' labels come from VOICEMODE_ECHO_ASSISTANT_LABEL and VOICEMODE_ECHO_USER_LABEL"},\n')
