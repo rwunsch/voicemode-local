@@ -120,6 +120,7 @@ INTENDED_SINCE_BASELINE = [
     ("patch_audio_deadline.py", ["core.py", "tools/converse.py", "control_socket.py"]),   # 2026-11-27: FELIX #2095
     ("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]),   # 2026-11-28: FELIX #2107 per-turn numbers
     ("patch_pill_done.py", ["control_channel.py", "control_socket.py"]),   # 2026-11-28: Talos #2104 atomic Done
+    ("patch_local_voice_discovery.py", ["provider_discovery.py", "voice_profiles.py"]),   # 2026-11-29 (9.2.0 B2): local voices resolve
     ("patch_heard_text_switch.py", ["heard.py"]),   # 2026-11-29 (9.2.0 B2): VOICEMODE_SAVE_CONVERSATION_TEXT, no fcntl needed
 ]
 # Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).
@@ -155,7 +156,7 @@ def without_intended_log(out: str) -> str:
     return "".join(line for line in out.splitlines(keepends=True)
                    if "(ptt instant)" not in line and "(tts timeout knob)" not in line
                    and "(tts chunks)" not in line and "(tts no double synthesis)" not in line
-                   and "(voice fallback)" not in line and "(echo labels)" not in line and "(stt language)" not in line and "(vad override)" not in line and "(audio recover)" not in line and "(save conversation text)" not in line and not line.strip().startswith(copied))
+                   and "(voice fallback)" not in line and "(echo labels)" not in line and "(stt language)" not in line and "(vad override)" not in line and "(audio recover)" not in line and "(save conversation text)" not in line and "(local voice discovery)" not in line and not line.strip().startswith(copied))
 
 
 def hardlink_core(venv: Path, outside: Path) -> None:

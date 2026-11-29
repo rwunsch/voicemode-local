@@ -190,10 +190,14 @@ INTENDED_COPIES += ["turn_stats.py"]
 # 2026-11-29 (9.2.0 B2): VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log; heard.py without fcntl.
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_heard_text_switch.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false keeps heard and spoken text out of the heard log; heard.py works without fcntl (native Windows)"},\n')
 INTENDED_PATCHES.append(("patch_heard_text_switch.py", ["heard.py"]))
+# 2026-11-29 (9.2.0 B2): the resolver accepts a voice a configured local endpoint lists.
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_local_voice_discovery.py", "targets": ["provider_discovery.py", "voice_profiles.py"], "why": "the resolver accepts a voice a configured local endpoint lists at /audio/voices (Piper p_de_thorsten, dm_martin); asked only for a name the Kokoro seed lacks, once per endpoint"},\n')
+INTENDED_PATCHES.append(("patch_local_voice_discovery.py", ["provider_discovery.py", "voice_profiles.py"]))
 # Text edits those additions force on lines that were already there: (now, before).
 INTENDED_EDITS = [
-    # The unshare list: conch_*.py left with B1 (9.2.0); 9.2.0 B2 patches heard.py too.
-    (b'    "streaming.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "heard.py"\n', b'    "streaming.py"\n'),
+    # The unshare list: conch_*.py left with B1 (9.2.0); 9.2.0 B2 patches heard.py,
+    # provider_discovery.py and voice_profiles.py too.
+    (b'    "streaming.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "heard.py",\n    "provider_discovery.py",\n    "voice_profiles.py"\n', b'    "streaming.py"\n'),
     (b'"why": "MCP tool for switching voice barge-in"},\n', b'"why": "MCP tool for switching voice barge-in"}\n'),
 ]
 
