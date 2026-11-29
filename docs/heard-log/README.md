@@ -4,7 +4,9 @@ voice-mode 9.x keeps a second conversation log beside `exchanges_*.jsonl`:
 `$VOICEMODE_BASE_DIR/logs/conversations/heard_YYYY-MM-DD.jsonl`, one JSON line per heard or
 spoken text. converse writes each turn the user said there (`tools/converse.py`, after the
 transcription), the mouth writes what it says (`saying` / `said`), and listen writes its
-partials and turns. `patches/patch_heard_text_switch.py` changes two things in `heard.py`.
+partials and turns. `patches/patch_heard_text_switch.py` changes two things in `heard.py`;
+`patches/patch_heard_text_setting.py`, the step after it, makes the switch read its setting as
+the other conversation-text switches do (review, 2026-11-29).
 
 ## The switch
 
@@ -12,12 +14,16 @@ partials and turns. `patches/patch_heard_text_switch.py` changes two things in `
 |---|---|---|
 | `VOICEMODE_SAVE_CONVERSATION_TEXT` | true | `false`, `0`, `no` or `off` (any case): `heard.append` writes nothing, not even the folder or the lock file |
 
-- Read from the process environment on every write, so a change that reaches it applies at the
-  next write, with no restart. As a `VOICEMODE_*` key it may come from `voicemode.env`
-  (`patch_env_allowlist.py` lets those through); that a `config_reload` carries a changed value
-  into a running server is inferred from upstream's loader, not tested here. Each writing
-  process reads its own environment: the voice server, and `voicemode listen` or the mouth when
-  they run as processes of their own.
+- Read on every write as `conversation_text.enabled()` reads it: the process environment when
+  it has the key, else `~/.voicemode/voicemode.env`; surrounding quotes are ignored. So
+  `=false` added to voicemode.env stops the heard log at the next write, with no restart, as it
+  stops `exchanges_*.jsonl`. Until 2026-11-29 the heard log read the environment only and kept
+  quotes, so that same line left heard and spoken text in the heard log. A value already in
+  voicemode.env when the voice server started is in its environment, and the environment wins
+  (as for the exchanges log). The parser is embedded in `heard.py` (standard library only, see
+  below); `tests/test_heard_text_setting_patch.py` compares it with `conversation_text.enabled()`
+  on one table. Each writing process reads its own environment: the voice server, and
+  `voicemode listen` or the mouth when they run as processes of their own.
 - With the switch off, `heard.append` still checks its arguments (a bad kind still raises
   `ValueError`), then returns the record it would have written with `seq` 0. Callers carry on:
   converse's turn, the mouth's `saying`/`said`, listen's `Sink` (which reads `int(rec["seq"])`).

@@ -127,6 +127,9 @@ INTENDED_SINCE_BASELINE: list = [
     # per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29)
     ("patch_session_label_override.py", ["tools/converse.py"], "(session label override)"),
     ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
+    # review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as
+    # conversation_text does (environment, then voicemode.env, quotes ignored)
+    ("patch_heard_text_setting.py", ["heard.py"], "(heard text setting)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = []
