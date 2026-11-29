@@ -192,6 +192,7 @@ test("the gear menu: Quit pill, Dock words, tray only off the Mac; panels close 
   p.show(snap({ platform: "mac" }));
   assert.equal(p.$("orbTray").hidden, true);
   p.$("orbSettingsToggle").click(); p.$("orbKeyboard").click();
+  p.orbPill.keyboardFocused();                              // the host confirmed focus
   p.show(snap({ platform: "mac" }));
   const keys = p.$("orbKeys").children.map((d) => d.children.map((c) => c.textContent).join(""));
   assert.match(keys[0], /^Control Option Space tap: voice off, hold: talk$/);   // the push-to-talk hint
@@ -208,4 +209,19 @@ test("every element orb-pill.js looks up exists in index.html", () => {
   const ids = [...js.matchAll(/\$\("([A-Za-z]+)"\)/g)].map((m) => m[1]);
   assert.ok(ids.length > 20);
   for (const id of new Set(ids)) assert.match(html, new RegExp(`id="${id}"`), id);
+});
+
+test("Keyboard controls: the help opens only once the host confirms focus (PR #8 review)", () => {
+  const p = page();
+  p.show(snap());
+  p.$("orbSettingsToggle").click(); p.$("orbKeyboard").click();
+  assert.deepEqual(p.sent.at(-1), { window: { keyboard: true } });
+  assert.notEqual(p.orbPill.panel, "keyboard");             // asked, not yet focused
+  p.orbPill.keyboardRefused();                              // Windows refused the foreground
+  p.orbPill.keyboardFocused();                              // a late confirmation of nothing asked
+  assert.notEqual(p.orbPill.panel, "keyboard");
+  p.$("orbSettingsToggle").click(); p.$("orbKeyboard").click();
+  p.orbPill.keyboardFocused();
+  assert.equal(p.orbPill.panel, "keyboard");
+  assert.equal(p.$("orbKeyboardHelp").hidden, false);
 });

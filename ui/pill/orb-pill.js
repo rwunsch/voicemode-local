@@ -13,7 +13,7 @@
     var menu = $("orbMenu"), settings = $("orbSettings"), keys = $("orbKeyboardHelp"), tray = $("orbTray");
     var panel = "", active = false, opened = false, hover = false, intro = false, pinned = false;
     var introTimer, closeTimer, lastFrame = "", mutePending = null, vm, view, voices, snapshot, ui;
-    var watchingMenu = false, rendered = { language: null, voice: null };
+    var watchingMenu = false, rendered = { language: null, voice: null }, keyboardAsked = false;
     var guard = M.createGuard();
     var scheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     function syncTheme() { if (theme && scheme) theme.setAttribute("color", scheme.matches ? "dark" : "light"); }
@@ -275,8 +275,10 @@
       panel = "";
       if (hooks && hooks.quit) hooks.quit(); else if (window.pillQuit) window.pillQuit();
     });
+    // The help opens when the host confirms that the keyboard is here (keyboardFocused), not
+    // at the click: Windows may refuse the foreground to a no-activate window (PR #8 review).
     $("orbKeyboard").addEventListener("click", function () {
-      openedPanel("keyboard");
+      keyboardAsked = true;
       send({ window: { keyboard: true } });
     });
     $("orbKeyboardClose").addEventListener("click", releaseKeyboard);
@@ -325,6 +327,13 @@
         } else { pinned = !pinned; showRegion(); }
         return true;
       },
+      keyboardFocused: function () {
+        if (!active || !keyboardAsked) return;
+        keyboardAsked = false;
+        panel = "";
+        openedPanel("keyboard");
+      },
+      keyboardRefused: function () { keyboardAsked = false; },
       get active() { return active; },
       get panel() { return panel; },
     };

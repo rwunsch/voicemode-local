@@ -278,6 +278,8 @@ public class VmlPill {
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int k);
+    [StructLayout(LayoutKind.Sequential)] struct MARGINS { public int l, r, t, b; }
+    [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS m);
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint f);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
 
@@ -287,8 +289,11 @@ public class VmlPill {
     const uint NOACTIVATE = 0x10, NOSIZE = 0x1, NOZORDER = 0x4;
     const int WIDTH = 350, DEFAULT_H = 68;
     const int MIN_WIDTH = 320, MAX_WIDTH = 640;
-    const int TAB_W = 22, TAB_H = 64, RAIL_W = 76, MINI_SIZE = 68;
+    const int TAB_W = 22, TAB_H = 64, RAIL_W = 76;
+    // The Orb's surfaces in CSS px, as ui/pill/orb-pill.css draws them: each shape fills its
+    // window, so the window is the shape and nothing transparent takes a click.
     const int ORB_ROW = 56, ORB_OPEN_WIDTH = 328, ORB_DOCK_MARGIN = 14;
+    const int ORB_STRIP_H = 90, ORB_MENU_H = 340, ORB_SETTINGS_H = 650;
     static readonly IntPtr TOPMOST = new IntPtr(-1);
     const string HOST = "pill.voicemode.example";
     const string BRIDGE = @"
@@ -307,7 +312,6 @@ document.addEventListener('DOMContentLoaded',function(){
     double backoff = 1; bool closing, started, hadOutput; int exitCode;
     bool snapshotVisible, dismissed; string mode = "pill", side = "right"; int cssHeight = DEFAULT_H;
     string orbSurface = "compact"; bool orbAbove;
-    int[] orbRegion;
     IntPtr keyboardPrevious;
     bool hasPos, hasDock; int posX, posY, dockCy, cssWidth = WIDTH;
     bool hasDockMonitor; int dockMonitorX, dockMonitorY;
@@ -408,6 +412,15 @@ document.addEventListener('DOMContentLoaded',function(){
         hwnd = new WindowInteropHelper(win).EnsureHandle();  // an HWND without ever showing it
         SetWindowLong(hwnd, -20, GetWindowLong(hwnd, -20) | 0x08000000 | 0x80);  // NOACTIVATE | TOOLWINDOW
         HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+        // Per-pixel transparency through DWM, not a 1-bit window region, which cannot
+        // anti-alias (PR #8: a white ring and jagged edges on the VM). The Orb's modes use no
+        // region at all; the classic pill keeps its rounded region (ApplyRegion).
+        // AllowsTransparency stays false: a layered window is where WebView2 renders badly.
+        win.Background = System.Windows.Media.Brushes.Transparent;
+        HwndSource.FromHwnd(hwnd).CompositionTarget.BackgroundColor = System.Windows.Media.Colors.Transparent;
+        MARGINS glass = new MARGINS { l = -1, r = -1, t = -1, b = -1 };
+        int glassResult = DwmExtendFrameIntoClientArea(hwnd, ref glass);
+        if (glassResult != 0) Log("DwmExtendFrameIntoClientArea failed: 0x" + glassResult.ToString("x8"));
         ui = Dispatcher.CurrentDispatcher;
         ui.UnhandledException += (s, e) => { Log("FATAL: " + e.Exception); e.Handled = true; exitCode = 2; Shutdown(); };
         Console.CancelKeyPress += (s, e) => { e.Cancel = true; Post(Shutdown); };
@@ -583,21 +596,6 @@ document.addEventListener('DOMContentLoaded',function(){
         if (w.TryGetValue("log", out v) && v is string) { var t = (string)v; Log("page: " + (t.Length > 200 ? t.Substring(0, 200) : t)); return; }
         if (w.TryGetValue("orbMenuOpen", out v) && v is bool) { WatchOrbMenu((bool)v); return; }
         if (w.TryGetValue("keyboard", out v) && v is bool) { FocusControls((bool)v); return; }
-        if (w.TryGetValue("orbRegion", out v)) {
-            var values = v as System.Collections.IList;
-            orbRegion = null;
-            if (values != null && values.Count == 4) {
-                var bounds = new int[4];
-                bool valid = true;
-                for (int i = 0; i < 4; ++i) {
-                    if (!(values[i] is int) || (int)values[i] < 0 || (int)values[i] > MAX_WIDTH) { valid = false; break; }
-                    bounds[i] = (int)values[i];
-                }
-                if (valid) orbRegion = bounds;
-            }
-            ApplyRegion();
-            return;
-        }
         if (w.ContainsKey("drag")) {
             StartDrag(mode == "orb-floating" && w.TryGetValue("fromOrb", out v) && v is bool && (bool)v);
             return;
@@ -702,8 +700,13 @@ document.addEventListener('DOMContentLoaded',function(){
             IntPtr previous = GetForegroundWindow();
             if (previous != hwnd && SetForegroundWindow(hwnd)) keyboardPrevious = previous;
             if (GetForegroundWindow() == hwnd) {
+                // The page opens its keyboard help only now, when focus is really here.
                 ctl.MoveFocus(CoreWebView2MoveFocusReason.Programmatic);
                 ctl.CoreWebView2.ExecuteScriptAsync("window.pillFocusControls?.()");
+            } else {
+                // A WS_EX_NOACTIVATE window may be refused the foreground (PR #8 review).
+                Log("keyboard controls: Windows refused the foreground; the help stays closed");
+                ctl.CoreWebView2.ExecuteScriptAsync("window.pillKeyboardRefused?.()");
             }
         } else if (keyboardPrevious != IntPtr.Zero) {
             if (GetForegroundWindow() == hwnd) SetForegroundWindow(keyboardPrevious);
@@ -736,8 +739,8 @@ document.addEventListener('DOMContentLoaded',function(){
         // A slide outlasting the page's timer would otherwise carry the window past the monitor edge.
         if (slideTimer != null) { slideTimer.Stop(); slideTimer = null; }
         bool edge = mode == "docked" || mode == "rail" || mode == "tab";
-        int w = Scale(mode == "mini" ? MINI_SIZE : mode == "tab" ? TAB_W : mode == "rail" ? RAIL_W : cssWidth);
-        int h = Scale(mode == "mini" ? MINI_SIZE : mode == "tab" ? TAB_H : cssHeight);
+        int w = Scale(mode == "tab" ? TAB_W : mode == "rail" ? RAIL_W : cssWidth);
+        int h = Scale(mode == "tab" ? TAB_H : cssHeight);
         bool dockedOrb = mode == "orb-docked";
         var a = (dockedOrb && hasDockMonitor ? MonitorAt(dockMonitorX, dockMonitorY) :
             hasPos ? MonitorAt(posX, posY) : MonitorAt(0, 0)).rcWork;
@@ -747,7 +750,8 @@ document.addEventListener('DOMContentLoaded',function(){
             int row = Scale(ORB_ROW), widest = Math.Min(Scale(ORB_OPEN_WIDTH), a.right - a.left);
             bool openOrb = orbSurface == "strip" || orbSurface == "menu" || orbSurface == "settings";
             w = openOrb ? widest : Math.Min(a.right - a.left, row);
-            h = Scale(orbSurface == "settings" ? 433 : orbSurface == "menu" ? 210 : ORB_ROW);
+            h = Scale(orbSurface == "settings" ? ORB_SETTINGS_H : orbSurface == "menu" ? ORB_MENU_H :
+                orbSurface == "strip" ? ORB_STRIP_H : ORB_ROW);
             bool leftSide = side == "left";
             int anchorY = (hasDock ? dockCy : (a.top + a.bottom) / 2) - row / 2;
             int anchorX = leftSide ? a.left : a.right - row;
@@ -781,20 +785,11 @@ document.addEventListener('DOMContentLoaded',function(){
         RECT r;
         GetWindowRect(hwnd, out r);
         int w = r.right - r.left, h = r.bottom - r.top;
-        int round = mode == "mini" ? w : mode == "tab" ? Scale(12) : Scale(32);
-        if (IsOrbMode() && orbSurface == "compact") {
-            int pad = Scale(3);
-            SetWindowRgn(hwnd, CreateRoundRectRgn(pad, pad, w - pad + 1, h - pad + 1, w - 2 * pad, h - 2 * pad), true);
-            return;
-        }
-        if (mode == "pill" && orbRegion != null) {
-            int left = Scale(orbRegion[0]), top = Scale(orbRegion[1]);
-            int ow = Scale(orbRegion[2]), oh = Scale(orbRegion[3]);
-            if (ow > 0 && oh > 0 && left + ow <= w && top + oh <= h) {
-                SetWindowRgn(hwnd, CreateRoundRectRgn(left, top, left + ow + 1, top + oh + 1, ow, oh), true);
-                return;
-            }
-        }
+        // The Orb: no region; DWM blends the page's own anti-aliased edge (see Main). A region
+        // and the glass do not combine: any region brought the white ring back (PR #8).
+        // Switching to the classic look sets its region again here, and back again removes it.
+        if (IsOrbMode()) { SetWindowRgn(hwnd, IntPtr.Zero, true); return; }
+        int round = mode == "tab" ? Scale(12) : Scale(32);
         SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round), true); // the OS owns the region
     }
 

@@ -290,11 +290,15 @@
   $("appearanceClassic").onclick = function () {
     if (!this.disabled && !M.appearanceOf(snapshot, ui).locked) saveUi({ appearance: "classic" });
   };
+  // The host calls this once the keyboard really is here (Windows, Mac): then the Orb opens
+  // its keyboard help. pillKeyboardRefused: Windows refused the foreground.
   window.pillFocusControls = function () {
     card.dataset.keyboard = "true";
     orbButton.focus();
+    orbPill.keyboardFocused();
     orbPill.reveal();
   };
+  window.pillKeyboardRefused = function () { orbPill.keyboardRefused(); };
   window.addEventListener("blur", function () {
     if (card.dataset.keyboard === "true") {
       delete card.dataset.keyboard;
