@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Gate the existing VoiceMode recorder on the user's persistent input-only mute."""
+"""Gate the existing VoiceMode recorder on the user's persistent input-only mute.
+
+A step of its own (not an edit of patch_voice_pill.py, whose output is byte-identical to the
+baseline). Anchored on voice-mode 9.2.0 as the manifest leaves tools/converse.py before this
+step: it runs after patch_local_voice_discovery, on top of every earlier step's text.
+Idempotent by MARKER; on anchor drift it writes nothing and exits 1.
+"""
 import sys
 from pathlib import Path
 
@@ -77,16 +83,19 @@ EDITS = [
 def apply(target):
     source = target.read_bytes().decode("utf-8")
     if MARKER in source:
+        print(f"  already patched: {target}")
         return 0
     newline = "\r\n" if "\r\n" in source else "\n"
     text = source.replace("\r\n", "\n")
     for label, old, new in EDITS:
         count = text.count(old)
         if count != 1:
-            print(f"{target}: anchor {label!r} found {count} times, expected 1", file=sys.stderr)
+            print(f"ANCHOR DRIFT (mic mute): {label!r} matched {count} times (expected 1) in {target}. "
+                  "No changes written.", file=sys.stderr)
             return 1
         text = text.replace(old, new, 1)
     target.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    print(f"  patched (mic mute): {target}")
     return 0
 
 

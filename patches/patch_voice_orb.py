@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Expose measured audio and safe click-to-interrupt for the existing Voice Pill.
 
-Apply after patch_voice_pill. Only the existing recording and playback paths
+Anchored on voice-mode 9.2.0 as the manifest leaves each target before this step (after
+patch_local_voice_discovery, on top of every earlier step). Only the existing recording and playback paths
 take measurements; the control channel carries scalars, never audio. A click
 names the playback it saw so it cannot interrupt the next turn.
 """
