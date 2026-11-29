@@ -40,6 +40,7 @@ SOURCES = {
     "conch.py": "conch.py",
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "conversation_logger.py": "conversation_logger.py",
 }
 
 
@@ -113,6 +114,7 @@ INTENDED_SINCE_BASELINE = [
     ("patch_stt_language.py", ["simple_failover.py"]),   # 2026-11-17: STT language follows the pill
     ("patch_load_scipy_early.py", ["tools/converse.py"]),   # 2026-11-17: scipy.signal loaded before the stall backstop starts
     ("patch_vad_override.py", ["tools/converse.py"]),   # 2026-11-18: VAD aggressiveness and silence length resolved per recording
+    ("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]),   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
 ]
 # Modules added as "copy" steps since the baseline (2026-11-07: session_wake.py).
 INTENDED_COPIES_SINCE_BASELINE = ["session_wake.py"]
@@ -125,6 +127,7 @@ INTENDED_COPIES_SINCE_BASELINE += ["conch_hold.py", "mcp_progress.py"]   # 2026-
 INTENDED_COPIES_SINCE_BASELINE += ["tts_chunks.py"]   # 2026-11-14
 INTENDED_COPIES_SINCE_BASELINE += ["voice_languages.py", "voice_fallback.py"]   # 2026-11-17
 INTENDED_COPIES_SINCE_BASELINE += ["voice_sensitivity.py"]   # 2026-11-18
+INTENDED_COPIES_SINCE_BASELINE += ["conversation_text.py"]   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
 
 
 def apply_intended(pkg: Path) -> None:

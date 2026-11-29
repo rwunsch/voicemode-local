@@ -31,6 +31,7 @@ SOURCES = {
     "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
+    "conversation_logger.py": "conversation_logger.py",
 }
 
 
@@ -161,9 +162,14 @@ INTENDED_STEP_LINES.append(b'    {"copy": "voice_sensitivity.py", "to": "voice_s
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_vad_override.py", "targets": ["tools/converse.py"], "why": "each recording resolves VAD aggressiveness and silence length: converse argument, else the override, else config; needs voice_sensitivity.py"},\n')
 INTENDED_PATCHES.append(("patch_vad_override.py", ["tools/converse.py"]))
 INTENDED_COPIES += ["voice_sensitivity.py"]
+# 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
+INTENDED_STEP_LINES.append(b'    {"copy": "conversation_text.py", "to": "conversation_text.py", "why": "whether conversation text may be stored: VOICEMODE_SAVE_CONVERSATION_TEXT, default true"},\n')
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text\'s length only, no transcription files; default unchanged; needs conversation_text.py"},\n')
+INTENDED_PATCHES.append(("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]))
+INTENDED_COPIES += ["conversation_text.py"]
 # Text edits those additions force on lines that were already there: (now, before).
 INTENDED_EDITS = [
-    (b'    "streaming.py",\n    "conch_notify.py",\n    "conch_queue.py",\n    "conch.py",\n    "config.py",\n    "tools/configuration_management.py"\n', b'    "streaming.py"\n'),
+    (b'    "streaming.py",\n    "conch_notify.py",\n    "conch_queue.py",\n    "conch.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "conversation_logger.py"\n', b'    "streaming.py"\n'),
     (b'"why": "MCP tool for switching voice barge-in"},\n', b'"why": "MCP tool for switching voice barge-in"}\n'),
 ]
 
