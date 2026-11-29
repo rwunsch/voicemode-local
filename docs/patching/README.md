@@ -68,6 +68,17 @@ voice as unknown, the turn is spoken once more with an installed local voice of 
 and converse's result says "Voice X is not installed here; spoke with Y." Step 19 passes the pill's language for the session as
 the STT request's `language`.
 
+The table covers the steps up to 2026-11-17; `patches/manifest.json` is the full list.
+
+**On voice-mode 9.2.0 (2026-11-29).** Retired, because upstream now does it:
+turns_playback_stop (#555), load_scipy_early (VM-2254), conch_wakers and its copy
+(VM-2078, callback mode removed), simple_failover edits 1-2 (#538, #552), windows_tempfile
+(#587), echo_labels (VM-2442: no echo lines left). Ported onto 9.2.0's code: session_name,
+voice_language, audio_deadline (converse), control_transport, voice_fallback (also at
+resolution time), conch_fairness (on `release(spoke=)`, VM-2045). New: heard_text_switch
+and local_voice_discovery. Step by step, with the upstream evidence:
+`docs/upstream/9.2.0-batches.md`.
+
 Optional dependencies, so FELIX's tree (no hold or session-name patches) works:
 
 - **barge without the hold patches.** If `control_channel.py` has the hold marker, barge
@@ -118,7 +129,7 @@ uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-
 ./patches/apply.sh
 ```
 
-Since v1.1.2, `patch_conch_fairness.py` (and `patch_conch_wakers.py`, until it was retired for 9.2.0) says so on stderr when
+Since v1.1.2, `patch_conch_fairness.py` says so on stderr when
 a file carries its marker but not its current text ("carries an older version of
 this patch; it is kept"). It still exits 0 and changes nothing.
 

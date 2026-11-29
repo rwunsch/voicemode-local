@@ -69,7 +69,7 @@ by another session does not count.
 ## Why the tests isolate Claude Code's session registry
 
 Stray "Voice queue: your turn..." messages reached real Claude Code sessions during test
-runs (2026-11-19). The wake code (`session_wake.py`, used then by `conch_wakers.py`, retired for 9.2.0) finds a
+runs (2026-11-19). The wake code (`session_wake.py`; then also used by the queue wakers, retired for 9.2.0) finds a
 session and its messaging socket only through `<claude dir>/sessions`, where the claude
 dir is `CLAUDE_CONFIG_DIR`, else `~/.claude`. Until then only a per-test fixture set it, so
 code running at import time, in module-scoped fixtures, or after a test's teardown (a

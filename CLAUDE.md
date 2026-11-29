@@ -64,18 +64,16 @@ Three things to know when using `mcp__voicemode__converse`:
    does not queue you at all. Pass `wait_for_conch=true` to join the FIFO
    waiter queue — you then appear in `voicemode conch status`. It fast-fails if
    the holder dies, so you cannot be stuck behind a corpse.
-2. **`conch_mode` is gone** in voice-mode 9.2.0: upstream removed callback mode
-   (VM-2078), and 9.2.0's converse has no `conch_mode` parameter. A queued call
-   always waits until the floor is granted to it. Our per-harness wakers for
-   callback mode (`patches/conch_wakers.py`, 2026-11-11) were retired with it
-   (docs/upstream/9.2.0-batches.md, B1). Never downgrade a queued question to
-   text, and never give up.
+2. **There is no `conch_mode`** in 9.x: upstream removed callback mode (VM-2078),
+   so a queued call always waits until the floor is granted to it. Never
+   downgrade a queued question to text, and never give up.
 3. **`hold_conch=true`** keeps the floor *across turns* — use it when your next
    converse call continues the same thread (asking a question you will answer,
    or speaking across several turns) so another agent cannot cut in mid-thought.
    It is a short, refreshed TTL (10s idle, re-stamped each turn); override per
    call with `conch_hold_timeout`. Release by simply not passing it next turn.
-   **While another session waits, a hold is limited** (`patches/conch_hold.py`,
+   Upstream releases a held turn that spoke nothing (VM-2045, 9.x).
+   **While another session waits, a hold is limited** (ours: `patches/conch_hold.py`,
    2026-11-11): a held turn that got no reply releases the mic, and at most 3 held
    turns in a row keep it (`VOICEMODE_CONCH_HOLD_MAX_TURNS`).
 

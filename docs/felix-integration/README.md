@@ -217,7 +217,9 @@ Agreed with FELIX-voice on 2026-11-10. Robert's decisions are in
 - **Fair holds (`conch_hold.py`, `patch_conch_fairness.py`).** While another chat is
   blocked waiting (wait mode), a `hold_conch` turn with no reply releases the mic, and at
   most 3 held turns in a row keep it (`VOICEMODE_CONCH_HOLD_MAX_TURNS`). A speak-only
-  held turn counts toward the 3. A busy callback chat does not count as waiting.
+  held turn counts toward the 3. A busy callback chat does not count as waiting (8.12 only;
+  9.x has no callback mode, so every queued chat counts). On 9.x upstream itself releases a
+  held turn that spoke nothing (VM-2045); our limits take that as input.
   Validated on WSL with Claude Code (no-reply release n=3, the 3-turn cap n=1).
 - **MCP progress heartbeat (`mcp_progress.py`).** Copilot CLI cancels a tool call after
   180 s unless progress arrives (reported, CLI 1.0.107). converse now sends progress every
