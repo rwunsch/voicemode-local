@@ -147,13 +147,19 @@ PER_CHAT_LINES = [
 ]
 PER_CHAT_PATCHES = [("patch_session_label_override.py", ["tools/converse.py"]),
                     ("patch_spoken_name.py", ["tools/converse.py"])]
+# Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text
+# does; right after patch_heard_text_switch in both lists.
+HEARD_LINES = [
+    b'    {"patch": "patch_heard_text_setting.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log read as conversation_text reads it: the environment, then voicemode.env, quotes ignored; needs patch_heard_text_switch"},\n',
+]
+HEARD_PATCHES = [("patch_heard_text_setting.py", ["heard.py"])]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES,
-                      "patches": ORB_PATCHES + PER_CHAT_PATCHES, "copies": ORB_COPIES,
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES,
+                      "patches": ORB_PATCHES + PER_CHAT_PATCHES + HEARD_PATCHES, "copies": ORB_COPIES,
                       "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES,
-                              "patches": ORB_PATCHES + PER_CHAT_PATCHES, "copies": ORB_COPIES,
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES,
+                              "patches": ORB_PATCHES + PER_CHAT_PATCHES + HEARD_PATCHES, "copies": ORB_COPIES,
                               "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
