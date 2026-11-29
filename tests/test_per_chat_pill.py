@@ -465,3 +465,14 @@ def test_a_language_pick_of_the_same_language_still_wins(per_chat, two):
     _engage(per_chat, stack, "STACK")
     st.set_override(stack, "am_adam", "English", per_chat.base)
     assert _turn(per_chat, stack, "STACK", "af_heart") == "am_adam"
+
+
+def test_a_voice_passed_later_beats_the_random_one(per_chat, two):
+    """Robert's order: the session's own voice (2) beats a random one (4). A chat that started with
+    no voice got a random voice; when it later passes its own, it speaks its own (reviewer, n=3)."""
+    ctx = per_chat
+    a, b = two
+    _turn(ctx, a, "first", None)                       # the first chat: default / last pick
+    first = _turn(ctx, b, "second", None)              # the second: a random voice
+    assert first != "am_echo"
+    assert _turn(ctx, b, "second", "am_echo") == "am_echo"
