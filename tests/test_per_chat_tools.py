@@ -179,6 +179,24 @@ def test_random_is_not_asked_about_again(tool, others):
     assert "voice_session_voice" not in st.result_note(ME)
 
 
+def test_an_explicit_voice_that_cannot_speak_here_is_refused(tool, monkeypatch, tmp_path):
+    """Naming dm_martin without the German Kokoro model: refused with the reason, the voice
+    stays as it was (it would fail at speech time otherwise). An experimental voice named
+    explicitly is still allowed: only "cannot speak" is a reason to refuse."""
+    mod, st, _, _ = tool
+    d = tmp_path / "install" / "models" / "kokoro"
+    d.mkdir(parents=True)
+    (d / "kokoro-v1.0.onnx").write_bytes(b"x")
+    monkeypatch.setattr(st, "install_dirs", lambda: [tmp_path / "install"])
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", "http://127.0.0.1:8880/v1,http://127.0.0.1:8881/v1")
+    monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {"German": ["dm_martin", "p_de_thorsten", "p_de_eva"]})
+    st.register_session(ME, "demo", "p_de_thorsten")
+    st.set_override(ME, "p_de_thorsten", "German")
+    reply = run(mod.voice_session_voice("dm_martin"))
+    assert "cannot speak" in reply and "German Kokoro model" in reply
+    assert st.get_override(ME)["voice"] == "p_de_thorsten"
+
+
 def test_random_never_picks_a_voice_the_pill_hides(tool, monkeypatch, tmp_path):
     """dm_martin without the German Kokoro model fails on every server: the pill hides it,
     and the tool's random pick and its free-voice list leave it out too."""

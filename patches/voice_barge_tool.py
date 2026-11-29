@@ -269,6 +269,12 @@ def _session_voice(action):
     if action not in installed:
         return (f"{action} is not installed here (no local TTS server lists it). "
                 + (f"{language} voices: {', '.join(same)}." if same else ""))
+    if action in st.GERMAN_VOICES and action not in set(st.german_voices()):
+        # Listed by a server but unable to speak here (the pill hides it too): refuse now rather
+        # than fail at speech time. Experimental voices named explicitly are still allowed.
+        return (f"{action} cannot speak here: the German Kokoro model is not installed "
+                "(kokoro-onnx-server.py --download-german). "
+                + (f"{language} voices: {', '.join(v for v in same if v != action)}." if same else ""))
     if language and installed[action] != language:
         return (f"{action} speaks {installed[action]}, and this session speaks {language}: the voice "
                 f"follows the language. Choose a {language} voice"
