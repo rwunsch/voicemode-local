@@ -725,17 +725,15 @@ def effective_voice(pid: int, voice: str | None, base=None) -> str | None:
 
     Per chat, a caller voice other than the install's default is the session's own (Robert,
     2026-11-29): the pill's last choice never replaces it, a choice made in the pill for this
-    session does. A choice with a language is the user's switch of this session's language
-    and wins outright; a voice-only choice still gives way to a caller voice of another
-    language, as above."""
+    session does. Any such choice, with a language (a language switch) or without, still gives
+    way for that turn to a caller voice of another language, as above: a voice never speaks
+    text of another language than the caller's voice indicates (FELIX #1910)."""
     _KEPT_NOTES.pop(pid, None)
     own = voice_per_chat() and _explicit(voice)
     choice = _choice(pid, base, None, own)
     pinned = choice.get("voice")
     if not pinned:
         return voice
-    if own and choice.get("language"):
-        return pinned
     if not voice or voice == pinned or not _setting_on(FOLLOWS_LANGUAGE_SETTING):
         return pinned
     own, chosen = _language_from_id(voice), _language_from_id(pinned)
