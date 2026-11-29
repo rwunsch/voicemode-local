@@ -686,6 +686,10 @@ Decided by Robert; the contract with the pill window is `per-chat-interface.md` 
 `VOICEMODE_VOICE_PER_CHAT` (environment, else voicemode.env; default true; false/0/no/off = one
 voice for all and no spoken names, as before).
 
+The classic pill's voice select acts on the session holding the floor (with its pid, below). It
+has no Another voice button and does not mark voices other chats use: the snapshot's
+`voice_choices` and the `random_voice` command are there for a pill window that shows them.
+
 **Which voice a session speaks, per chat** (Robert, 2026-11-29: "The own session's voice, and
 the selector in the pill should change to that voice. If I switch the voice while the session
 talks or I answer to it ... I can switch the session's voice to another voice or language."),
@@ -703,34 +707,56 @@ first match wins:
 
 The pill shows each session's actual voice: its override, else the voice it passes, else the one
 it was given. `floor.voice`, `sessions[i].voice` and the top-level `voice` all carry it, so the
-pill's voice select changes to that voice when the session takes the floor. The session file records the voice the session passed (`own_voice`,
-written every turn); the pill backend reads it to know a session does not follow the last pick.
+pill's voice select changes to that voice when the session takes the floor. The session file
+records the voice the session passed (`own_voice`, written every turn); the pill backend reads it
+to know a session does not follow the last pick.
 Per chat off: one voice for all, as before (the last pick replaces a caller voice of its
 language). Tests: `tests/test_per_chat_pill.py` "voice precedence per chat".
 
 **How a session gets its voice** (`voice_pill_state.assign_voice`, at the session's first turn,
 before its voice is resolved):
 - The first live session keeps the default voice, or the pill's remembered last pick.
-- Every new session (another session is live) gets a random voice of its language that no
-  other live session uses (each one's override, else the voice of its last turn). Its language
-  is that of its choice in force (override, else the last pick), else of the voice it was called
-  with. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
+- **An explicit caller voice wins** (Robert, 2026-11-29): a session that passes a voice other
+  than the install's default (STACK `af_heart`, FORUM `am_echo` ...) keeps it; no random voice is
+  assigned and no question is asked. converse passes `TTS_VOICES[0]` when the caller gave none,
+  so no voice and the default voice cannot be told apart; both are treated as "no voice".
+- Every other new session (another session is live) gets a random voice of its language that
+  no other live session uses (each one's override, else the voice of its last turn, else the
+  install's default; also the override of a live process not registered yet). Its language is
+  that of its choice in force (override, else the last pick), else of the default voice. The voices come from the local TTS servers in `VOICEMODE_TTS_BASE_URLS` only
   (127.0.0.1 / localhost, `/audio/voices`, kept 60 s): never a cloud voice.
 - Only voices the pill would show are picked (`voice_pill_state.speakable`, the pill's own
   filter, moved there so the voice server uses it too): no dm_martin without the German Kokoro
   model, no experimental Japanese or Chinese voice unless `VOICEMODE_PILL_LANGUAGES` names its
   language, only the languages that setting lists when it is set. The same holds for the pill's
-  Another voice and for `voice_session_voice` "random" and its free-voice list; a voice id
-  named explicitly is still checked against every installed voice.
+  `random_voice` command and for `voice_session_voice` "random" and its free-voice list; a voice
+  id named explicitly is checked against every installed voice and refused when it cannot speak
+  here (dm_martin without its model); an experimental one stays allowed.
 - A language with one installed voice gets that voice. With every voice taken, a random one of
   the language (two sessions then share a voice). No local voice of the language: nothing is
   assigned, as before.
 - The pick is kept as the session's override, marked `assigned: random`. A voice the user
   chooses (pill or `voice_session_voice`) overwrites it and is kept. A directory lock
   (`<pill dir>/voice_pick.lock`, waits at most 1 s) keeps two sessions starting together off the
-  same free voice.
-- The voice follows the language, as before: a caller voice of the session's language is
-  replaced by the session's voice; one of another language is kept for that turn.
+  same free voice: under it a first turn decides whether it is the first live session, picks and
+  registers (the servers' voice list is fetched before it). Before 2026-11-29 registering came
+  after the lock: in a review probe (B and C given voices before registering, a pool of three
+  with one in use) they got the same voice 19 times in 40; after, 0 in 40 (three runs).
+- The voice follows the language, as before, for a session that passes no voice of its own: a
+  caller voice of the session's language is replaced by the session's voice; one of another
+  language is kept for that turn.
+- **A pick in the pill changes only its chat** (review, 2026-11-29). A pick is also written as
+  the machine's last choice (a new chat's first turn takes it, #1901), and a live session with no
+  override of its own follows the last choice; so before the last choice is written, every other
+  live session without an override is kept on what it speaks now (an override marked
+  `assigned: kept`). A session that passes its own voice is not followed by the last choice, so
+  it is left alone, and a `kept` override never beats the voice it passes. Per chat off: one
+  voice for all, as before.
+- **A late pick is dropped**: the classic pill's voice and language selects send the pid of the
+  session they showed at the last render (`model.aimedAt`); the backend drops `set_voice`,
+  `set_language` and `random_voice` aimed at another session than the floor. A message without
+  a pid (an older page) still applies. When the floor moves to another chat, a focused select
+  lets go, so a pick landing late names the old chat and is dropped.
 
 **The one-time question.** The first converse result after a random assignment carries one line
 naming the voice and asking the model to ask the user whether it is good or another random one

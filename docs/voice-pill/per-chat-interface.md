@@ -1,7 +1,8 @@
-# Per-chat names and voices: the pill interface (contract between the backend and the Orb)
+# Per-chat names and voices: the pill interface (contract between the backend and a pill window)
 
-Agreed 2026-11-29 before the two branches start (feat/per-chat = backend, feat/orb-parity = Orb UI).
-Both build against this. A change needs both sides and a note here.
+Agreed 2026-11-29 (feat/per-chat = backend). On this release the classic pill is the window: its
+voice and language selects use `set_voice` / `set_language` with the floor pid; it shows no
+taken marks and sends no `random_voice`. A change needs the backend and the window, and a note here.
 
 ## Decided by Robert
 - Voice per chat ON by default (setting VOICEMODE_VOICE_PER_CHAT, default true; false = all chats share one voice, as today).
@@ -26,6 +27,8 @@ Labels: `label` is the resolved name, including the override.
 
 ## Commands (pill → backend), additions
 - `{"cmd": "set_voice", "voice": <id>}` and `{"cmd": "set_language", "language": <name>}`: unchanged; act on the floor's session.
+- Optional `"pid"` on `set_voice`, `set_language` and `random_voice`: the floor pid the window showed. A command naming another
+  session than the floor now is dropped (a late pick); without `"pid"` it applies as before.
 - NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language, among the voices the pill shows (never one it hides, such as dm_martin without its model). A no-op when there is none.
 
 ## MCP tools (registered in voice_barge_tool, so FELIX's VOICEMODE_TOOLS_ENABLED needs no change)
