@@ -13,7 +13,7 @@
     var menu = $("orbMenu"), settings = $("orbSettings"), keys = $("orbKeyboardHelp"), tray = $("orbTray");
     var panel = "", active = false, opened = false, hover = false, intro = false, pinned = false;
     var introTimer, closeTimer, lastFrame = "", mutePending = null, vm, view, voices, snapshot, ui;
-    var watchingMenu = false, rendered = { language: null, voice: null }, keyboardAsked = false;
+    var watchingMenu = false, rendered = { language: null, voice: null, pid: null }, keyboardAsked = false;
     var guard = M.createGuard();
     var scheme = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
     function syncTheme() { if (theme && scheme) theme.setAttribute("color", scheme.matches ? "dark" : "light"); }
@@ -180,6 +180,7 @@
       tray.hidden = !view.menu.tray.visible;
       if (panel === "settings") {
         setText($("orbVoiceFor"), voices.session ? "Voice for " + voices.session : "");
+        rendered.pid = voices.pid;   // the session this menu shows: its picks name it
         picker(lang, vm.languages.map(function (l) { return { id: l, label: l }; }), voices.language, "language");
         picker(voice, voices.items, voices.current, "voice");
         lang.disabled = voice.disabled = !vm.pickersEnabled;
@@ -288,7 +289,7 @@
     $("orbBarge").addEventListener("change", function () { $("barge").click(); });
     $("orbBeeps").addEventListener("change", function () { $("beeps").click(); });
     $("orbAnotherVoice").addEventListener("click", function () {
-      if (voices && voices.another.enabled && panel === "settings") send({ cmd: voices.another.cmd });
+      if (voices && voices.another.enabled && panel === "settings") send(M.aimedAt({ cmd: voices.another.cmd }, rendered.pid));
     });
     function chooseAppearance(value) {
       var a = M.appearanceOf(snapshot, ui);
@@ -310,7 +311,7 @@
     voice.addEventListener("change", function () {
       if (panel !== "settings" || voice.value === rendered.voice) return;
       rendered.voice = voice.value;
-      send({ cmd: "set_voice", voice: voice.value });
+      send(M.aimedAt({ cmd: "set_voice", voice: voice.value }, rendered.pid));
     });
     card.addEventListener("keydown", function (e) {
       if (!active || e.key !== "Escape" || !panel || voice.open || lang.open) return;

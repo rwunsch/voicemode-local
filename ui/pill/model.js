@@ -256,6 +256,16 @@
       ? { cmd: cmd, pid: floor.pid } : { cmd: cmd };
   }
 
+  // A voice, language or Another voice message names the session its menu showed (the floor
+  // pid of that render), so one landing after the floor moved to another chat is dropped by
+  // voice_pill.py (review 2026-11-29). No number, no pid: the backend then acts as before.
+  function aimedAt(msg, pid) {
+    var out = {};
+    Object.keys(msg).forEach(function (k) { out[k] = msg[k]; });
+    if (typeof pid === "number") out.pid = pid;
+    return out;
+  }
+
   // The Orb's controls and texts: the classic pill's, under the same words (PR #8 review,
   // Robert 2026-11-28/29). Left spot = the classic primary (Pause, Done, Resume, Wake, Resume
   // voice); right spot = Voice off; one Mute beside them, the classic panel's Mute (muteButton).
@@ -304,7 +314,8 @@
       items = (vm.voices || []).map(function (id) { return { id: id, takenBy: null, label: id }; });
     }
     var free = items.some(function (i) { return i.id !== current && !i.takenBy; });
-    return { session: vm.session, current: current, language: floor.language || vm.language, items: items,
+    return { session: vm.session, pid: typeof floor.pid === "number" ? floor.pid : null,
+      current: current, language: floor.language || vm.language, items: items,
       another: { visible: perChat, enabled: perChat && !!vm.connected && !!vm.pickersEnabled && free,
         text: "Another voice", cmd: "random_voice" } };
   }
@@ -384,7 +395,7 @@
 
   var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
-    orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor,
+    orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;

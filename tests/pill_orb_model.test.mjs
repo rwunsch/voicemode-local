@@ -150,3 +150,22 @@ test("commandFor: Voice off and Done name the floor session they were aimed at; 
   assert.deepEqual(model.commandFor("wake", s), { cmd: "wake" });
   assert.deepEqual(model.commandFor("stop", snap({ floor: null })), { cmd: "stop" });
 });
+
+// Review 2026-11-29: a late voice / language / Another voice command must not hit the next
+// session. The menu names the session it showed, and the message carries that pid.
+test("aimedAt adds the menu's pid; no number, no pid (the backend then acts as before)", () => {
+  assert.deepEqual(model.aimedAt({ cmd: "set_voice", voice: "am_adam" }, 7), { cmd: "set_voice", voice: "am_adam", pid: 7 });
+  assert.deepEqual(model.aimedAt({ cmd: "set_language", language: "German" }, null), { cmd: "set_language", language: "German" });
+  assert.deepEqual(model.aimedAt({ cmd: "random_voice" }, "7"), { cmd: "random_voice" });
+  const msg = { cmd: "set_voice", voice: "x" };
+  model.aimedAt(msg, 7);
+  assert.deepEqual(msg, { cmd: "set_voice", voice: "x" });            // a copy, not changed
+});
+
+test("voiceMenu names the floor pid it was built for", () => {
+  const { voiceMenu, viewModel } = model;
+  const s = snap({ floor: { pid: 9, label: "b", voice: "af_sky" } });
+  assert.equal(voiceMenu(viewModel(s, 0, 0), s).pid, 9);
+  const none = snap({ floor: null });
+  assert.equal(voiceMenu(viewModel(none, 0, 0), none).pid, null);
+});

@@ -954,6 +954,8 @@ def handle_command(msg, ctx=None):
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
         st.set_beeps(msg["on"], ctx.base)
     elif cmd in ("set_voice", "set_language"):
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late pick must not change the next session's voice (review 2026-11-29)
         key = "voice" if cmd == "set_voice" else "language"
         sessions, conch = st.live_sessions(ctx.base), read_conch(ctx.home)
         floor, is_holder = _floor(sessions, conch, st._read_json(ctx.base / "last_floor.json"))
@@ -973,6 +975,8 @@ def handle_command(msg, ctx=None):
             _set_override(ctx, floor, **change)
     elif cmd == "random_voice":
         # Per chat: another random free voice of the floor's language; a no-op when none is free.
+        if _aimed_elsewhere(msg, ctx):
+            return
         floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                           st._read_json(ctx.base / "last_floor.json"))
         if floor:

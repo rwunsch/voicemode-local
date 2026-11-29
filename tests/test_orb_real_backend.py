@@ -87,7 +87,7 @@ def test_the_menu_names_the_voice_another_chat_uses(ctx, other, tmp_path):
 def test_another_voice_round_trips_through_the_backend(ctx, other, tmp_path):
     _two_sessions(ctx, other)
     menu = _orb(ctx, tmp_path, "another")
-    assert menu["commands"] == [{"cmd": "random_voice"}]
+    assert menu["commands"] == [{"cmd": "random_voice", "pid": PID}]   # the menu's session
     for msg in menu["commands"]:
         vp.handle_command(msg, ctx)
     after = _orb(ctx, tmp_path)
@@ -109,9 +109,18 @@ def test_another_voice_is_disabled_when_every_other_voice_is_taken(ctx, other, t
 def test_a_picked_voice_round_trips_through_the_backend(ctx, other, tmp_path):
     _two_sessions(ctx, other)
     menu = _orb(ctx, tmp_path, "pick:bf_emma")
-    assert menu["commands"] == [{"cmd": "set_voice", "voice": "bf_emma"}]
+    assert menu["commands"] == [{"cmd": "set_voice", "voice": "bf_emma", "pid": PID}]
     vp.handle_command(menu["commands"][0], ctx)
     assert _orb(ctx, tmp_path)["value"] == "bf_emma"
+
+
+def test_a_pick_that_lands_after_the_floor_moved_is_dropped(ctx, other, tmp_path):
+    """Review 2026-11-29: the menu showed felix; beta has the floor when the pick arrives."""
+    _two_sessions(ctx, other)
+    menu = _orb(ctx, tmp_path, "pick:bf_emma")
+    st._write_json(ctx.base / "last_floor.json", {"pid": other, "label": "beta"})
+    vp.handle_command(menu["commands"][0], ctx)
+    assert st.get_override(other, ctx.base) == {} and st.get_override(PID, ctx.base) == {}
 
 
 def test_per_chat_off_hides_another_voice(ctx, other, tmp_path, monkeypatch):

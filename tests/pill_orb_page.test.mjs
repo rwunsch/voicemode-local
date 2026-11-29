@@ -58,7 +58,7 @@ test("no late voice push by the page (#1901): rendering never sends voice or lan
   }
   assert.deepEqual(p.commands(), []);
   p.$("orbVoice").value = "bm_george"; p.$("orbVoice").dispatch("change");   // a person's pick
-  assert.deepEqual(p.commands(), [{ cmd: "set_voice", voice: "bm_george" }]);
+  assert.deepEqual(p.commands(), [{ cmd: "set_voice", voice: "bm_george", pid: 7 }]);   // the menu's session
   p.$("orbSettingsClose").click();
   p.$("orbVoice").value = "af_nova"; p.$("orbVoice").dispatch("change");      // panel closed: not a person
   assert.equal(p.commands().length, 1);
@@ -78,7 +78,7 @@ test("per-chat: the voice menu names taken voices and Another voice sends random
   assert.equal(p.$("orbVoiceFor").textContent, "Voice for alpha");
   assert.equal(p.$("orbAnotherVoice").hidden, false);
   p.$("orbAnotherVoice").click();
-  assert.deepEqual(p.commands(), [{ cmd: "random_voice" }]);
+  assert.deepEqual(p.commands(), [{ cmd: "random_voice", pid: 7 }]);
   // an older backend: no Another voice
   p.show(snap());
   assert.equal(p.$("orbAnotherVoice").hidden, true);
@@ -184,4 +184,19 @@ test("idle shows the artwork dimmed, never a grey disc", () => {
   const css = fs.readFileSync(path.join(UI, "orb-pill.css"), "utf8");
   assert.match(css, /body\[data-orb-layout\]:not\(\[data-tone=speaking\]\):not\(\[data-tone=listening\]\):not\(\[data-mic-muted=true\]\)\s*\.orb-pigment:not\(\.orb-blue\) \{ opacity: \.55; filter: saturate\(\.55\); \}/);
   assert.match(css, /\.orb-pigment:not\(\.orb-blue\) \{\s*background: url\(orb-felix\.png\)/);    // the still is the art
+});
+
+test("a voice pick names the session the menu showed, not a later floor", () => {
+  const p = page();
+  const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" } });
+  p.show(s7);
+  p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+  p.show(s7);
+  p.$("orbVoice").value = "am_adam"; p.$("orbVoice").dispatch("change");
+  assert.deepEqual(p.commands().at(-1), { cmd: "set_voice", voice: "am_adam", pid: 7 });
+  const s8 = snap({ floor: { pid: 8, label: "beta", voice: "bf_emma" },
+    sessions: [{ pid: 8, label: "beta", state: "talking" }] });
+  p.show(s8);                                                // the menu now shows beta
+  p.$("orbVoice").value = "af_nova"; p.$("orbVoice").dispatch("change");
+  assert.deepEqual(p.commands().at(-1), { cmd: "set_voice", voice: "af_nova", pid: 8 });
 });
