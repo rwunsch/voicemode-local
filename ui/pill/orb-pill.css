@@ -4,7 +4,10 @@
 body[data-orb-layout] {
   --orb-row: 56px;
   --orb-context-height: 36px;
+  --orb-controls-height: calc(var(--orb-row) + var(--orb-context-height));
   --orb-strip-inset: 12px;
+  --orb-surface-inset: 4px;
+  --orb-surface-radius: 25px;
 }
 body[data-orb-handoff] { --orb-context-height: 64px; }
 body[data-orb-layout] #pillTheme {
@@ -18,17 +21,8 @@ body[data-orb-layout] #card {
 }
 body[data-orb-layout] :is(.edge, #tab, .top > :not(#drag), #drag > :not(#orbAction), #more) { display: none; }
 body[data-orb-layout] .top {
-  position: absolute; left: 0; right: 0; top: 0; height: var(--orb-row);
-  border-radius: 29px;
+  position: absolute; z-index: 1; left: 0; right: 0; top: 0; height: var(--orb-row);
 }
-body[data-orb-layout] .top::before {
-  position: absolute; content: ""; inset: 4px; border-radius: 25px;
-  bottom: calc(4px - var(--orb-context-height));
-  background: var(--orb-panel-bg);
-  border: 1px solid var(--orb-panel-border);
-  opacity: 0; pointer-events: none; transition: opacity 180ms ease;
-}
-body[data-orb-layout][data-orb-reveal=true] .top::before { opacity: 1; }
 body[data-orb-layout] #drag {
   position: absolute; top: 0; right: 0;
   width: var(--orb-row); height: var(--orb-row);
@@ -84,6 +78,7 @@ body[data-orb-layout] #orbContext {
 #orbChatName { font-weight: 600; }
 #orbChatEmpty { margin: 2px 0 4px; font-size: 12px; line-height: 1.4; }
 #orbChatChoices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+#orbChatChoices:empty { display: none; }
 .orb-chat-choice {
   width: 100%; overflow: hidden;
   --spectrum-actionbutton-label-flex-grow: 1;
@@ -93,19 +88,56 @@ body[data-orb-layout] #orbContext {
 .orb-chat-detail { flex: none; color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); }
 .orb-chat-detail:empty { display: none; }
 .orb-chat-choice[aria-current=true] { font-weight: 600; }
-body[data-orb-layout] .orb-panel {
-  --orb-panel-offset: calc(var(--orb-row) + var(--orb-context-height));
-  position: absolute; z-index: 2; top: calc(var(--orb-panel-offset) + 2px); right: 6px; left: 6px;
-  display: grid; gap: 8px; padding: 10px;
-  max-height: calc(100% - var(--orb-panel-offset) - 5px); overflow-y: auto;
-  border-radius: var(--spectrum-corner-radius-300, 14px);
+body[data-orb-layout] #orbSurface {
+  --orb-strip-height: calc(var(--orb-controls-height) - 2 * var(--orb-surface-inset));
+  position: absolute; top: var(--orb-surface-inset); inset-inline: var(--orb-surface-inset);
+  box-sizing: border-box;
+  display: flex; flex-direction: column;
+  padding-block-start: var(--orb-strip-height);
+  max-block-size: calc(100% - 2 * var(--orb-surface-inset));
+  pointer-events: none;
+}
+/* One outline runs behind the controls and whichever panel is open. */
+body[data-orb-layout] #orbSurface::before {
+  content: ""; position: absolute; top: 0; inset-inline: 0; height: 100%; box-sizing: border-box;
+  border-radius: var(--orb-surface-radius);
   border: 1px solid var(--orb-panel-border);
   background: var(--orb-panel-bg);
+  opacity: 0; transition: opacity 180ms ease;
+}
+body[data-orb-layout][data-orb-reveal=true] #orbSurface::before { opacity: 1; }
+body[data-orb-layout] #orbSurface:has(.orb-panel:not([hidden]))::before {
+  animation: orb-surface-extend 190ms cubic-bezier(.22,.61,.36,1);
+}
+@keyframes orb-surface-extend {
+  from { height: min(100%, var(--orb-strip-height)); }
+  to { height: 100%; }
+}
+body[data-orb-layout] .orb-panel {
+  position: relative; z-index: 2; min-block-size: 0; margin-inline: 12px;
+  display: grid; gap: 8px; padding-block: 10px 14px;
+  overflow-y: auto; pointer-events: auto;
+  border-block-start: 1px solid var(--orb-panel-border);
+  --orb-panel-entry: -4px;
+  animation: orb-panel-enter 150ms ease-out 40ms backwards;
+}
+@keyframes orb-panel-enter {
+  from { opacity: 0; transform: translateY(var(--orb-panel-entry)); }
+  to { opacity: 1; transform: none; }
 }
 body[data-orb-layout][data-orb-above=true] :is(.top, #orbStrip) { top: auto; bottom: 0; }
-body[data-orb-layout][data-orb-above=true] .top::before { top: calc(4px - var(--orb-context-height)); bottom: 4px; }
 body[data-orb-layout][data-orb-above=true] #orbContext { top: auto; bottom: var(--orb-row); align-content: end; }
-body[data-orb-layout][data-orb-above=true] .orb-panel { top: auto; bottom: calc(var(--orb-panel-offset) + 2px); }
+body[data-orb-layout][data-orb-above=true] #orbSurface {
+  top: auto; bottom: var(--orb-surface-inset);
+  padding-block: 0 var(--orb-strip-height);
+}
+body[data-orb-layout][data-orb-above=true] #orbSurface::before { top: auto; bottom: 0; }
+body[data-orb-layout][data-orb-above=true] .orb-panel {
+  padding-block: 14px 10px;
+  border-block-start: 0;
+  border-block-end: 1px solid var(--orb-panel-border);
+  --orb-panel-entry: 4px;
+}
 body[data-orb-layout] :is(#card, #pillTheme) { height: 100%; }
 #orbSettings sp-picker { width: 100%; }
 #orbSettings .row sp-picker { flex: 1 1 auto; min-width: 0; }
@@ -184,6 +216,6 @@ body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) .orb {
 body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pigment, .orb-stars) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   body[data-orb-layout] .orb-pigment:not(.orb-blue)::after { display: none; }
-  body[data-orb-layout] :is(#orbStrip, #orbContext, .orb-pigment, .orb-shade),
-  body[data-orb-layout] .top::before { animation: none; transition: none; }
+  body[data-orb-layout] :is(#orbStrip, #orbContext, .orb-panel, .orb-pigment, .orb-shade),
+  body[data-orb-layout] #orbSurface::before { animation: none !important; transition: none; }
 }
