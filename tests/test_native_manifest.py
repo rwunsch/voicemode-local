@@ -157,10 +157,8 @@ INTENDED_STEP_LINES.append(b'    {"copy": "voice_fallback.py", "to": "voice_fall
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_voice_fallback.py", "targets": ["simple_failover.py", "tools/converse.py", "voice_profiles.py"], "why": "an uninstalled voice is spoken with an installed one of its language, never a 500, and converse says so; on 9.x also where the resolver refuses it; needs voice_fallback.py"},\n')
 INTENDED_PATCHES.append(("patch_voice_fallback.py", ["simple_failover.py", "tools/converse.py", "voice_profiles.py"]))   # voice_profiles.py: 2026-11-29 (9.2.0 B2)
 INTENDED_COPIES += ["voice_languages.py", "voice_fallback.py"]
-# 2026-11-17: echo labels from settings; STT language follows the pill.
-INTENDED_STEP_LINES.append(b'    {"patch": "patch_echo_labels.py", "targets": ["tools/converse.py"], "why": "the transcript echo lines\' labels come from VOICEMODE_ECHO_ASSISTANT_LABEL and VOICEMODE_ECHO_USER_LABEL"},\n')
+# 2026-11-17: STT language follows the pill (its echo-labels sibling was deleted for 9.2.0: VM-2442).
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_stt_language.py", "targets": ["simple_failover.py"], "why": "the STT request passes the pill\'s language for the session; needs voice_pill_state.py and voice_languages.py"},\n')
-INTENDED_PATCHES.append(("patch_echo_labels.py", ["tools/converse.py"]))
 INTENDED_PATCHES.append(("patch_stt_language.py", ["simple_failover.py"]))
 # 2026-11-17: scipy.signal is imported at start on WSL/Mac too (a cold import outlasts the stall backstop).
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_load_scipy_early.py", "targets": ["tools/converse.py"],\n'
