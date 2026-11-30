@@ -493,6 +493,15 @@ VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM_SRC=<pristine 9.2.0> \
   `with` that held it open: WinError 32 after playback, so every buffered turn failed and
   never listened. `patch_windows_tempfile.py` closed first until upstream did (#587, in 9.1.0);
   it was retired for 9.2.0.
+- **A `voicemode.env` written outside UTF-8 mode crashed the voice server at import.**
+  Upstream writes its default template and reads every config file in the locale encoding.
+  The template has a multiplication sign ("~2× realtime"), which a process without UTF-8 mode
+  writes as cp1252 byte 0xD7; our voice server runs with `PYTHONUTF8=1` and then died with
+  UnicodeDecodeError before initialize (Windows VM, 2026-11-30, FELIX-voice, 3/3 runs with two
+  sessions). The same code is in 8.12.0. `patch_env_file_encoding.py` writes the template as
+  UTF-8 and reads a file that is not UTF-8 in the ANSI code page (else cp1252), naming it on
+  stderr; the file itself is left as it is. Which process wrote the cp1252 copy, and where it
+  lives, was not found on that run.
 - **Check the default input before a spoken test.** On Robert's laptop the default input
   (Jabra Engage 75) recorded digital silence (rms 0.5 over 120 s, n=2) while other mics had
   signal; voice-mode then reports "No speech detected" after the full listen.

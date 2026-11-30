@@ -139,11 +139,17 @@ HEARD_LINES = [
     b'    {"patch": "patch_heard_text_setting.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log read as conversation_text reads it: the environment, then voicemode.env, quotes ignored; needs patch_heard_text_switch"},\n',
 ]
 HEARD_PATCHES = [("patch_heard_text_setting.py", ["heard.py"])]
+# Windows VM 2026-11-30: voicemode.env written as UTF-8 and read in any encoding; right after
+# patch_git_timeout in both lists.
+ENV_ENCODING_LINES = [
+    b'    {"patch": "patch_env_file_encoding.py", "targets": ["config.py"], "why": "voicemode.env is written as UTF-8 and read in whatever encoding wrote it: a cp1252 template (multiplication sign) crashed every UTF-8-mode voice server at import on Windows"},\n',
+]
+ENV_ENCODING_PATCHES = [("patch_env_file_encoding.py", ["config.py"])]
 INTENDED = {
-    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES,
+    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES,
                       "copies": [], "edits": []},
-    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES, "copies": [], "edits": []},
+    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES,
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES, "copies": [], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

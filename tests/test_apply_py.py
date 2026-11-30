@@ -130,6 +130,8 @@ INTENDED_SINCE_BASELINE: list = [
     # review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as
     # conversation_text does (environment, then voicemode.env, quotes ignored)
     ("patch_heard_text_setting.py", ["heard.py"], "(heard text setting)"),
+    # Windows VM 2026-11-30: voicemode.env written as UTF-8 and read in any encoding
+    ("patch_env_file_encoding.py", ["config.py"], "(env file encoding)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = []
