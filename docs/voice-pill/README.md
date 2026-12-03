@@ -56,7 +56,8 @@ window. No launcher starts it any more.
   - `VOICEMODE_PILL` is true.
   - `VOICEMODE_PILL_AUTOSTART` is not `off`.
   - There is no `<base>/pill/closed`.
-  - The pid in `<base>/pill/backend.json` is not alive.
+  - The pid in `<base>/pill/backend.json` is not alive, or it runs older code and is not in use
+    (see "A new pill replaces an unused old one").
   - No start was tried in the last 20 s (`autostart.json`).
 
   Each attempt is logged in `<base>/pill/autostart.log`. The start command depends on the OS:
@@ -70,9 +71,12 @@ window. No launcher starts it any more.
 
   `pill-windows.ps1`, `voice_pill_mac.py` and `ui/pill` are copied into the voice_mode
   package by `patches/apply.py`.
-- **Sticky close.** ✕ writes `<base>/pill/closed`, and the snapshot then says `visible:
-  false`. The marker is removed when a session enters its first turn while no other
-  session is live (a fresh start), and when the backend quits.
+- **Sticky close.** Quit (tray menu) and "hide the pill" write `<base>/pill/closed`. The window
+  and its backend then end (2026-12-03; before, the window only hid and kept its lock). No voice
+  turn opens the pill again until the marker is gone: "show the pill" removes it, and so does a
+  session's first turn while no other session is live (a fresh start). Both start a new window.
+  A window started by hand or at login while the marker is there stays up, hidden, as before.
+  With `VOICEMODE_PILL_AUTOSTART=off` the server starts no window, so after Quit the host must.
 - **Quit.** The backend never quits in its first 30 s. After that, once there has been no
   live session and no push-to-talk for 20 s, it prints `{"quit": true}` and exits with code 3.
   Both windows close on code 3 and do not restart. `voice_stop` removes the session at once,
@@ -91,6 +95,34 @@ window. No launcher starts it any more.
     `VOICEMODE_PILL_PYTHON` (a voicemode.env value is ignored).
   - `voicemode-switch pill on|off` and `voicemode_native.py pill on|off` still open or close
     the window at once.
+
+### A new pill replaces an unused old one (2026-12-03)
+
+Only one pill window runs: per Windows sign-in for WSL installs, per folder for native Windows,
+per home folder on a Mac. Before, a hidden old window kept the lock and a newer install's pill
+never opened, with no reason given.
+
+- **In use** means: a voice turn of one of that pill's chats is on (or it holds Pause), or the
+  user has not hidden it and such a turn happened in the last 10 minutes. Idle chats do not count.
+- **Who may replace.** Only a start from a voice turn or "show the pill" (`-Takeover` /
+  `--takeover`). A login start or `pill on` never does. The 20 s launch spacing is unchanged. A
+  pill that was just started counts as used for 10 minutes, so two installs cannot close each
+  other's pills in a loop.
+- **How.** The new window waits 3 s for the lock, then runs its own backend as
+  `voice_pill.py --may-replace`. That finds the running backend in the window log, checks it is
+  alive and is the one its own `backend.json` names, and judges it. Unused: the window sets the
+  old one's stop event (Mac: SIGTERM to the window) and waits up to 10 s for the lock.
+- **In use, or not known:** the old pill stays, and the reason goes to `<base>/pill/blocked.json`.
+  `voice_pill status` and `show` say it. `show` waits up to 15 s for that answer.
+- **Same base, updated files.** `backend.json` now holds `code` (a fingerprint of the pill's
+  files), `code_at` (their newest change) and `turn_at` (the last turn, written every 10 s). A
+  voice turn replaces the pill if its code differs, ours was installed later, and it is unused.
+- **Older versions (before this) record no turn times.** One hidden with Quit and with no turn on
+  is replaced. One that still shows cannot be judged, so it stays: hide it there, then show the
+  pill here. v1.0.0 (no log line) and v1.1.0 (no `backend.json`) are always left.
+- **Not tested.** The Mac part has only been tested with fakes, never on a Mac. The WSL window's
+  fixed lock names were not used in a test, because a live pill holds them; the same code was
+  tested in native mode with its own names, and with no window on screen.
 
 Validated live on WSL (2026-11-11, n=1 each step, real converse turns after `/mcp` reconnect):
 - The turn started the window: launch 11:35:21, backend up 11:35:28.
@@ -191,15 +223,15 @@ run: a native converse turn through Claude Code, and macOS.
   **Minimize only, Quit is in the menu** (Robert 2026-11-27, Stefan's "discoverable resume
   path"): the pill has one window button, `_`, which minimizes to the tray (Windows) or menu
   bar (Mac). The ✕ is gone: it had come to do the same as `_` (Robert: "remove the X and keep
-  minimize"). The icon's menu has "Show pill" (`{"cmd":"restore"}`) and "Quit pill (say 'show the pill' to get it back)" (`{"cmd":"quit"}`, which the page turns into the old close: `dismiss` +
-  hidden); the icon's hover says where it is. Windows: right-click the tray icon (a
+  minimize"). The icon's menu has "Show pill" (`{"cmd":"restore"}`) and "Quit pill (say 'show the pill' to get it back)" (`{"cmd":"quit"}`, which the page turns into `dismiss` and, since 2026-12-03,
+  `{"window":{"quit":true}}`, which ends the window); the icon's hover says where it is. Windows: right-click the tray icon (a
   `ContextMenuStrip` on the `NotifyIcon`; a left click restores). Opened by Robert on
   WSL/Windows 2026-11-27 (n=1: "Show pill" and "Quit pill" shown). Mac: **any click** on the
   menu-bar dot opens the menu (`statusItem.setMenu_`, the Mac convention, AppKit does the
   clicking). The first build restored on a click and opened the menu on right-click or
   Control-click via `sendActionOn_`; on Robert's Mac the right-click gave no menu, so Quit
   could not be reached. Retested by FELIX-MAC 2026-11-27 on macOS 26.7.1 (n=1): click opens the menu, Show and Quit work.
-  Quit hides the pill until voice restarts from scratch or someone says "show the pill"; the first
+  Quit ends the pill until voice restarts from scratch or someone says "show the pill"; the first
   label, "until the next voice session", was wrong while other sessions run (FELIX-MAC).
 
 - **Wake and the button layout, before v1.2.26** (2026-11-07, Robert's decision: a play and a

@@ -32,7 +32,9 @@ def tool(monkeypatch, tmp_path):
     pa.ensure = ensure
     pa.start_result = None   # set to ("failed", why) to fake a start that did not happen
 
-    def start(base=None):
+    def start(base=None, show=False):
+        if show:
+            st.set_pill_closed(False)
         if pa.start_result is not None:
             pa.calls.append(base)
             return pa.start_result
@@ -59,6 +61,7 @@ def tool(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("vbt_tool", PATCHES / "voice_barge_tool.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    mod.SHOW_WAIT_S = 0.0
     return mod, st, pa, tools
 
 
@@ -185,6 +188,29 @@ def test_show_says_a_failed_start_failed_and_why(tool):
     pa.start_result = ("failed", "the middle process exited with 1: not executable")
     out = run(mod, "show")
     assert "could not start" in out.lower() and "not executable" in out and "starting" not in out.lower()
+
+
+def test_show_and_status_say_why_another_pill_kept_this_one_from_opening(tool):
+    mod, st, pa, _ = tool
+    real = pa.start
+
+    def start(base=None, show=False):
+        out = real(base, show)
+        st.set_blocked("Another voice pill is open and is in use (x).")
+        return out
+    pa.start = start
+    assert run(mod, "show") == "Another voice pill is open and is in use (x)."
+    assert "in use (x)" in run(mod, "status")
+    pa.start = lambda base=None, show=False: ("not_due", "")   # asked again within the spacing
+    assert "in use (x)" in run(mod, "show")
+    pa.alive = True
+    assert "in use (x)" not in run(mod, "status")
+
+
+def test_show_does_not_report_a_refusal_from_an_earlier_start(tool):
+    mod, st, _, _ = tool
+    st._write_json(st._base(None) / "blocked.json", {"reason": "old news", "at": 1.0})
+    assert "old news" not in run(mod, "show")
 
 
 # -- voice_barge status shows the recorded interruption latency ----------------

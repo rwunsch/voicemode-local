@@ -8,11 +8,17 @@ window only when all of these hold:
   - VOICEMODE_PILL is true (environment, then voicemode.env: voice_pill_state.setting)
   - VOICEMODE_PILL_AUTOSTART is not "off" (off: this server never starts or stops a window)
   - the user has not closed the pill (<base>/pill/closed; see voice_pill_state)
-  - no pill backend is alive (<base>/pill/backend.json, written by voice_pill.main)
+  - no pill backend is alive (<base>/pill/backend.json, written by voice_pill.main), or the one
+    that is runs older code and is not in use (voice_pill_state.pill_in_use): then it is replaced
   - no start was tried in the last LAUNCH_SPACING_S (two sessions entering at once)
 
 The window closes itself when no session is left (voice_pill.EXIT_DONE), so nothing this
 starts outlives the last voice session for long.
+
+Every start from here may replace another install's unused pill (-Takeover / --takeover): a
+start comes only from a voice turn or "show the pill". The window asks its backend whether the
+running pill is in use (voice_pill.may_replace); if it is, or that is not known, it stays and
+the reason is kept in <base>/pill/blocked.json.
 
 Per OS, from the files apply.py copies into the voice_mode package:
   native Windows  powershell.exe -STA pill-windows.ps1 -BackendExe <python>
@@ -94,13 +100,24 @@ def _launch_due(base) -> bool:
     return True
 
 
-def should_start(base=None) -> bool:
+def older_unused(base=None) -> int | None:
+    """The pid of this base's own backend when it runs older code and is not in use, else None."""
+    if not backend_alive(base):
+        return None
+    info = st._read_json(st._base(base) / "backend.json")
+    if not st.runs_older_code(info):
+        return None
+    used, _ = st.pill_in_use(st._base(base), st.upstream_home(), st.control_socket_path(), ignore=os.getpid())
+    return info["pid"] if used is False else None
+
+
+def should_start(base=None, replacing=False) -> bool:
     kind = platform_kind()
     if kind is None or not st.pill_enabled() or not autostart_on():
         return False
     if kind == "macos" and not Path(mac_python()).exists():
         return False   # no pill venv yet: `voicemode-switch pill on` makes it
-    return not st.pill_closed(base) and not backend_alive(base)
+    return not st.pill_closed(base) and (replacing or not backend_alive(base))
 
 
 def data_dir(base=None) -> Path:
@@ -152,19 +169,20 @@ def start_command(kind: str, base=None) -> list[str]:
                 "-WindowStyle", "Hidden", "-File", str(script),
                 "-BackendExe", backend_python(),
                 "-BackendArgs", subprocess.list2cmdline(["-m", "voice_mode.voice_pill", "--stdio"]),
-                "-DataDir", str(data_dir(base))]
+                "-DataDir", str(data_dir(base)), "-Takeover"]
     if kind == "wsl":
         backend = f'"{backend_python()}" "{HERE / "voice_pill.py"}" --stdio'
         args = ",".join(_ps_quote(a) for a in (
             "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-            f'"{_wsl_windows_path(script)}"', "-BackendCommand", f'"{backend.replace(chr(34), chr(92) + chr(34))}"'))
+            f'"{_wsl_windows_path(script)}"', "-BackendCommand", f'"{backend.replace(chr(34), chr(92) + chr(34))}"',
+            "-Takeover"))
         # Start-Process: the window is a Windows process of its own, not a child of this
         # WSL interop call, so it outlives the voice server that started it.
         return ["powershell.exe", "-NoProfile", "-Command",
                 f"Start-Process powershell.exe -WindowStyle Hidden -ArgumentList {args}"]
     if kind == "macos":
         return [mac_python(), str(HERE / "voice_pill_mac.py"),
-                "--backend", f'"{backend_python()}" "{HERE / "voice_pill.py"}" --stdio']
+                "--backend", f'"{backend_python()}" "{HERE / "voice_pill.py"}" --stdio', "--takeover"]
     raise ValueError(kind)
 
 
@@ -248,12 +266,33 @@ def spawn(command: list[str], kind: str, base=None):
         return pid
 
 
-def start(base=None) -> tuple[str, str]:
+QUIT_WAIT_S = 3.0   # "show" right after "hide": the hidden pill's backend is on its way out
+
+
+def _lift_close(base) -> None:
+    """"Show the pill": undo the user's close. A backend that is quitting because of that close
+    goes first, or it would be taken for a running pill."""
+    if st.pill_closed(base):
+        deadline = time.monotonic() + QUIT_WAIT_S
+        while "turn_at" in st._read_json(st._base(base) / "backend.json") and backend_alive(base) \
+                and time.monotonic() < deadline:
+            time.sleep(0.1)
+    st.set_pill_closed(False, base)
+
+
+def start(base=None, show=False) -> tuple[str, str]:
     """Bring the window up if it should be up: ("started", ""), ("not_due", "") when it should
     not or a start was claimed in the last LAUNCH_SPACING_S, or ("failed", why) when the start
-    did not happen (Talos on FELIX #1813: a failed detached launch used to count as started)."""
-    if not should_start(base) or not _launch_due(base):
+    did not happen (Talos on FELIX #1813: a failed detached launch used to count as started).
+    show: the user asked for the pill, so an earlier close is undone, after the running pill was
+    judged: an old version hidden by the user is known to be unused only by that close."""
+    replace = older_unused(base) if st.pill_enabled() and autostart_on() else None
+    if show:
+        _lift_close(base)
+    if not should_start(base, replace is not None) or not _launch_due(base):
         return ("not_due", "")
+    if replace is not None:
+        st._write_json(st._base(base) / "takeover.json", {"pid": replace, "at": time.time()})
     global last_failure
     last_failure = ""
     kind = platform_kind()

@@ -17,6 +17,7 @@ Installed into voice_mode/tools/voice_barge_tool.py by patches/apply.sh.
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 from voice_mode import pill_autostart, voice_pill_state
@@ -70,9 +71,9 @@ def _pill_show() -> str:
     if not voice_pill_state.pill_enabled():
         return ("The voice pill is switched off (VOICEMODE_PILL is not true), so it was not started. "
                 "Switching it on is part of this install's voice setup.")
-    voice_pill_state.set_pill_closed(False)
+    asked = time.time()
     try:
-        outcome, why = pill_autostart.start()
+        outcome, why = pill_autostart.start(show=True)   # undoes an earlier close first
         up = pill_autostart.backend_alive()
     except Exception as e:  # the tool answers in words, never with a traceback
         return f"Could not start the pill window ({type(e).__name__}: {e}); see {_pill_log()}."
@@ -80,10 +81,32 @@ def _pill_show() -> str:
         return f"Could not start the pill window: {why}"
     started = outcome == "started"
     if started:
-        return "The pill window is starting; it shows while a voice session is live."
+        return _pill_refused(asked) or "The pill window is starting; it shows while a voice session is live."
     if up:
         return "The pill is already showing (its window is running); any earlier close is undone."
+    found = voice_pill_state.blocked()
+    if found and asked - found["at"] < pill_autostart.LAUNCH_SPACING_S:
+        return found["reason"]
     return _pill_why_not()
+
+
+SHOW_WAIT_S = 15.0   # a start says within this long that another pill is in use (WSL is slowest)
+
+
+def _pill_refused(asked: float) -> str:
+    """Wait for the start just made: the reason it opened no pill, or "" (up, or still starting)."""
+    deadline = time.monotonic() + SHOW_WAIT_S
+    while True:
+        found = voice_pill_state.blocked()
+        up = pill_autostart.backend_alive()
+        told = found if found and found["at"] >= asked else {}
+        if told and not told.get("pending"):
+            return told["reason"]
+        if up and not found:
+            return ""
+        if time.monotonic() >= deadline:
+            return told.get("reason", "") if not up else ""
+        time.sleep(0.25)
 
 
 def _pill_why_not() -> str:
@@ -115,9 +138,13 @@ def _pill_status() -> str:
         up = pill_autostart.backend_alive()
     except Exception:
         up = False
+    found = {} if up else voice_pill_state.blocked()
+    refused = (f" The last start, at {time.strftime('%H:%M', time.localtime(found['at']))}, opened no "
+               f"window: {found['reason']}" if found else "")
     return ("Pill is " + ("enabled" if enabled else "turned off (VOICEMODE_PILL is not true)")
             + "; " + ("its window is running" if up else "no window is running")
-            + "; " + ("closed by the user (say 'show the pill' to bring it back)." if closed else "not closed."))
+            + "; " + ("closed by the user (say 'show the pill' to bring it back)." if closed else "not closed.")
+            + refused)
 
 
 @mcp.tool()

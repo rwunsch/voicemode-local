@@ -81,7 +81,7 @@ def test_stop_event_name_is_passed_in_not_fixed_in_csharp():
 
 
 def test_mutex_uses_the_mode_name():
-    assert re.search(r"New-Object Threading\.Mutex\(\$true, \$MutexName, \[ref\]\$created\)", TEXT)
+    assert "$mutex = New-Object Threading.Mutex($false, $MutexName)" in TEXT
 
 
 @pytest.mark.skipif(shutil.which("powershell.exe") is None or shutil.which("wslpath") is None,
