@@ -5,10 +5,17 @@ Speak instead of type, in FELIX or any other app, without a separate tool. Two t
 worked on 2026-12-03: Windows laptop (n=8 dictations in the live-words test) and Mac (n=2, reported by FELIX-MAC).
 
 ## What the user sees (decided by Robert)
-1. Hold the dictation shortcut: the Pill opens, also when it was closed, and shows "Listening".
-2. While speaking: the words appear. Look A: the Pill grows in place; the Orb gets a bubble beside it.
+1. Hold the dictation shortcut: "Listening" appears. Where, see the table.
+2. While speaking: the words appear.
+
+   | Pill or Orb | Words appear |
+   |---|---|
+   | Visible | Look A: the Pill grows in place; the Orb gets a bubble beside it |
+   | Minimized (tray, Mac menu bar) or quit | Look B: a box at the bottom of the screen; the Pill stays minimized (Robert, 2026-12-03) |
+   | Slid out of view, or the narrow strip at the edge | Look B (my call: the text does not fit there) |
+
 3. Let go: "Writing", then the final text is typed where the cursor is.
-4. The Pill goes back to how it was before: closed, small or open.
+4. The box disappears; the Pill or Orb is as it was before.
 - Talk and dictation shortcuts are both configurable.
 
 ## Goals

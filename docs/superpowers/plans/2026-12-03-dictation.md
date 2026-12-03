@@ -98,14 +98,14 @@ assert exact(parse("ctrl+space"), {"ctrl"})
 - [ ] Failing tests: status round trip; another user's endpoint refused (Windows); `VOICEMODE_DICTATE` unset → helper not started, `on` → started, `off` → stopped; invalid key → status `problem` with the reason and the default in use; two helpers: the second exits.
 - [ ] Fail, implement, pass, commit.
 
-### Task 6: The Pill shows it (look A)
+### Task 6: The Pill shows it (look A), and the box when it is not visible (look B)
 
 **Files:** Modify `patches/voice_pill.py` (`gather`, `build_snapshot`, `run_stdio`), `patches/pill_autostart.py`, `ui/pill/index.html|app.js|model.js|pill.css`; Test `tests/test_voice_pill.py`, `tests/pill_model.test.mjs`, `tests/test_pill_autostart.py`.
 
-**Interfaces — Consumes:** `dictation_client.status`. **Produces:** snapshot key `dictation: null | {state, text, message}`; `pill_autostart.start_for_dictation(base) -> tuple[str, str]`, which never changes the closed marker; model `dictationView(s) -> {open, title, text}`.
+**Interfaces — Consumes:** `dictation_client.status`. **Produces:** snapshot key `dictation: null | {state, text, message}`; `pill_autostart.start_for_dictation(base) -> tuple[str, str]`, which never changes the closed marker; model `dictationView(s) -> {place: "pill"|"box"|null, title, text}`; a second window of the Pill process (`?view=dictation`, same page and colours, 640 px wide, bottom centre of the screen with the active window, click-through, never active, not in Alt+Tab). Modify `pill-windows.ps1`.
 
-- [ ] Failing tests: snapshot interval 0.1 s while a dictation runs; `closed` is false in the snapshot during a dictation and true again after; expanded, docked, tucked and size unchanged in `ui.json`; the backend stays up (hidden) while the dictation helper runs; after Quit it stays away until the next dictation; view titles exactly "Listening", "Writing" and the problem message; text shows the last 230 characters; page text is set with `textContent`; no command in the Windows window log carries text.
-- [ ] Fail, implement, pass; screenshots light and dark of listening, writing and problem; commit.
+- [ ] Failing tests: snapshot interval 0.1 s while a dictation runs; `closed` is NOT changed by a dictation; place is `pill` when the Pill is visible as pill, expanded or docked, `box` when closed, minimized, tab or rail, null when idle; minimized during a dictation: the words move to the box; the box never shows together with the grown Pill; expanded, docked, tucked and size unchanged in `ui.json`; the backend stays up (hidden) while the dictation helper runs; after Quit it stays away until the next dictation; view titles exactly "Listening", "Writing" and the problem message; text shows the last 230 characters; page text is set with `textContent`; no command in the Windows window log carries text.
+- [ ] Fail, implement, pass; screenshots light and dark of listening, writing and problem, in both places; commit.
 
 ### Task 7: Talk key setting and the shortcut bug
 
@@ -121,5 +121,5 @@ assert exact(parse("ctrl+space"), {"ctrl"})
 **Files:** Create `docs/dictation/README.md`; Modify `CLAUDE.md`, `docs/felix-integration/README.md`.
 
 - [ ] Docs: settings, what is stored (nothing), limits (admin apps, 60 s, WSL not yet).
-- [ ] Full suite green; independent review; Defender check in the VM (with Robert's yes); real dictation by Robert with the Pill open, hidden and quit, German and English, in FELIX and one other app.
+- [ ] Full suite green; independent review; Defender check in the VM (with Robert's yes); real dictation by Robert with the Pill open, minimized, slid out of view and quit, German and English, in FELIX and one other app.
 - [ ] Release only with Robert's go.
