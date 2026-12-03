@@ -2365,6 +2365,14 @@ def test_the_gpu_check_fails_when_the_server_names_no_backend(vn, fake_whisper, 
         vn.check_whisper_gpu(runtime)
 
 
+@pytest.mark.parametrize("entry,log", [
+    ({"log": "x/output/piper-1.log"}, "x/output/piper-1.log"),
+    ({"failed": "service_start_failed", "data": {"log": "x/output/piper-2.log"}}, "x/output/piper-2.log"),
+    ({"failed": "no_free_port", "data": None}, None), (None, None)])
+def test_the_output_file_of_a_service_that_did_not_start_is_found(vn, entry, log):
+    assert vn.recorded_log(entry) == log
+
+
 def test_status_says_where_the_running_speech_programs_run(vn, tmp_path, monkeypatch):
     log = tmp_path / "output" / "stt-20261203-100000-000000.log"
     log.parent.mkdir()

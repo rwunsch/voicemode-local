@@ -1050,7 +1050,7 @@ def test_a_posix_restart_goes_through_detach_and_a_failure_is_a_restart_failure(
     assert asked[0][:2] == (["tts", "--port", "28885"], str(profile.working_dir)) and asked[0][3]["NO_PROXY"]
     assert json.loads((profile.run_dir / "state.json").read_text())["tts"]["pid"] == 4242
     # The restart writes to its own file, and the record names it.
-    assert asked[0][2] != log and asked[0][2] == state["tts"]["log"] and "/output/tts-" in asked[0][2]
+    assert asked[0][2] != log and asked[0][2] == state["tts"]["log"] and Path(asked[0][2]).parent.name == "output"
     results = []
     host.restart_dead_services(profile, Hooks(), state, host.WatchState(), 1000.0, results)
     assert codes(results) == ["service_restart_failed"] and state["tts"]["pid"] == 4242

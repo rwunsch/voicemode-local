@@ -859,7 +859,7 @@ def test_a_detach_failure_is_a_service_and_watchdog_start_failure(world, monkeyp
     assert read_state(profile) == {}
     # what was asked: the profile's commands, in the working folder, logging to the service's log
     tts = next(c for c in calls if "tts" in c[0])
-    assert tts[1] == str(profile.working_dir) and "/output/tts-" in tts[2] and tts[3]["NO_PROXY"]
+    assert tts[1] == str(profile.working_dir) and Path(tts[2]).parent.name == "output" and tts[3]["NO_PROXY"]
     release(profile, world.connector.pid)
 
 

@@ -39,6 +39,7 @@ def wrote(tmp_path, text):
     ("whisper_backend_init_gpu: failed to initialize CUDA0 backend\n", "unknown", None),  # never measured
     ("whisper_backend_init_gpu: using CUDA0 backend", "unknown", None),         # still being written
     ("my text: whisper_backend_init_gpu: using CUDA0 backend\n", "unknown", None),  # not its own line
+    (CARD + "whisper_backend_init_gpu: failed to initialize CUDA0 backend\n", "unknown", None),  # said before it tried
     (CARD + PROCESSOR, "unknown", None),                                        # two answers: no guess
 ])
 def test_whisper_device_says_only_what_the_program_said(tmp_path, text, device, backend):
@@ -118,6 +119,29 @@ def test_each_start_gets_its_own_empty_file_and_the_last_few_are_kept(tmp_path):
     assert len(set(made)) == 6
     assert [p.exists() for p in made] == [False] * (6 - output.KEEP) + [True] * output.KEEP
     assert all(p.exists() for p in foreign)      # other kinds and other files are left alone
+
+
+def test_starts_that_wrote_nothing_do_not_push_out_a_crash(tmp_path):
+    crash = output.fresh(tmp_path, "tts")
+    crash.write_text("traceback")
+    for _ in range(5):
+        output.fresh(tmp_path, "tts")     # failed launches: empty
+    assert crash.read_text() == "traceback"
+
+
+def test_the_names_are_utc_so_summer_time_cannot_reorder_them(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    seen = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            seen.append(tz)
+            return datetime.now(tz)
+
+    monkeypatch.setattr(output, "datetime", Clock)
+    output.fresh(tmp_path, "tts")
+    assert seen == [timezone.utc]
 
 
 def test_a_file_that_cannot_be_deleted_does_not_stop_the_start(tmp_path, monkeypatch):

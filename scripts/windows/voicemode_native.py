@@ -1194,6 +1194,13 @@ def failure(results, runtime):
                       "If this repeats, run setup again, then restart the voice connector.")
 
 
+def recorded_log(entry):
+    """The output file state.json names for a service, also one that could not be started."""
+    entry = entry if isinstance(entry, dict) else {}
+    data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+    return entry.get("log") or data.get("log")
+
+
 def ensure_speech(profile, helpers=True):
     """Lease this connector and make sure the speech services answer (vml_supervisor); with
     helpers, the trigger and the listener follow their modes too. Returns the services' ports."""
@@ -1210,8 +1217,7 @@ def ensure_speech(profile, helpers=True):
         # Piper is the second TTS server: without it Kokoro still speaks (a Piper voice too, with
         # an installed Kokoro voice of its language, patches/voice_fallback.py).
         recorded = (read_json(Path(profile.run_dir) / "state.json", {}) or {}).get("piper")
-        log = recorded.get("log") if isinstance(recorded, dict) else None
-        log = log or Path(profile.run_dir) / "output"
+        log = recorded_log(recorded) or Path(profile.run_dir) / "output"
         print(f"voicemode-local: Piper TTS did not start (see {log}); speech uses Kokoro only.",
               file=sys.stderr, flush=True)
     return {kind: ports[kind] for kind in (*SPEECH, "piper") if kind in ports}

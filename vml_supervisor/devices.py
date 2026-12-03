@@ -16,6 +16,8 @@ from .services import LOOPBACK, local_get
 
 READ = 262144   # bytes from the start of the file: the line is written while the model loads
 _WHISPER_LINE = re.compile(r"whisper_backend_init_gpu: (?:using (\S+) backend|no GPU found)\s*")
+# "using X backend" is printed before the backend is started; a failure is a line of its own.
+_WHISPER_FAILED = re.compile(r"whisper_backend_init_gpu: .*fail.*\s*")
 _PROVIDERS = {"CUDAExecutionProvider": "card", "DmlExecutionProvider": "card",
               "CPUExecutionProvider": "processor"}
 
@@ -42,6 +44,9 @@ def whisper_device(path) -> Device:
             lines = handle.read(READ).decode("utf-8", "replace").splitlines(keepends=True)
     except OSError as error:
         return Device("unknown", None, str(error))
+    failed = next((line for line in lines if _WHISPER_FAILED.fullmatch(line)), None)
+    if failed is not None:
+        return Device("unknown", None, failed.strip())
     # A line without its end may still be being written.
     found = {m.group(0).strip(): m.group(1) for line in lines if line.endswith("\n")
              and (m := _WHISPER_LINE.fullmatch(line))}
