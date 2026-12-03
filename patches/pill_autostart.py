@@ -116,6 +116,14 @@ def older_unused(base=None) -> int | None:
     return info["pid"] if used is False else None
 
 
+def older_kept(base=None) -> str:
+    """Why this base's own pill, running older code, is kept (it is or may be in use); else ""."""
+    if not backend_alive(base) or not st.runs_older_code(st._read_json(st._base(base) / "backend.json")):
+        return ""
+    used, why = st.pill_in_use(st._base(base), st.upstream_home(), st.control_socket_path(), ignore=os.getpid())
+    return "" if used is False else why
+
+
 def should_start(base=None, replacing=False) -> bool:
     kind = platform_kind()
     if kind is None or not st.pill_enabled() or not autostart_on():
@@ -284,10 +292,15 @@ def start(base=None, show=False) -> tuple[str, str]:
         return ("not_due", "")
     if replace is not None:
         st._write_json(st._base(base) / "takeover.json", {"pid": replace, "at": time.time()})
+    # Replaced by the real answer, or removed by the backend that comes up. Written here because
+    # the window may get no answer to its question, and then nobody else can write one.
+    st.set_blocked(f"The pill window was started but gave no answer; see {st._base(base) / 'autostart.log'} "
+                   "and pill-window.log.", base, pending=True)
     global last_failure
     last_failure = ""
     kind = platform_kind()
     if spawn(start_command(kind, base), kind, base) is None:
+        st.set_blocked(None, base)
         return ("failed", last_failure or f"the window process could not be started; see {st._base(base) / 'autostart.log'}")
     return ("started", "")
 

@@ -79,23 +79,28 @@ class Old:
         (self.home / "conch").write_text(json.dumps({"pid": pid}))
 
     def serve(self, **status):
-        """A voice server on this pill's own control socket; status None: it never answers."""
+        """A voice server on this pill's own control socket."""
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(str(self.sock))
         srv.listen(8)
 
         def run():
-            kept = []
             while True:
                 try:
                     c, _ = srv.accept()
                 except OSError:
                     return
-                kept.append(c)
-                if not status.get("mute"):
+                with c:
                     c.makefile("rb").readline()
                     c.sendall((json.dumps(status) + "\n").encode())
         threading.Thread(target=run, daemon=True).start()
+        return srv
+
+    def silent(self):
+        """A server that listens but never answers: nothing accepts."""
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(str(self.sock))
+        srv.listen(8)
         return srv
 
     def used(self, ignore=None):
@@ -135,7 +140,7 @@ def test_another_installs_turn_or_the_asking_chats_own_is_not_use(old):
     assert old.used(ignore=ME)[0] is False
 
 
-@pytest.mark.parametrize("ago, used", [(60, True), (590, True), (700, False), (-50, True)])
+@pytest.mark.parametrize("ago, used", [(60, True), (590, True), (700, False), (-2, True), (-50, None), (-9e9, None)])
 def test_the_last_turn_decides_for_a_pill_that_shows(old, ago, used):
     old.backend(turn_at=time.time() - ago)
     assert old.used()[0] is used
@@ -206,12 +211,14 @@ def test_a_server_that_answers_idle_is_no_turn(old):
 
 def test_a_socket_that_does_not_answer_is_unknown(old):
     old.hide()
-    srv = old.serve(mute=True)
-    try:
+    with old.silent():
         assert old.used()[0] is None
-    finally:
-        srv.close()
-    assert old.used()[0] is None           # the file is still there and nobody answers
+
+
+def test_an_empty_answer_is_unknown(old):
+    old.hide()
+    with old.serve():
+        assert old.used()[0] is None
 
 
 def test_a_pipe_that_does_not_answer_is_unknown_and_an_absent_one_is_no_turn(old, monkeypatch):
@@ -319,7 +326,9 @@ def mine(tmp_path):
 def test_a_hidden_old_pill_is_replaced(old, mine):
     old.hide()
     assert vp.may_replace([old.line()], mine) == {"replace": True, "pid": old.pid}
-    assert st.blocked(mine)["pending"] is True     # holds only if the old one does not close
+    kept = st.blocked(mine)
+    assert kept["pending"] is True     # holds only if the old one does not close
+    assert "asked" not in kept["reason"] and "did not close" in kept["reason"]   # not asked yet
 
 
 def test_a_used_or_unknown_pill_stays_and_the_reason_is_kept(old, mine):
@@ -362,8 +371,9 @@ def test_an_approval_does_not_excuse_a_turn_going_on_now(old):
 
 def test_an_approval_does_not_excuse_an_unknown_turn(old):
     _approve(old.base, old.pid)
-    old.sock.write_text("nobody listens")
-    assert vp.may_replace([old.line()], old.base)["replace"] is False
+    with old.silent():
+        out = vp.may_replace([old.line()], old.base)
+    assert out["replace"] is False and "not known" not in out["reason"] and "does not answer" in out["reason"]
 
 
 def test_the_chat_that_asks_is_not_a_turn_of_the_old_pill(old, mine):
@@ -497,6 +507,34 @@ def test_its_own_servers_turn_is_noted_whoever_holds_the_floor(tmp_path):
     assert c.turn_at > 1.0
 
 
+def test_a_turn_recorded_in_the_future_is_put_right(tmp_path):
+    """The clock was set back: the time must not count as use until then."""
+    c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
+    wrote = []
+    c.on_turn = lambda: wrote.append(c.turn_at)
+    c.turn_at = c.turn_written = time.time() + 9e6
+    vp.note_turn(c, {}, False, {"holder": None}, [])
+    assert len(wrote) == 1 and abs(wrote[0] - time.time()) < 5
+    vp.note_turn(c, {"speaking": True}, False, {"holder": None}, [])
+    assert len(wrote) == 1
+
+
+def test_quit_lets_show_start_at_once(ctx):
+    ctx.base.mkdir(parents=True)
+    st._write_json(ctx.base / "autostart.json", {"at": time.time(), "pid": ME})
+    assert pa._launch_due(ctx.base) is False
+    vp.handle_command({"cmd": "dismiss"}, ctx)
+    assert pa._launch_due(ctx.base) is True
+
+
+def test_hide_only_quit_keeps_the_launch_spacing(ctx, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PILL_AUTOSTART", "off")
+    ctx.base.mkdir(parents=True)
+    st._write_json(ctx.base / "autostart.json", {"at": time.time(), "pid": ME})
+    vp.handle_command({"cmd": "dismiss"}, ctx)
+    assert pa._launch_due(ctx.base) is False
+
+
 def test_a_replacing_backend_waits_for_the_old_one_to_be_gone(tmp_path, monkeypatch):
     c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
     monkeypatch.setattr(vp, "Context", lambda: c)
@@ -546,6 +584,31 @@ def test_an_unused_pill_running_older_code_is_replaced(server, ago, code_at, rep
     assert (pa.start(server.base)[0] == "started") is replaced
 
 
+def test_every_start_records_no_answer_first(server, monkeypatch):
+    """Whatever goes wrong before the judge answers (time-out, bad JSON, no log), a reason is kept."""
+    (server.base / "backend.json").unlink()
+    seen = []
+    monkeypatch.setattr(pa, "spawn", lambda cmd, kind, base=None: seen.append(st.blocked(base)) or 1)
+    assert pa.start(server.base)[0] == "started"
+    assert seen[0]["pending"] is True and "gave no answer" in seen[0]["reason"]
+    assert "asked to close" not in seen[0]["reason"]
+
+
+def test_a_start_that_failed_leaves_no_pending_record(server, monkeypatch):
+    (server.base / "backend.json").unlink()
+    monkeypatch.setattr(pa, "spawn", lambda *a, **k: None)
+    assert pa.start(server.base)[0] == "failed" and st.blocked(server.base) == {}
+
+
+def test_an_older_pill_kept_says_why(server):
+    server.backend(code="other", code_at=1.0, turn_at=time.time() - 90)
+    assert "used 1 min ago" in pa.older_kept(server.base)
+    server.backend(code="other", code_at=1.0, turn_at=1.0)
+    assert pa.older_kept(server.base) == ""
+    server.backend(**st.pill_code(), turn_at=time.time())
+    assert pa.older_kept(server.base) == ""
+
+
 def test_the_same_code_is_never_replaced(server):
     server.backend(**{**st.pill_code(), "code_at": 1.0}, turn_at=1.0)
     assert pa.start(server.base)[0] == "not_due"
@@ -583,7 +646,7 @@ def test_two_installs_taking_turns_swap_at_most_once_per_ten_minutes(tmp_path, m
         procs[name] = p
         base, home = homes[name]
         st._write_json(base / "backend.json", {"pid": p.pid, "start": st.process_start(p.pid),
-                                               "turn_at": clock[0]})
+                                               "turn_at": vp.Context(base, home, home / "s").turn_at})
         return (f"voice_pill: started pid={p.pid} base={base} home={home} sock={home / 's'} TZ=")
     up, line = "A", run("A")
     try:
@@ -704,6 +767,33 @@ def test_mac_window_is_the_backends_parent_only_if_it_is_a_pill(mac, sleeper):
         os.kill(child, 15)
         win.kill()
         win.wait()
+
+
+@pytest.mark.parametrize("refused, ends", [(True, True), (False, False)])
+def test_mac_quit_ends_a_window_whose_backend_will_not_come_back(mac, refused, ends):
+    app = mac.App(True, ["x"])
+    done = threading.Event()
+    app.shutdown, app.to_page, app.refused = done.set, (lambda line: None), refused
+    app.from_page('{"cmd":"stop"}')
+    assert not done.wait(0.3)
+    app.from_page('{"cmd":"dismiss"}')
+    assert done.wait(0.5) is ends
+
+
+def test_mac_marks_a_restarted_backend_that_refuses(mac):
+    app = mac.App(True, [sys.executable, "-c", "import sys; sys.exit(1)"])
+    app.had_output = True
+    app.supervise()
+    assert app.refused is True
+
+
+def test_windows_quit_ends_a_window_whose_backend_will_not_come_back():
+    """Read from the source: the page's Quit cannot be pressed in a test."""
+    ps1 = (REPO / "pill-windows.ps1").read_text(encoding="utf-8")
+    stay = ps1[ps1.index("refused to start (exit 1); not restarting"):]
+    assert "refused = true;" in stay[:200]
+    drop = ps1[ps1.index("command not delivered, no backend"):][:400]
+    assert 'if (refused && Convert.ToString(v) == "dismiss")' in drop and "Post(Shutdown)" in drop
 
 
 @pytest.mark.parametrize("answer", ["yes", 1, None])

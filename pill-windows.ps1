@@ -379,7 +379,7 @@ document.addEventListener('DOMContentLoaded',function(){
     Window win; IntPtr hwnd; CoreWebView2Controller ctl; Dispatcher ui;
     StreamWriter stdin; Process proc; DateTime startedAt;
     JavaScriptSerializer json = new JavaScriptSerializer();
-    double backoff = 1; bool closing, started, hadOutput; int exitCode;
+    double backoff = 1; bool closing, started, hadOutput, refused; int exitCode;
     bool snapshotVisible, dismissed; string mode = "pill", side = "right"; int cssHeight = DEFAULT_H;
     bool hasPos, hasDock; int posX, posY, dockCy, cssWidth = WIDTH;
     DispatcherTimer slideTimer;
@@ -581,6 +581,7 @@ document.addEventListener('DOMContentLoaded',function(){
                 exitCode = 1; Shutdown(); return;
             }
             Log("backend refused to start (exit 1); not restarting");  // the page goes Disconnected
+            refused = true;
             return;
         }
         if ((DateTime.UtcNow - startedAt).TotalSeconds >= 30) backoff = 1;
@@ -628,6 +629,8 @@ document.addEventListener('DOMContentLoaded',function(){
             } else {
                 Log("command not delivered, no backend: " + v);
                 if (!closing && ctl != null) ctl.CoreWebView2.PostWebMessageAsString(Dropped(Convert.ToString(v)));
+                // Quit, and no backend to write the close: at least let the window go.
+                if (refused && Convert.ToString(v) == "dismiss") Post(Shutdown);
             }
         }
     }

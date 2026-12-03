@@ -980,6 +980,7 @@ def set_pill_closed(closed: bool, base=None) -> None:
 #   <base>/takeover.json  the running backend (same base, older code) the server judged unused
 #   <base>/blocked.json   why the last start opened no window; removed when a backend starts
 USED_WINDOW_S = 600.0
+CLOCK_SKEW_S = 5.0   # a turn time further in the future is wrong (the clock was set back)
 TAKEOVER_FRESH_S = 60.0
 UNREADABLE = "its state files could not be read"
 
@@ -1073,6 +1074,8 @@ def pill_in_use(base, home, sock, ignore=None):
     at = info.get("turn_at")
     if isinstance(at, bool) or not isinstance(at, (int, float)):
         return None, "it is an older version, which does not record when it was last used"
+    if at - time.time() > CLOCK_SKEW_S:
+        return None, "the time of its last use is in the future"
     minutes = (time.time() - at) / 60
     if minutes * 60 < USED_WINDOW_S:
         return True, f"it was used {max(0, int(minutes))} min ago"
@@ -1146,7 +1149,7 @@ def running_pill(log_lines, distro=None):
 
 
 def set_blocked(reason, base=None, pending=False) -> None:
-    """pending: the old pill is being closed now; the reason holds only if that fails."""
+    """pending: the start is still under way; the reason holds only if no backend comes up."""
     path = _base(base) / "blocked.json"
     if reason:
         _write_json(path, {"reason": reason, "at": time.time(), "pending": pending})

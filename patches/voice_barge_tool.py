@@ -87,18 +87,20 @@ def _pill_show() -> str:
     if found and asked - found["at"] < pill_autostart.LAUNCH_SPACING_S:
         return _refusal(found)
     if up:
-        return "The pill is already showing (its window is running); any earlier close is undone."
+        kept = pill_autostart.older_kept()
+        return ("The pill is already showing (its window is running); any earlier close is undone."
+                + (f" It runs an older version and was not replaced: {kept}." if kept else ""))
     return _pill_why_not()
 
 
 SHOW_WAIT_S = 15.0   # a start says within this long that another pill is in use (WSL is slowest)
-OPENING_S = 30.0     # an old pill asked to close this recently may still do so
+OPENING_S = 60.0     # a start this recent may still open its window (worst case: 3 s + 22 s + 10 s + 10 s)
 
 
 def _refusal(found: dict) -> str:
-    """What blocked.json says now: pending, it holds only once the old pill had time to close."""
-    if found.get("pending") and time.time() - found["at"] < OPENING_S:
-        return "The pill is still opening: an unused older pill was asked to close first."
+    """What blocked.json says now: pending, it holds only once the start had time to finish."""
+    if found.get("pending") and 0 <= time.time() - found["at"] < OPENING_S:
+        return "The pill is still opening; it is not known yet whether it comes up. Ask again in a minute."
     return found["reason"]
 
 
@@ -133,7 +135,8 @@ def _pill_why_not() -> str:
         return ("The Mac pill is not set up yet: its window environment is missing. "
                 "Setting it up is part of this install's voice setup.")
     return (f"A pill start was already tried in the last {int(pill_autostart.LAUNCH_SPACING_S)} s; "
-            f"it is probably still starting. If it does not appear, see {_pill_log()}.")
+            f"and no pill is running yet. If none appears, ask again in {int(pill_autostart.LAUNCH_SPACING_S)} s; "
+            f"see {_pill_log()}.")
 
 
 def _pill_hide() -> str:

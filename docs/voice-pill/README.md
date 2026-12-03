@@ -119,10 +119,22 @@ never opened, with no reason given.
   backend has 20 s in all; then it is ended and the old pill stays. A new backend on the same base
   waits up to 10 s for the old one to be gone.
 - **Not known** covers every doubt: a state file that cannot be read, or a control socket that is
-  there but does not answer. A crashed voice server can leave such a socket behind; then the old
-  pill stays until that file is gone or its window is ended.
+  there but does not answer. On macOS a crashed voice server can leave such a socket behind; then
+  the old pill stays until that file is gone or its window is ended. On Linux and WSL a refused
+  connection proves that nobody listens, so it does not keep the pill. A last use recorded more
+  than 5 s in the future is not known either; a running pill puts its own record right.
 - **In use, or not known:** the old pill stays, and the reason goes to `<base>/pill/blocked.json`.
   `voice_pill status` and `show` say it. `show` waits up to 15 s for that answer.
+  A start records "gave no answer" before it launches the window, so a question that times out or
+  fails still leaves a reason. For 60 s `show` and `status` say "still opening" instead.
+- **Same base, older pill kept:** `show` says that it runs an older version and why it was kept.
+- **Quit, then show:** Quit ends the 20 s launch spacing, so "show the pill" starts at once. For
+  the second it takes the old pill to end, `show` may still say it is showing: ask again.
+- **Quit when the pill's backend cannot start again** (it crashed, and the restart refuses): the
+  window ends, but the close is not saved, so the next voice turn opens a pill again.
+- **Autostart off only in the voice server's environment (WSL):** the pill's backend reads
+  `voicemode.env`, not that environment, so there Quit ends the process and "show the pill" cannot
+  start it. Write `VOICEMODE_PILL_AUTOSTART=off` into `voicemode.env` instead.
 - **Same base, updated files.** `backend.json` now holds `code` (a fingerprint of the pill's
   files), `code_at` (their newest change) and `turn_at` (the last turn, written every 10 s). A
   voice turn replaces the pill if its code differs, ours was installed later, and it is unused. The

@@ -610,10 +610,12 @@ def note_turn(ctx, status, paused, conch, sessions) -> None:
     """Record that this pill is in use: turn_at in backend.json, at most every TURN_WRITE_S.
     A newer pill reads it to tell whether this one may be replaced."""
     holder = (conch.get("holder") or {}).get("pid")
-    if not st.turn_here(status, paused, holder, {s["pid"] for s in sessions}):
+    now = time.time()
+    future = ctx.turn_at - now > st.CLOCK_SKEW_S   # the clock was set back: start again from now
+    if not future and not st.turn_here(status, paused, holder, {s["pid"] for s in sessions}):
         return
-    ctx.turn_at = time.time()
-    if ctx.on_turn is not None and ctx.turn_at - ctx.turn_written >= TURN_WRITE_S:
+    ctx.turn_at = now
+    if ctx.on_turn is not None and (future or not 0 <= now - ctx.turn_written < TURN_WRITE_S):
         ctx.turn_written = ctx.turn_at
         try:
             ctx.on_turn()
@@ -930,6 +932,8 @@ def handle_command(msg, ctx=None):
         # first; then the process ends, unless "show the pill" could not start a new one.
         st.set_pill_closed(True, ctx.base)
         ctx.quit = str(st.setting("VOICEMODE_PILL_AUTOSTART", "") or "").strip().strip('"').lower() != "off"
+        if ctx.quit:   # the launch this pill came from is over: "show the pill" may start at once
+            st._unlink(ctx.base / "autostart.json")
     elif cmd == "set_barge" and isinstance(msg.get("on"), bool):
         _set_barge(ctx, msg["on"])
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
@@ -1137,7 +1141,7 @@ def _log_prune(msg: str) -> None:
 def may_replace(log_lines, base=None) -> dict:
     """The window found another pill's window running (log_lines: its log). {"replace": True,
     "pid": its backend} or {"replace": False, "reason"}; a refusal goes to blocked.json. So does
-    "did not close" before the try, which the new backend's start removes."""
+    "did not close" (pending) before the try, which the new backend's start removes."""
     base = Path(base) if base is not None else st.default_base()
     distro = os.environ.get("WSL_DISTRO_NAME") if sys.platform.startswith("linux") else None
     found, why = st.running_pill(log_lines, distro)
@@ -1153,8 +1157,8 @@ def may_replace(log_lines, base=None) -> dict:
         judge = st.pill_turn if agreed else st.pill_in_use
         used, why = judge(found["base"], found["home"], found["sock"], ignore=launcher)
         if used is False:
-            st.set_blocked("Another voice pill is open and not in use. It was asked to close but did "
-                           "not, so no new one was opened.", base, pending=True)
+            st.set_blocked("Another voice pill is open and not in use, but it did not close, so no "
+                           "new one was opened.", base, pending=True)
             return {"replace": True, "pid": found["pid"]}
         state = "is in use" if used else "may be in use"
         reason = (f"Another voice pill is open and {state} ({why}), so it was left running and no new "

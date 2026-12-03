@@ -471,6 +471,7 @@ class App:
         self.slide_gen = 0
         self.sliding = False
         self.closing = self.had_output = self.dragging = False
+        self.refused = False  # a restarted backend refused to start: none will come back
         self.backoff = 1.0
         self.started = None
         self.nap = threading.Event()  # never set: a sleep that tests' faked time.sleep cannot reach
@@ -604,6 +605,7 @@ class App:
                 self.exit_code = d.exit_code
                 return self.shutdown()
             if d.action == "stay":
+                self.refused = True
                 return
             self.backoff = d.backoff
             time.sleep(d.delay)
@@ -660,6 +662,9 @@ class App:
                 self.log(f"command not delivered, no backend: {cmd_name}")
                 if not self.closing:
                     self.to_page(json.dumps({"window": {"dropped": cmd_name}}))
+                if self.refused and cmd_name == "dismiss":
+                    # Quit, and no backend to write the close: at least let the window go.
+                    threading.Thread(target=self.shutdown, daemon=True).start()
             return
         prev = self.state.mode
         if "mode" in r[1]:

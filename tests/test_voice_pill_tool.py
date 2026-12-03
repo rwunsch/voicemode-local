@@ -41,7 +41,8 @@ def tool(monkeypatch, tmp_path):
         return ("started", "") if ensure(base) else ("not_due", "")
     pa.start = start
     pa.backend_alive = lambda base=None: pa.alive
-    pa.pid = None
+    pa.pid, pa.kept = None, ""
+    pa.older_kept = lambda base=None: pa.kept
     pa.backend_pid = lambda base=None: pa.pid if pa.pid else (1 if pa.alive else None)
     pa.kind, pa.autostart, pa.mac_venv = "windows", True, tmp_path / "pill-venv-python"
     pa.platform_kind = lambda: pa.kind
@@ -109,7 +110,7 @@ def test_show_names_why_the_window_was_not_started(tool):
     assert "not set up" in out and "voicemode-switch" not in out
     pa.kind = "windows"
     out = run(mod, "show")
-    assert "already" in out and "starting" in out and "could not" not in out.lower()
+    assert "already tried" in out and "could not" not in out.lower()
 
 
 def test_show_with_the_pill_off_does_not_start_it(tool, monkeypatch):
@@ -253,6 +254,36 @@ def test_a_start_still_pending_is_said_to_be_still_opening(tool):
     st._write_json(st._base(None) / "blocked.json",
                    {"reason": "It was asked to close but did not.", "at": 1.0, "pending": True})
     assert "did not" in run(mod, "status")
+
+
+def test_a_start_that_never_answers_is_still_opening_then_has_a_reason(tool):
+    import time
+    mod, st, pa, _ = tool
+
+    def start(base=None, show=False):
+        st.set_blocked("gave no answer", pending=True)
+        return ("started", "")
+    pa.start = start
+    assert mod.OPENING_S >= 60.0            # Windows: 3 s + 22 s + 10 s, and the starts around them
+    out = run(mod, "show")
+    assert "still opening" in out and "older pill was asked" not in out
+    for at in (time.time() - mod.OPENING_S - 1, time.time() + 9e6):
+        st._write_json(st._base(None) / "blocked.json", {"reason": "gave no answer", "at": at, "pending": True})
+        assert "gave no answer" in run(mod, "status")
+
+
+def test_show_says_that_an_older_pill_of_this_install_was_kept(tool):
+    mod, _, pa, _ = tool
+    pa.alive, pa.result, pa.kept = True, False, "it was used 1 min ago"
+    out = run(mod, "show")
+    assert "already" in out and "older version" in out and "it was used 1 min ago" in out
+
+
+def test_show_never_guesses_that_a_start_is_under_way(tool):
+    mod, _, pa, _ = tool
+    pa.result = False                       # within the launch spacing, nothing else known
+    out = run(mod, "show")
+    assert "probably" not in out and "ask again" in out and "20 s" in out
 
 
 def test_show_does_not_report_a_refusal_from_an_earlier_start(tool):
