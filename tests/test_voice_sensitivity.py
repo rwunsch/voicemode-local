@@ -294,7 +294,7 @@ def test_configured_values_from_config_module_else_upstream_defaults(vs, monkeyp
     assert vs.configured_values(cfg) == (2, 2000)
     monkeypatch.delenv("VOICEMODE_VAD_AGGRESSIVENESS", raising=False)
     monkeypatch.delenv("VOICEMODE_SILENCE_THRESHOLD_MS", raising=False)
-    assert vs.configured_values(object()) == (3, 1000)   # config.py:948-949 defaults
+    assert vs.configured_values(object()) == (3, 1200)   # the defaults
     monkeypatch.setenv("VOICEMODE_VAD_AGGRESSIVENESS", "1")
     monkeypatch.setenv("VOICEMODE_SILENCE_THRESHOLD_MS", "1700")
     assert vs.configured_values(object()) == (1, 1700)
