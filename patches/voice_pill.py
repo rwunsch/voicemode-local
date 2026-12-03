@@ -95,6 +95,7 @@ class Context:
         self.alive = False                # the last gather saw a session or a recent push-to-talk
         self.turn_at = time.time()        # the last voice turn of this pill's chats (its start counts)
         self.turn_written = 0.0           # when backend.json last got turn_at
+        self.quit = False                 # the user quit the pill: run_stdio ends
         self.on_turn = None               # main sets it: writes backend.json
         self.barge_thread = barge_thread
         self.barge_wanted = None          # the last barge state asked for: "on" or "off"
@@ -602,6 +603,7 @@ def gather(ctx) -> dict:
 
 
 TURN_WRITE_S = 10.0
+OLD_BACKEND_WAIT_S = 10.0
 
 
 def note_turn(ctx, status, paused, conch, sessions) -> None:
@@ -924,7 +926,10 @@ def handle_command(msg, ctx=None):
             if not (is_holder and st.send_control(ctx.sock, "stop")):
                 st.request_stop(floor["pid"], ctx.base)
     elif cmd == "dismiss":
-        st.set_pill_closed(True, ctx.base)  # sticks until voice restarts from scratch
+        # Quit in the tray menu. Sticks until voice restarts from scratch. The close is written
+        # first; then the process ends, unless "show the pill" could not start a new one.
+        st.set_pill_closed(True, ctx.base)
+        ctx.quit = str(st.setting("VOICEMODE_PILL_AUTOSTART", "") or "").strip().strip('"').lower() != "off"
     elif cmd == "set_barge" and isinstance(msg.get("on"), bool):
         _set_barge(ctx, msg["on"])
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
@@ -1065,8 +1070,8 @@ def _input_source(fd):
 
 
 def _quit(ctx, out, lift_close=True) -> int:
-    """Close the window for good. No voice session left: lift a user's close with it. Quit or
-    "hide the pill" (lift_close False): the close stays until voice restarts from scratch."""
+    """Close the window for good. No voice session left: lift a user's close with it. Quit
+    (lift_close False): the close stays until voice restarts from scratch."""
     if lift_close:
         st.set_pill_closed(False, ctx.base)
     out.write(json.dumps({"quit": True}) + "\n")
@@ -1076,21 +1081,17 @@ def _quit(ctx, out, lift_close=True) -> int:
 
 def run_stdio(ctx, stdin_fd=0, out=None):
     """Returns None when stdin closes (the window is gone), EXIT_DONE when the last voice
-    session has left or the user closed the pill. A pill started while it is closed stays up,
-    hidden, as before: it shows when the close is lifted."""
+    session has left or the user quit the pill."""
     out = out or sys.stdout
     source = _input_source(stdin_fd)
     started = time.monotonic()
-    was_closed = st.pill_closed(ctx.base)
     buf, interval = b"", _emit(ctx, out)
     last_alive = started
     next_at = time.monotonic() + interval
     while True:
         now = time.monotonic()
-        closed = st.pill_closed(ctx.base)
-        if closed and not was_closed:
+        if ctx.quit:
             return _quit(ctx, out, lift_close=False)
-        was_closed = closed
         if ctx.alive:
             last_alive = now
         elif now - started >= START_GRACE_S and now - last_alive >= QUIT_GRACE_S:
@@ -1142,24 +1143,23 @@ def may_replace(log_lines, base=None) -> dict:
     found, why = st.running_pill(log_lines, distro)
     if found is None:
         reason = (f"Another voice pill is open and it is not known whether it is in use ({why}), "
-                  "so it was left running and no new one was opened.")
+                  "so it was left running and no new one was opened. Hide or quit it where it is used, "
+                  "or end its window, then show the pill here.")
     else:
         # The server that started this window judged its own base before this turn began.
-        asked = st._read_json(base / "takeover.json")
-        at = asked.get("at")
-        agreed = (Path(found["base"]) == base and asked.get("pid") == found["pid"]
-                  and isinstance(at, (int, float)) and 0 <= time.time() - at < st.TAKEOVER_FRESH_S)
+        # That excuses the hidden and 10 minute rules, never a turn going on now.
+        agreed = Path(found["base"]) == base and st.approved(base) == found["pid"]
         launcher = st._read_json(base / "autostart.json").get("pid")
-        used, why = (False, "") if agreed else st.pill_in_use(found["base"], found["home"], found["sock"],
-                                                              ignore=launcher)
+        judge = st.pill_turn if agreed else st.pill_in_use
+        used, why = judge(found["base"], found["home"], found["sock"], ignore=launcher)
         if used is False:
             st.set_blocked("Another voice pill is open and not in use. It was asked to close but did "
                            "not, so no new one was opened.", base, pending=True)
             return {"replace": True, "pid": found["pid"]}
         state = "is in use" if used else "may be in use"
         reason = (f"Another voice pill is open and {state} ({why}), so it was left running and no new "
-                  f"one was opened. It belongs to {found['base']}. Hide it there ('hide the pill'), "
-                  "then show the pill here.")
+                  f"one was opened. It belongs to {found['base']}. Hide or quit it there, or end its "
+                  "window, then show the pill here.")
     st.set_blocked(reason, base)
     return {"replace": False, "reason": reason}
 
@@ -1176,6 +1176,10 @@ def main(argv=None) -> int:
           f"TZ={os.environ.get('TZ', '')}", file=sys.stderr, flush=True)
     st.prune_log = _log_prune
     lock = acquire_lock(ctx.base)
+    deadline = time.monotonic() + OLD_BACKEND_WAIT_S
+    while lock is None and st.approved(ctx.base) and time.monotonic() < deadline:
+        time.sleep(0.1)   # the backend this one replaces is on its way out
+        lock = acquire_lock(ctx.base)
     if lock is None:
         print("voice_pill: another backend is running", file=sys.stderr)
         return 1

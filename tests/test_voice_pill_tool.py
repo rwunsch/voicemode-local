@@ -41,6 +41,8 @@ def tool(monkeypatch, tmp_path):
         return ("started", "") if ensure(base) else ("not_due", "")
     pa.start = start
     pa.backend_alive = lambda base=None: pa.alive
+    pa.pid = None
+    pa.backend_pid = lambda base=None: pa.pid if pa.pid else (1 if pa.alive else None)
     pa.kind, pa.autostart, pa.mac_venv = "windows", True, tmp_path / "pill-venv-python"
     pa.platform_kind = lambda: pa.kind
     pa.autostart_on = lambda: pa.autostart
@@ -203,8 +205,54 @@ def test_show_and_status_say_why_another_pill_kept_this_one_from_opening(tool):
     assert "in use (x)" in run(mod, "status")
     pa.start = lambda base=None, show=False: ("not_due", "")   # asked again within the spacing
     assert "in use (x)" in run(mod, "show")
-    pa.alive = True
-    assert "in use (x)" not in run(mod, "status")
+    pa.alive = True      # an older pill of this same base is the one in the way
+    assert "in use (x)" in run(mod, "status") and "in use (x)" in run(mod, "show")
+
+
+def test_show_waits_past_the_old_backend_for_the_answer(tool):
+    mod, st, pa, _ = tool
+    mod.SHOW_WAIT_S = 5.0
+    pa.alive, pa.pid = True, 111            # the old pill of this base is up
+
+    def start(base=None, show=False):
+        import threading
+        threading.Timer(0.6, lambda: st.set_blocked("It is in use (late).")).start()
+        return ("started", "")
+    pa.start = start
+    assert run(mod, "show") == "It is in use (late)."
+
+
+def test_show_ends_the_wait_when_the_new_backend_is_up(tool):
+    import threading
+    import time
+    mod, st, pa, _ = tool
+    mod.SHOW_WAIT_S = 5.0
+    pa.alive, pa.pid = True, 111
+    st.set_blocked("not closed", pending=True)
+
+    def start(base=None, show=False):
+        def up():
+            st.set_blocked(None)
+            pa.pid = 222
+        threading.Timer(0.4, up).start()
+        return ("started", "")
+    pa.start = start
+    began = time.monotonic()
+    assert "starting" in run(mod, "show") and time.monotonic() - began < 4
+
+
+def test_a_start_still_pending_is_said_to_be_still_opening(tool):
+    mod, st, pa, _ = tool
+
+    def start(base=None, show=False):
+        st.set_blocked("It was asked to close but did not.", pending=True)
+        return ("started", "")
+    pa.start = start
+    for out in (run(mod, "show"), run(mod, "status")):
+        assert "still opening" in out and "did not" not in out
+    st._write_json(st._base(None) / "blocked.json",
+                   {"reason": "It was asked to close but did not.", "at": 1.0, "pending": True})
+    assert "did not" in run(mod, "status")
 
 
 def test_show_does_not_report_a_refusal_from_an_earlier_start(tool):

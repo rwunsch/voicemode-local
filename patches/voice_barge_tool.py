@@ -73,6 +73,7 @@ def _pill_show() -> str:
                 "Switching it on is part of this install's voice setup.")
     asked = time.time()
     try:
+        before = pill_autostart.backend_pid()   # in a replacement, the old pill's
         outcome, why = pill_autostart.start(show=True)   # undoes an earlier close first
         up = pill_autostart.backend_alive()
     except Exception as e:  # the tool answers in words, never with a traceback
@@ -81,31 +82,40 @@ def _pill_show() -> str:
         return f"Could not start the pill window: {why}"
     started = outcome == "started"
     if started:
-        return _pill_refused(asked) or "The pill window is starting; it shows while a voice session is live."
-    if up:
-        return "The pill is already showing (its window is running); any earlier close is undone."
+        return _pill_refused(asked, before) or "The pill window is starting; it shows while a voice session is live."
     found = voice_pill_state.blocked()
     if found and asked - found["at"] < pill_autostart.LAUNCH_SPACING_S:
-        return found["reason"]
+        return _refusal(found)
+    if up:
+        return "The pill is already showing (its window is running); any earlier close is undone."
     return _pill_why_not()
 
 
 SHOW_WAIT_S = 15.0   # a start says within this long that another pill is in use (WSL is slowest)
+OPENING_S = 30.0     # an old pill asked to close this recently may still do so
 
 
-def _pill_refused(asked: float) -> str:
-    """Wait for the start just made: the reason it opened no pill, or "" (up, or still starting)."""
+def _refusal(found: dict) -> str:
+    """What blocked.json says now: pending, it holds only once the old pill had time to close."""
+    if found.get("pending") and time.time() - found["at"] < OPENING_S:
+        return "The pill is still opening: an unused older pill was asked to close first."
+    return found["reason"]
+
+
+def _pill_refused(asked: float, before) -> str:
+    """Wait for the start just made: why it opened no pill, or "" (the new backend is up, or
+    nothing is known yet). before: the backend that was up when it was made."""
     deadline = time.monotonic() + SHOW_WAIT_S
     while True:
         found = voice_pill_state.blocked()
-        up = pill_autostart.backend_alive()
         told = found if found and found["at"] >= asked else {}
         if told and not told.get("pending"):
             return told["reason"]
-        if up and not found:
+        now = pill_autostart.backend_pid()
+        if now is not None and now != before:
             return ""
         if time.monotonic() >= deadline:
-            return told.get("reason", "") if not up else ""
+            return _refusal(told) if told else ""
         time.sleep(0.25)
 
 
@@ -138,9 +148,9 @@ def _pill_status() -> str:
         up = pill_autostart.backend_alive()
     except Exception:
         up = False
-    found = {} if up else voice_pill_state.blocked()
+    found = voice_pill_state.blocked()
     refused = (f" The last start, at {time.strftime('%H:%M', time.localtime(found['at']))}, opened no "
-               f"window: {found['reason']}" if found else "")
+               f"window yet: {_refusal(found)}" if found else "")
     return ("Pill is " + ("enabled" if enabled else "turned off (VOICEMODE_PILL is not true)")
             + "; " + ("its window is running" if up else "no window is running")
             + "; " + ("closed by the user (say 'show the pill' to bring it back)." if closed else "not closed.")

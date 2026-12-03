@@ -9,6 +9,8 @@ import io
 import json
 import os
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -76,6 +78,26 @@ class Old:
     def conch(self, pid):
         (self.home / "conch").write_text(json.dumps({"pid": pid}))
 
+    def serve(self, **status):
+        """A voice server on this pill's own control socket; status None: it never answers."""
+        srv = socket.socket(socket.AF_UNIX)
+        srv.bind(str(self.sock))
+        srv.listen(8)
+
+        def run():
+            kept = []
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                kept.append(c)
+                if not status.get("mute"):
+                    c.makefile("rb").readline()
+                    c.sendall((json.dumps(status) + "\n").encode())
+        threading.Thread(target=run, daemon=True).start()
+        return srv
+
     def used(self, ignore=None):
         return st.pill_in_use(self.base, self.home, self.sock, ignore)
 
@@ -142,6 +164,117 @@ def test_judging_never_writes_into_the_other_base(old):
     assert sorted(p.name for p in old.base.rglob("*")) == before
 
 
+# -- a turn going on now ----------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["speaking", "listening", "holding"])
+def test_its_own_server_in_a_turn_is_use_whoever_holds_the_floor(old, kind):
+    old.hide()
+    srv = old.serve(**{kind: True})
+    try:
+        assert old.used()[0] is True
+        old.conch(ME)                      # a chat of another install: its turn is another one
+        assert old.used()[0] is True
+        assert old.used(ignore=ME)[0] is True
+    finally:
+        srv.close()
+
+
+def test_a_shared_socket_tells_only_about_the_floor_holder(old, monkeypatch):
+    """One socket for both installs (VOICEMODE_CONTROL_SOCKET): it speaks for whoever has the floor."""
+    old.hide()
+    monkeypatch.setenv("VOICEMODE_CONTROL_SOCKET", str(old.sock))
+    srv = old.serve(speaking=True)
+    try:
+        assert old.used()[0] is True       # no holder known: not told apart
+        old.conch(ME)
+        assert old.used()[0] is False      # another install's chat
+        old.session(ME)
+        assert old.used()[0] is True       # its own chat
+        assert old.used(ignore=ME)[0] is False
+    finally:
+        srv.close()
+
+
+def test_a_server_that_answers_idle_is_no_turn(old):
+    old.hide()
+    srv = old.serve(speaking=False, listening=False)
+    try:
+        assert old.used()[0] is False
+    finally:
+        srv.close()
+
+
+def test_a_socket_that_does_not_answer_is_unknown(old):
+    old.hide()
+    srv = old.serve(mute=True)
+    try:
+        assert old.used()[0] is None
+    finally:
+        srv.close()
+    assert old.used()[0] is None           # the file is still there and nobody answers
+
+
+def test_a_pipe_that_does_not_answer_is_unknown_and_an_absent_one_is_no_turn(old, monkeypatch):
+    old.hide()
+    monkeypatch.setattr(st, "_use_pipe", lambda: True)
+
+    def failing(exc):
+        def exchange(*a, **k):
+            raise exc
+        monkeypatch.setattr(st, "_exchange", exchange)
+    failing(FileNotFoundError())
+    assert old.used()[0] is False
+    for exc in (PermissionError(), socket.timeout(), ValueError()):
+        failing(exc)
+        assert old.used()[0] is None
+
+
+def test_the_floor_holder_must_be_alive_and_its_hold_not_expired(old):
+    old.hide()
+    old.session(ME)
+    (old.home / "conch").write_text(json.dumps({"pid": ME, "held": True, "expires": "2020-01-01T00:00:00"}))
+    assert old.used()[0] is False
+    (old.home / "conch").write_text(json.dumps({"pid": ME, "held": True, "expires": "2999-01-01T00:00:00"}))
+    assert old.used()[0] is True
+    old.session(999999)
+    old.conch(999999)                      # dead
+    assert old.used()[0] is False
+
+
+def test_a_pause_whose_owner_is_gone_is_not_use(old):
+    old.hide()
+    for owner, start in ((999999, "1"), (old.pid, "another process's start")):
+        st._write_json(old.base / "paused.json", {"owner": owner, "start": start})
+        assert old.used()[0] is False
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="file modes")
+@pytest.mark.parametrize("what", ["conch", "paused.json", "sessions", "closed"])
+def test_what_cannot_be_read_is_unknown(old, what, monkeypatch):
+    old.hide()
+    if what == "closed":
+        real = os.stat
+
+        def stat(p, *a, **k):
+            if str(p).endswith("closed"):
+                raise PermissionError(p)
+            return real(p, *a, **k)
+        monkeypatch.setattr(st.os, "stat", stat)
+        assert old.used()[0] is None
+        old.backend(turn_at=1.0)           # read as "not hidden" it would be unused too
+        assert old.used()[0] is None
+        return
+    path = old.home / what if what == "conch" else old.base / what
+    if not path.exists():
+        path.write_text("{}")
+    mode = path.stat().st_mode
+    path.chmod(0)
+    try:
+        assert old.used()[0] is None
+    finally:
+        path.chmod(mode)
+
+
 # -- which pill is running ------------------------------------------------------
 
 START = "pill window starting: distro=Ubuntu backend=x"
@@ -150,6 +283,16 @@ START = "pill window starting: distro=Ubuntu backend=x"
 def test_the_window_log_names_the_running_backend(old):
     found, _ = st.running_pill(["14:00  " + START, old.line()], "Ubuntu")
     assert found["pid"] == old.pid and found["base"] == str(old.base) and found["sock"] == str(old.sock)
+
+
+def test_a_reused_pid_is_not_the_backend(old):
+    st._write_json(old.base / "backend.json", {"pid": old.pid, "start": "another start"})
+    assert st.running_pill([START, old.line()], "Ubuntu")[0] is None
+
+
+def test_the_backend_file_must_name_the_logged_pid(old):
+    st._write_json(old.base / "backend.json", {"pid": ME, "start": st.process_start(old.pid)})
+    assert st.running_pill([START, old.line()], "Ubuntu")[0] is None
 
 
 @pytest.mark.parametrize("make", [
@@ -186,11 +329,63 @@ def test_a_used_or_unknown_pill_stays_and_the_reason_is_kept(old, mine):
     assert vp.may_replace([], mine)["replace"] is False
 
 
+def _approve(base, pid, at=None):
+    st._write_json(base / "takeover.json", {"pid": pid, "at": time.time() if at is None else at})
+
+
 def test_the_servers_verdict_on_its_own_base_counts_for_a_minute(old):
-    st._write_json(old.base / "takeover.json", {"pid": old.pid, "at": time.time()})
+    _approve(old.base, old.pid)
     assert vp.may_replace([old.line()], old.base)["replace"] is True
-    st._write_json(old.base / "takeover.json", {"pid": old.pid, "at": time.time() - 61})
+
+
+@pytest.mark.parametrize("ago", [61, -30])
+def test_an_old_or_future_approval_does_not_count(old, ago):
+    _approve(old.base, old.pid, time.time() - ago)
     assert vp.may_replace([old.line()], old.base)["replace"] is False
+
+
+def test_an_approval_is_for_one_backend_of_one_base(old, mine):
+    _approve(old.base, ME)                  # another backend
+    assert vp.may_replace([old.line()], old.base)["replace"] is False
+    _approve(st._base(mine), old.pid)       # approved in another base
+    assert vp.may_replace([old.line()], mine)["replace"] is False
+
+
+def test_an_approval_does_not_excuse_a_turn_going_on_now(old):
+    _approve(old.base, old.pid)
+    old.session(ME)
+    old.conch(ME)
+    assert vp.may_replace([old.line()], old.base)["replace"] is False
+    st._write_json(old.base / "autostart.json", {"pid": ME})   # the asking chat's own turn
+    assert vp.may_replace([old.line()], old.base)["replace"] is True
+
+
+def test_an_approval_does_not_excuse_an_unknown_turn(old):
+    _approve(old.base, old.pid)
+    old.sock.write_text("nobody listens")
+    assert vp.may_replace([old.line()], old.base)["replace"] is False
+
+
+def test_the_chat_that_asks_is_not_a_turn_of_the_old_pill(old, mine):
+    old.hide()
+    old.session(ME)
+    old.conch(ME)
+    assert vp.may_replace([old.line()], mine)["replace"] is False
+    st._write_json(st._base(mine) / "autostart.json", {"pid": ME})
+    assert vp.may_replace([old.line()], mine)["replace"] is True
+
+
+def test_the_distro_of_this_backend_must_be_the_old_pills(old, mine, monkeypatch):
+    old.hide()
+    monkeypatch.setattr(vp.sys, "platform", "linux")
+    for distro, ok in (("Ubuntu", True), ("Debian", False)):
+        monkeypatch.setenv("WSL_DISTRO_NAME", distro)
+        assert vp.may_replace([START, old.line()], mine)["replace"] is ok
+
+
+def test_an_unknown_pill_names_the_way_out(mine):
+    reason = vp.may_replace([], mine)["reason"].lower()
+    assert "hide" in reason and "quit" in reason and "end its window" in reason
 
 
 def test_the_command_line_answers_one_json_line(old, tmp_path):
@@ -206,6 +401,8 @@ def test_the_command_line_answers_one_json_line(old, tmp_path):
 
 @pytest.fixture
 def ctx(tmp_path, monkeypatch):
+    monkeypatch.delenv("VOICEMODE_PILL_AUTOSTART", raising=False)
+    monkeypatch.setattr(st, "upstream_home", lambda: tmp_path / "vm")
     monkeypatch.setattr(vp, "gather", lambda c: {"phase": "idle", "visible": True})
     monkeypatch.setattr(vp, "IDLE_INTERVAL_S", 0.05)
     c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
@@ -232,16 +429,22 @@ def test_quit_ends_the_backend_and_the_close_sticks(ctx):
     assert st.pill_closed(ctx.base)
 
 
-def test_hide_the_pill_ends_the_backend(ctx):
-    assert _run(ctx, lambda w: st.set_pill_closed(True, ctx.base)) == vp.EXIT_DONE
+def test_quit_hides_only_where_show_could_not_start_a_pill(ctx, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PILL_AUTOSTART", " OFF ")
+    assert _run(ctx, lambda w: os.write(w, b'{"cmd":"dismiss"}\n')) is None
     assert st.pill_closed(ctx.base)
 
 
-def test_quit_is_read_when_the_window_closes_right_after_it(ctx):
-    def quit_and_close(w):
-        os.write(w, b'{"cmd":"dismiss"}\n')
-        os.dup2(os.open(os.devnull, os.O_WRONLY), w)   # EOF
-    assert _run(ctx, quit_and_close) == vp.EXIT_DONE and st.pill_closed(ctx.base)
+def test_hide_the_pill_keeps_the_process(ctx):
+    assert _run(ctx, lambda w: st.set_pill_closed(True, ctx.base)) is None
+    assert st.pill_closed(ctx.base)
+
+
+def test_quit_stays_up_when_the_close_could_not_be_written(ctx, monkeypatch):
+    def fail(*a):
+        raise OSError("disk full")
+    monkeypatch.setattr(st, "set_pill_closed", fail)
+    assert _run(ctx, lambda w: os.write(w, b'{"cmd":"dismiss"}\n')) is None
 
 
 def test_a_pill_started_while_closed_waits_hidden(ctx):
@@ -273,6 +476,40 @@ def test_the_backend_publishes_use_and_code_and_clears_a_refusal(tmp_path, monke
     assert st.blocked(c.base) == {}
 
 
+def test_gather_notes_the_turn(tmp_path, monkeypatch):
+    c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
+    monkeypatch.setattr(vp, "_fetch_voices", lambda url: None)
+    monkeypatch.setattr(vp, "BACKGROUND_REFRESH", False)
+    monkeypatch.setattr(st, "upstream_home", lambda: tmp_path / "vm")
+    st.register_session(ME, "a", None, c.base)
+    (tmp_path / "vm").mkdir(exist_ok=True)
+    (tmp_path / "vm" / "conch").write_text(json.dumps({"pid": ME}))
+    wrote = []
+    c.on_turn, c.turn_at = (lambda: wrote.append(1)), 1.0
+    vp.gather(c)
+    assert wrote and c.turn_at > 1.0
+
+
+def test_its_own_servers_turn_is_noted_whoever_holds_the_floor(tmp_path):
+    c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
+    c.turn_at = 1.0
+    vp.note_turn(c, {"listening": True}, False, {"holder": {"pid": 1}}, [{"pid": ME}])
+    assert c.turn_at > 1.0
+
+
+def test_a_replacing_backend_waits_for_the_old_one_to_be_gone(tmp_path, monkeypatch):
+    c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
+    monkeypatch.setattr(vp, "Context", lambda: c)
+    monkeypatch.setattr(vp, "_install_stop_signals", lambda: None)
+    monkeypatch.setattr(st, "enable_backend_mode", lambda: None)
+    monkeypatch.setattr(vp, "run_stdio", lambda cx: None)
+    held = vp.acquire_lock(c.base)
+    assert vp.main([]) == 1                                 # no takeover: refuse at once
+    _approve(c.base, 12345)
+    threading.Timer(0.8, lambda: vp.release_lock(held)).start()
+    assert vp.main([]) == 0
+
+
 # -- the server: an older pill on its own base -------------------------------------
 
 @pytest.fixture
@@ -284,7 +521,6 @@ def server(tmp_path, monkeypatch, sleeper):
     monkeypatch.setattr(st, "upstream_home", lambda: o.home)
     monkeypatch.setattr(pa, "platform_kind", lambda: "wsl")
     monkeypatch.setattr(pa, "start_command", lambda kind, base=None: [kind])
-    monkeypatch.setattr(pa, "QUIT_WAIT_S", 0.3)
     o.started = []
     monkeypatch.setattr(pa, "spawn", lambda cmd, kind, base=None: o.started.append(cmd) or 1)
     return o
@@ -304,7 +540,7 @@ def test_an_old_version_that_shows_is_left(server):
 
 
 @pytest.mark.parametrize("ago, code_at, replaced", [
-    (700, 1.0, True), (60, 1.0, False), (700, 9e12, False)])
+    (700, 1.0, True), (605, 1.0, True), (595, 1.0, False), (60, 1.0, False), (700, 9e12, False)])
 def test_an_unused_pill_running_older_code_is_replaced(server, ago, code_at, replaced):
     server.backend(code="other", code_at=code_at, turn_at=time.time() - ago)
     assert (pa.start(server.base)[0] == "started") is replaced
@@ -315,11 +551,60 @@ def test_the_same_code_is_never_replaced(server):
     assert pa.start(server.base)[0] == "not_due"
 
 
-def test_two_installs_do_not_close_each_others_pills_in_a_loop(old, mine):
-    """B replaced A's unused pill. A's next turn finds B's pill just started, so it stays."""
-    st._write_json(old.base / "backend.json", {"pid": old.pid, "start": st.process_start(old.pid),
-                                               "turn_at": time.time()})
-    assert vp.may_replace([old.line()], mine)["replace"] is False
+def test_the_asking_chats_own_turn_does_not_keep_the_older_pill(server):
+    server.backend(code="other", code_at=1.0, turn_at=time.time() - 700)
+    server.session(ME)
+    server.conch(ME)                        # this chat's turn may have begun already
+    assert pa.start(server.base)[0] == "started"
+
+
+def test_the_launch_spacing_holds_for_replacements_too(server):
+    assert pa.LAUNCH_SPACING_S == 20.0
+    server.backend(code="other", code_at=1.0, turn_at=time.time() - 700)
+    assert pa.start(server.base)[0] == "started"
+    assert pa.start(server.base)[0] == "not_due" and len(server.started) == 1
+
+
+def test_two_installs_taking_turns_swap_at_most_once_per_ten_minutes(tmp_path, monkeypatch):
+    """Chats of A and B speak in turn, one a minute for an hour. Each start goes through the real
+    judgement; a replacement kills the old backend and starts the other install's."""
+    clock = [1_000_000.0]
+    monkeypatch.setattr(st.time, "time", lambda: clock[0])
+    procs, swaps = {}, []
+
+    def install(name):
+        base, home = tmp_path / name / "pill", tmp_path / name
+        (base / "sessions").mkdir(parents=True)
+        return base, home
+    homes = {n: install(n) for n in "AB"}
+
+    def run(name):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+        procs[name] = p
+        base, home = homes[name]
+        st._write_json(base / "backend.json", {"pid": p.pid, "start": st.process_start(p.pid),
+                                               "turn_at": clock[0]})
+        return (f"voice_pill: started pid={p.pid} base={base} home={home} sock={home / 's'} TZ=")
+    up, line = "A", run("A")
+    try:
+        for minute in range(60):
+            clock[0] += 60
+            asks = "AB"[minute % 2]
+            if asks == up:
+                if minute < 20:             # A's and B's chats talk for a while, then only B's
+                    info = st._read_json(homes[up][0] / "backend.json")
+                    st._write_json(homes[up][0] / "backend.json", {**info, "turn_at": clock[0]})
+            elif vp.may_replace([line], homes[asks][0])["replace"]:
+                procs[up].kill()
+                procs[up].wait()
+                up, line = asks, run(asks)
+                swaps.append(minute)
+        assert swaps, "an unused pill was never replaced"
+        assert swaps[0] >= 20 and all(b - a >= 10 for a, b in zip(swaps, swaps[1:])), swaps
+    finally:
+        for p in procs.values():
+            p.kill()
+            p.wait()
 
 
 @pytest.mark.parametrize("kind, flag", [("windows", "-Takeover"), ("macos", "--takeover"), ("wsl", "'-Takeover'")])
@@ -337,11 +622,14 @@ def test_the_fingerprint_covers_every_pill_file():
 
 # -- Quit, page and windows -----------------------------------------------------------
 
-def test_quit_ends_the_window_itself():
+def test_quit_goes_through_the_backend_so_the_close_is_written_first():
+    """The window never ends itself on Quit: the backend writes the close, then exits (code 3 ends
+    the window). With no backend the pill hides, and the page asks again until it is done."""
     page = (REPO / "ui/pill/app.js").read_text(encoding="utf-8")
-    body = page[page.index("function quitPill()"):]
-    assert body.index('cmd: "dismiss"') < body.index("{ window: { quit: true } }") < body.index("Hear the voice")
-    assert 'ContainsKey("quit")' in (REPO / "pill-windows.ps1").read_text(encoding="utf-8")
+    body = page[page.index("function quitPill()"):page.index("Hear the voice")]
+    assert 'cmd: "dismiss"' in body and 'mode: "hidden"' in body and "quit: true" not in body
+    assert 'ContainsKey("quit")' not in (REPO / "pill-windows.ps1").read_text(encoding="utf-8")
+    assert '"quit" in r[1]' not in (PATCHES / "voice_pill_mac.py").read_text(encoding="utf-8")
 
 
 # -- macOS (fakes; not run on a Mac) ------------------------------------------------------
@@ -418,15 +706,33 @@ def test_mac_window_is_the_backends_parent_only_if_it_is_a_pill(mac, sleeper):
         win.wait()
 
 
-def test_mac_quit_ends_the_window(mac):
-    app = mac.App(True, ["x"])
-    done = threading.Event()
-    app.shutdown = done.set
-    app.from_page('{"window":{"quit":true}}')
-    assert done.wait(5)
+@pytest.mark.parametrize("answer", ["yes", 1, None])
+def test_mac_needs_exactly_true(mac, mac_old, monkeypatch, answer):
+    monkeypatch.setattr(mac, "ask_backend", lambda b, l: {"replace": answer, "pid": 999999})
+    monkeypatch.setattr(mac, "window_of", lambda pid: mac_old.pid)
+    assert mac.take_over(["x", "--stdio"]) is None and mac_old.poll() is None
 
 
-# -- Windows, through pill-windows.ps1 ------------------------------------------------------
+def test_mac_gives_up_on_a_backend_that_does_not_answer(mac, tmp_path, monkeypatch):
+    log = tmp_path / "w.log"
+    log.write_text("voice_pill: started pid=1\n")
+    monkeypatch.setattr(mac, "VERDICT_WAIT_S", 0.5)
+    began = time.monotonic()
+    assert mac.ask_backend([sys.executable, "-c", "import time; time.sleep(8); print('{}')", "--stdio"], log) is None
+    assert time.monotonic() - began < 5
+
+
+def test_mac_waits_for_the_old_backend_to_be_gone(mac, mac_old, monkeypatch, sleeper):
+    monkeypatch.setattr(mac, "ask_backend", lambda b, l: {"replace": True, "pid": 4242})
+    monkeypatch.setattr(mac, "window_of", lambda pid: mac_old.pid)
+    gone_at = time.monotonic() + 1.5
+    monkeypatch.setattr(mac._pill_state(), "pid_exists", lambda pid: time.monotonic() < gone_at)
+    lock = mac.take_over(["x", "--stdio"])
+    assert lock is not None and time.monotonic() >= gone_at
+    lock.close()
+
+
+# -- Windows, through# -- Windows, through pill-windows.ps1 ------------------------------------------------------
 
 WIN_TEMP = Path("/mnt/c/Temp")
 windows = pytest.mark.skipif(shutil.which("powershell.exe") is None or shutil.which("wslpath") is None
@@ -532,3 +838,103 @@ def test_windows_says_when_the_old_pill_does_not_close(window, old):
 def test_windows_opens_with_no_other_pill(window):
     out, log = window.run("-Takeover")
     assert log.rstrip().endswith("VOICEMODE_PILL is not true; exiting") and "replacing" not in log, log
+
+
+ABANDON = """Add-Type -TypeDefinition 'using System.Threading; public class A { public static void Run(string n) { var t = new Thread(() => { var m = new Mutex(false, n); m.WaitOne(); System.GC.KeepAlive(m); hold = m; }); t.Start(); t.Join(); } public static Mutex hold; }'
+[A]::Run('%s')
+"""
+
+
+def _function(name, until):
+    text = (REPO / "pill-windows.ps1").read_text(encoding="utf-8")
+    return text[text.index(f"function {name} "):text.index(until)]
+
+
+def _script(body, timeout=100):
+    path = WIN_TEMP / f"vml-takeover-{uuid.uuid4().hex[:8]}.ps1"
+    path.write_text(body, encoding="utf-8-sig")
+    try:
+        return subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                               "-File", _win(path)], capture_output=True, text=True, errors="replace",
+                              timeout=timeout)
+    finally:
+        path.unlink()
+
+
+@windows
+def test_windows_takes_a_lock_whose_holder_died(window):
+    name = f"Local\\vml-test-{uuid.uuid4().hex}"
+    out = _script('$ErrorActionPreference = "Stop"\n' + _function("Wait-Mutex", "# Ask this install")
+                  + ABANDON % name + f"$m = New-Object Threading.Mutex($false, '{name}')\n"
+                  "Wait-Mutex $m 1000\n$m.ReleaseMutex()\nWrite-Output released")
+    assert out.stdout.split() == ["True", "released"], out
+
+
+def _verdict(tmp_log, native, exe, line, ms, tag=""):
+    body = ("$ErrorActionPreference = 'Stop'\nfunction Log { param([string]$Text) Write-Host $Text }\n"
+            f"$Native = ${native}; $BackendExe = '{exe}'; $BackendArgs = '{line}'; $BackendCommand = '{line}'\n"
+            f"$Distro = '{os.environ.get('VML_TEST_DISTRO', '')}'; $LogFile = '{_win(tmp_log)}'; $Local = 'C:\\Temp'\n"
+            + _function("Get-Verdict", "# Replace the running pill")
+            + "$w = [Diagnostics.Stopwatch]::StartNew()\n$v = Get-Verdict " + (f"-Ms {ms}" if ms else "") + "\n"
+            "Write-Output ('ms=' + [int]$w.Elapsed.TotalMilliseconds)\n"
+            # Looked at now: this script's own end waits for a child that holds its output.
+            f"$left = @(Get-CimInstance Win32_Process | Where-Object {{ $_.ProcessId -ne $PID -and '{tag}' -and $_.CommandLine -match '{tag}' }})\n"
+            "Write-Output ('left=' + $left.Count)\n"
+            "if ($v) { Write-Output ('replace=' + $v.replace) } else { Write-Output 'none' }\n")
+    out = _script(body, 60)
+    ms = int(out.stdout.split("ms=")[1].split()[0]) if "ms=" in out.stdout else None
+    return out, ms
+
+
+@pytest.fixture
+def biglog(tmp_path):
+    log = tmp_path / "big.log"
+    log.write_text("\n".join("voice_pill: started pid=1 base=" + "x" * 900 for _ in range(60)), encoding="utf-8")
+    return log
+
+
+@windows
+def test_windows_question_is_time_bounded_natively_and_ends_the_child(biglog):
+    tag = uuid.uuid4().hex
+    out, ms = _verdict(biglog, "true", "powershell.exe",
+                       f"-NoProfile -Command \"Start-Sleep 40; exit #{tag}\" --stdio", 3000, tag)
+    assert ms is not None and ms < 12000 and out.stdout.split()[-1] == "none", out
+    assert "left=0" in out.stdout, out
+
+
+@pytest.fixture
+def distro(monkeypatch):
+    out = subprocess.run(["wslpath", "-w", "/"], capture_output=True, text=True, check=True).stdout.strip()
+    name = out.strip("\\").split("\\")[-1]
+    monkeypatch.setenv("VML_TEST_DISTRO", name)
+    return name
+
+
+@windows
+def test_windows_question_is_time_bounded_through_wsl_and_ends_the_child(biglog, distro):
+    tag = "vmlhang" + uuid.uuid4().hex
+    out, ms = _verdict(biglog, "false", "", f"python3 -c \"import signal,time;signal.signal(1,signal.SIG_IGN);time.sleep(40)\" {tag} --stdio", 3000, tag)
+    assert ms is not None and ms < 12000 and out.stdout.split()[-1] == "none", out
+    time.sleep(3)
+    assert subprocess.run(["pgrep", "-f", tag], capture_output=True, text=True).stdout == ""
+    assert "left=0" in out.stdout, out
+
+
+@windows
+def test_windows_asks_through_wsl_and_the_distro_counts(old, distro, tmp_path):
+    old.hide()
+    log = tmp_path / "w.log"
+    line = f"env -u VOICEMODE_BASE_DIR HOME={tmp_path}/newhome {sys.executable} {PATCHES}/voice_pill.py --stdio"
+    for named, want in ((distro, "replace=True"), ("OtherDistro", "replace=False")):
+        log.write_text(f"1  pill window starting: distro={named} backend=x\n{old.line()}\n", encoding="utf-8")
+        out, ms = _verdict(log, "false", "", line, None)
+        assert out.stdout.split()[-1] == want, out
+
+
+@windows
+def test_windows_login_entry_never_gets_takeover(window):
+    folder = window.data / "startup"
+    folder.mkdir()
+    window.run("-Takeover", "-InstallAutostart", "-StartupDir", f"'{_win(folder)}'")
+    entry = (folder / "voicemode-pill.cmd").read_text(encoding="utf-8")
+    assert "-BackendExe" in entry and "-Takeover" not in entry

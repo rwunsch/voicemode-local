@@ -661,10 +661,6 @@ class App:
                 if not self.closing:
                     self.to_page(json.dumps({"window": {"dropped": cmd_name}}))
             return
-        if "quit" in r[1]:  # the menu's Quit; the dismiss before it is read before the closed stdin
-            self.log("quit")
-            threading.Thread(target=self.shutdown, daemon=True).start()
-            return
         prev = self.state.mode
         if "mode" in r[1]:
             self.slide_gen += 1  # a slide still running must not carry the window past the screen edge

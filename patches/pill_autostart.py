@@ -82,11 +82,16 @@ def autostart_on() -> bool:
     return str(st.setting(AUTOSTART_SETTING, "") or "").strip().strip('"').lower() != "off"
 
 
-def backend_alive(base=None) -> bool:
-    """A pill backend has written its pid and is still that process."""
+def backend_pid(base=None) -> int | None:
+    """The pid of the pill backend that has written its pid and is still that process, or None."""
     info = st._read_json(st._base(base) / "backend.json")
     pid = info.get("pid")
-    return isinstance(pid, int) and st._alive_same(pid, info.get("start"), info.get("start_unknown") is True)
+    same = isinstance(pid, int) and st._alive_same(pid, info.get("start"), info.get("start_unknown") is True)
+    return pid if same else None
+
+
+def backend_alive(base=None) -> bool:
+    return backend_pid(base) is not None
 
 
 def _launch_due(base) -> bool:
@@ -266,20 +271,6 @@ def spawn(command: list[str], kind: str, base=None):
         return pid
 
 
-QUIT_WAIT_S = 3.0   # "show" right after "hide": the hidden pill's backend is on its way out
-
-
-def _lift_close(base) -> None:
-    """"Show the pill": undo the user's close. A backend that is quitting because of that close
-    goes first, or it would be taken for a running pill."""
-    if st.pill_closed(base):
-        deadline = time.monotonic() + QUIT_WAIT_S
-        while "turn_at" in st._read_json(st._base(base) / "backend.json") and backend_alive(base) \
-                and time.monotonic() < deadline:
-            time.sleep(0.1)
-    st.set_pill_closed(False, base)
-
-
 def start(base=None, show=False) -> tuple[str, str]:
     """Bring the window up if it should be up: ("started", ""), ("not_due", "") when it should
     not or a start was claimed in the last LAUNCH_SPACING_S, or ("failed", why) when the start
@@ -288,7 +279,7 @@ def start(base=None, show=False) -> tuple[str, str]:
     judged: an old version hidden by the user is known to be unused only by that close."""
     replace = older_unused(base) if st.pill_enabled() and autostart_on() else None
     if show:
-        _lift_close(base)
+        st.set_pill_closed(False, base)
     if not should_start(base, replace is not None) or not _launch_due(base):
         return ("not_due", "")
     if replace is not None:

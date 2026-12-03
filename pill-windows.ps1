@@ -236,10 +236,14 @@ function Wait-Mutex {
     }
 }
 # Ask this install's backend whether the pill window now running may be replaced
-# (voice_pill.py --may-replace): its answer, or $null when it gave none in 20 s. It reads, from
-# stdin, the lines of the window log that name the running backend.
+# (voice_pill.py --may-replace): its answer, or $null when it gave none in time. It reads, from
+# stdin, the lines of the window log that name the running backend. Everything that waits for the
+# child, the write included, has the one limit; then the child is ended with what it started.
+# Killing wsl.exe leaves the Linux process, so `timeout` ends that one.
 function Get-Verdict {
-    if ($Native) { $exe = $BackendExe; $line = $BackendArgs } else { $exe = "wsl.exe"; $line = "-d $Distro --exec $BackendCommand" }
+    param([int]$Ms = 20000)
+    $seconds = [int][Math]::Ceiling($Ms / 1000)
+    if ($Native) { $exe = $BackendExe; $line = $BackendArgs } else { $exe = "wsl.exe"; $line = "-d $Distro --exec timeout -k 1 $seconds $BackendCommand" }
     if ($line -notmatch '--stdio\s*$') { return $null }
     $line = $line -replace '--stdio\s*$', '--may-replace'
     $known = @()
@@ -252,16 +256,27 @@ function Get-Verdict {
     $psi.WorkingDirectory = $Local
     $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
     if ($Native) { $psi.EnvironmentVariables["PYTHONUTF8"] = "1" }
+    $p = $null
     try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
         $p = [Diagnostics.Process]::Start($psi)
         $bytes = [Text.Encoding]::UTF8.GetBytes(($known -join "`n") + "`n")
-        $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        $p.StandardInput.Close()
         $read = $p.StandardOutput.ReadToEndAsync()
-        if (-not $p.WaitForExit(20000)) { try { $p.Kill() } catch { }; return $null }
+        # Bytes: the text writer uses the console's code page, which can lose characters of a path.
+        $write = $p.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+        if (-not $write.Wait([Math]::Max(0, $Ms - [int]$clock.ElapsedMilliseconds))) { return $null }
+        $p.StandardInput.Close()
+        if (-not $p.WaitForExit([Math]::Max(0, $Ms - [int]$clock.ElapsedMilliseconds))) { return $null }
         if (-not $read.Wait(2000)) { return $null }
         return ($read.Result.Trim() | ConvertFrom-Json)
     } catch { Log ("could not ask about the running pill: " + $_.Exception.Message); return $null }
+    finally {
+        if ($p -and -not $p.HasExited) {
+            Log "no answer in time; ending the question"
+            try { & (Join-Path $env:SystemRoot "System32\taskkill.exe") /T /F /PID $p.Id 2>&1 | Out-Null } catch { }
+            try { $p.Kill() } catch { }
+        }
+    }
 }
 # Replace the running pill window if it is not in use. True when this process holds the mutex.
 function Invoke-Takeover {
@@ -635,8 +650,6 @@ document.addEventListener('DOMContentLoaded',function(){
         // The page's own trace (a click, a switch changing on screen): with "cmd -> backend" below,
         // a repeat shows which hop of a click was missing or late (Mac, 2026-11-13; same here).
         if (w.TryGetValue("log", out v) && v is string) { var t = (string)v; Log("page: " + (t.Length > 200 ? t.Substring(0, 200) : t)); return; }
-        // Quit in the tray menu: the page has sent the dismiss; closing stdin lets the backend read it.
-        if (w.ContainsKey("quit")) { Log("quit"); Post(Shutdown); return; }
         if (w.ContainsKey("drag")) { StartDrag(); return; }
         if (w.ContainsKey("slide")) { SlideOut(); return; }
         if (w.TryGetValue("phase", out v) && v is string) { phase = (string)v; UpdateTray(); return; }
@@ -675,7 +688,7 @@ document.addEventListener('DOMContentLoaded',function(){
                     ctl.CoreWebView2.PostWebMessageAsString("{\"cmd\":\"restore\"}");
             };
             // Right-click (Robert 2026-11-27): the pill's close button only shrinks it here, so
-            // quitting lives in this menu. Quit ends this process; the pill stays away until voice restarts from scratch or it is asked for.
+            // quitting lives in this menu. Quit: the backend writes the close, then exits with code 3, which ends this process; the pill stays away until voice restarts from scratch or it is asked for.
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add("Show pill", null, (s, e) => ctl.CoreWebView2.PostWebMessageAsString("{\"cmd\":\"restore\"}"));
             menu.Items.Add("Quit pill (say 'show the pill' to get it back)", null,

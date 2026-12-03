@@ -981,6 +981,7 @@ def set_pill_closed(closed: bool, base=None) -> None:
 #   <base>/blocked.json   why the last start opened no window; removed when a backend starts
 USED_WINDOW_S = 600.0
 TAKEOVER_FRESH_S = 60.0
+UNREADABLE = "its state files could not be read"
 
 
 def _expired(iso) -> bool:
@@ -992,44 +993,78 @@ def _expired(iso) -> bool:
     return datetime.now(t.tzinfo) > t
 
 
-def turn_here(status, paused, holder, pids, ignore=None) -> bool:
-    """A voice turn of one of these chats (pids) is on. With a known floor holder the holder
-    decides, because several installs can share one conch; ignore is the chat whose own turn is
-    asking."""
-    if paused:
+def turn_here(status, paused, holder, pids, ignore=None, shared=False) -> bool:
+    """A voice turn of one of these chats (pids) is on: the pill is paused, one of them holds the
+    floor, or their server says so. ignore is the chat whose own turn is asking. shared: the status
+    comes from a socket the asking install uses too, so it tells only about the floor's holder."""
+    if paused or (holder in pids and holder != ignore):
         return True
-    if holder is not None:
-        return holder in pids and holder != ignore
-    return any(status.get(k) for k in ("speaking", "listening", "holding"))
+    if not any(status.get(k) for k in ("speaking", "listening", "holding")):
+        return False
+    return not (shared and holder is not None and (holder == ignore or holder not in pids))
+
+
+def _known_status(path: Path):
+    """The server's status; {} when no server is there (no turn); None when one may be there but
+    did not answer."""
+    if not _use_pipe():
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+    try:
+        reply = _exchange(path, {"command": "status"}, want_reply=True)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return reply if isinstance(reply, dict) and reply else None
+
+
+def pill_turn(base, home, sock, ignore=None):
+    """(True, why) when a voice turn of that pill is on, (False, "") when none is, (None, why) when
+    that is not known. Reads only: base may belong to another install."""
+    base, home = Path(base), Path(home)
+    conch, conch_status = _read_json_state(home / "conch")
+    pause, pause_status = _read_json_state(base / "paused.json")
+    if not {conch_status, pause_status} <= {"ok", "missing"}:
+        return None, UNREADABLE
+    try:
+        pids = {int(n[:-5]) for n in os.listdir(base / "sessions") if n.endswith(".json") and n[:-5].isdigit()}
+    except OSError:
+        return None, UNREADABLE
+    holder = conch.get("pid")
+    if not pid_exists(holder) or (conch.get("held") and _expired(conch.get("expires"))):
+        holder = None
+    owner = pause.get("owner")
+    paused = isinstance(owner, int) and _alive_same(owner, pause.get("start"), pause.get("start_unknown") is True)
+    status = _known_status(Path(sock))
+    if status is None:
+        return None, "its voice server does not answer, so a voice turn may be going on there"
+    shared = os.path.realpath(sock) == os.path.realpath(control_socket_path())
+    if turn_here(status, paused, holder, pids, ignore, shared):
+        return True, "a voice turn is going on there now"
+    return False, ""
 
 
 def pill_in_use(base, home, sock, ignore=None):
-    """(True, why), (False, why) or (None, why it is not known). Reads only: base may belong to
-    another install."""
-    base, home = Path(base), Path(home)
+    """(True, why), (False, why) or (None, why it is not known)."""
+    base = Path(base)
+    turn, why = pill_turn(base, home, sock, ignore)
+    if turn is not False:
+        return turn, why
     info, status = _read_json_state(base / "backend.json")
-    conch, conch_status = _read_json_state(home / "conch")
-    pause, pause_status = _read_json_state(base / "paused.json")
-    if status != "ok" or "unreadable" in (conch_status, pause_status) or conch_status == "invalid":
-        return None, "its state files could not be read"
     try:
         os.stat(base / "closed")
         closed = True
     except FileNotFoundError:
         closed = False
     except OSError:
-        return None, "its state files could not be read"
-    try:
-        pids = {int(n[:-5]) for n in os.listdir(base / "sessions") if n.endswith(".json") and n[:-5].isdigit()}
-    except OSError:
-        return None, "its state files could not be read"
-    holder = conch.get("pid")
-    if not pid_exists(holder) or (conch.get("held") and _expired(conch.get("expires"))):
-        holder = None
-    owner = pause.get("owner")
-    paused = isinstance(owner, int) and _alive_same(owner, pause.get("start"), pause.get("start_unknown") is True)
-    if turn_here(_status(Path(sock)), paused, holder, pids, ignore):
-        return True, "a voice turn is going on there now"
+        return None, UNREADABLE
+    if status != "ok":
+        return None, UNREADABLE
     if closed:
         return False, "the user hid it"
     at = info.get("turn_at")
@@ -1114,6 +1149,14 @@ def set_blocked(reason, base=None, pending=False) -> None:
         _write_json(path, {"reason": reason, "at": time.time(), "pending": pending})
     else:
         _unlink(path)
+
+
+def approved(base) -> int | None:
+    """The backend pid the server judged unused in this base within TAKEOVER_FRESH_S, else None."""
+    info = _read_json(Path(base) / "takeover.json")
+    pid, at = info.get("pid"), info.get("at")
+    fresh = isinstance(at, (int, float)) and 0 <= time.time() - at < TAKEOVER_FRESH_S
+    return pid if fresh and isinstance(pid, int) else None
 
 
 def blocked(base=None) -> dict:
