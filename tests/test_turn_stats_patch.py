@@ -136,7 +136,7 @@ def test_markers_and_idempotence(tree):
 def test_a_pause_ends_the_turn_as_silence(tree, tmp_path):
     f = _record(tree, tmp_path, "SSSSSSSSSSSSSSSSSSSSSSSSS.")    # 0.75 s speech, then silence
     assert f["end_reason"] == "silence"
-    assert f["longest_pause_ms"] >= 1000 and f["silence_needed_ms"] == 1000
+    assert f["longest_pause_ms"] >= 1200 and f["silence_needed_ms"] == 1200
     assert f["longest_inner_pause_ms"] == 0          # no pause inside the speech
     assert f["frames"] > 25 and 0 < f["speech_share"] < 1
     assert f["quiet_dbfs"] is not None and f["quiet_dbfs"] < -40
