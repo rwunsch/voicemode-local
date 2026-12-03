@@ -938,3 +938,17 @@ def test_windows_login_entry_never_gets_takeover(window):
     window.run("-Takeover", "-InstallAutostart", "-StartupDir", f"'{_win(folder)}'")
     entry = (folder / "voicemode-pill.cmd").read_text(encoding="utf-8")
     assert "-BackendExe" in entry and "-Takeover" not in entry
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="POSIX sockets")
+@pytest.mark.parametrize("platform, known", [("linux", True), ("darwin", False)])
+def test_a_dead_servers_socket_file_is_no_turn_where_refused_proves_it(tmp_path, monkeypatch, platform, known):
+    """A crashed server leaves its socket file. On Linux a refused connect means nobody listens;
+    on macOS a full backlog is refused too, so it stays not known."""
+    path = tmp_path / "dead.sock"
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(path))
+    s.close()
+    monkeypatch.setattr(st.sys, "platform", platform)
+    assert (st._known_status(path) == {}) is known
+    assert (st._known_status(path) is None) is not known

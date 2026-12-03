@@ -1018,6 +1018,9 @@ def _known_status(path: Path):
         reply = _exchange(path, {"command": "status"}, want_reply=True)
     except FileNotFoundError:
         return {}
+    except ConnectionRefusedError:
+        # Linux: nobody listens (a crashed server's file). macOS refuses a full backlog too.
+        return {} if sys.platform.startswith("linux") else None
     except (OSError, ValueError):
         return None
     return reply if isinstance(reply, dict) and reply else None
