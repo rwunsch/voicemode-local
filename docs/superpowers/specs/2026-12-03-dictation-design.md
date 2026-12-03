@@ -1,4 +1,4 @@
-# Dictation into any text box: design (DRAFT, not approved)
+# Dictation into any text box: design (approved by Robert, 2026-12-03)
 
 ## Why
 Speak instead of type, in FELIX or any other app, without a separate tool. Two throwaway tests
@@ -56,5 +56,6 @@ Claude Code in WSL (needs a Windows-side helper; a later step).
 - Apps running as administrator on Windows: typing into them is expected to fail.
 - Load of live words on a slow computer. If updates get slow, only the final text is shown.
 
-## Open for Robert
-Default shortcuts for Windows and Mac.
+## Default shortcuts (decided by Robert, 2026-12-03)
+Windows `ctrl+alt+space`, Mac `ctrl+alt+space` (alt = Option). Handy on Robert's laptop uses left Ctrl+Alt+Space;
+Robert changes it there. A shortcut another program has registered is reported, never taken over.
