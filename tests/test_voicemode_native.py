@@ -2358,6 +2358,25 @@ def test_the_gpu_check_fails_when_the_server_falls_back_to_the_cpu(vn, fake_whis
     assert raised.value.next_step == vn.WHISPER_GPU_OFF_STEP
 
 
+def test_the_gpu_check_fails_when_the_server_names_no_backend(vn, fake_whisper, monkeypatch):
+    runtime, _ = fake_whisper
+    monkeypatch.setenv("FAKE_LINES", "ggml_cuda_init: found 1 CUDA devices:")
+    with pytest.raises(vn.VoiceError, match="whisper_gpu_failed: .*did not say what it runs on"):
+        vn.check_whisper_gpu(runtime)
+
+
+def test_status_says_where_the_running_speech_programs_run(vn, tmp_path, monkeypatch):
+    log = tmp_path / "output" / "stt-20261203-100000-000000.log"
+    log.parent.mkdir()
+    log.write_text("whisper_backend_init_gpu: no GPU found\n")
+    monkeypatch.setattr(vn.sv_devices, "speech_device",
+                        lambda port: vn.sv_devices.Device("unknown", None, f"nobody on {port}"))
+    assert vn.device_lines({"stt": {"log": str(log), "port": 1}, "tts": {"port": 2}}) == [
+        "Speech recognition runs on: the processor (whisper_backend_init_gpu: no GPU found).",
+        "Speech runs on: unknown (nobody on 2)."]
+    assert vn.device_lines({}) == []
+
+
 def test_the_gpu_check_fails_when_the_server_exits(vn, fake_whisper, monkeypatch):
     runtime, _ = fake_whisper
     monkeypatch.setenv("FAKE_LINES", "ggml_cuda_init: failed to initialize CUDA: no CUDA-capable device")
