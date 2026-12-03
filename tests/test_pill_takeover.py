@@ -523,8 +523,28 @@ def test_quit_lets_show_start_at_once(ctx):
     ctx.base.mkdir(parents=True)
     st._write_json(ctx.base / "autostart.json", {"at": time.time(), "pid": ME})
     assert pa._launch_due(ctx.base) is False
+    ctx.launch = st._read_json(ctx.base / "autostart.json")
     vp.handle_command({"cmd": "dismiss"}, ctx)
     assert pa._launch_due(ctx.base) is True
+
+
+def test_quit_keeps_a_newer_launch(ctx):
+    ctx.base.mkdir(parents=True)
+    ctx.launch = {"at": 1.0, "pid": ME}
+    st._write_json(ctx.base / "autostart.json", {"at": time.time(), "pid": ME})
+    vp.handle_command({"cmd": "dismiss"}, ctx)
+    assert pa._launch_due(ctx.base) is False
+
+
+def test_the_backend_remembers_the_launch_it_came_from(tmp_path, monkeypatch):
+    c = vp.Context(base=tmp_path / "pill", home=tmp_path / "vm", sock=tmp_path / "s")
+    c.base.mkdir()
+    st._write_json(c.base / "autostart.json", {"at": 5.0, "pid": ME})
+    monkeypatch.setattr(vp, "Context", lambda: c)
+    monkeypatch.setattr(vp, "_install_stop_signals", lambda: None)
+    monkeypatch.setattr(st, "enable_backend_mode", lambda: None)
+    monkeypatch.setattr(vp, "run_stdio", lambda cx: 0)
+    assert vp.main([]) == 0 and c.launch == {"at": 5.0, "pid": ME}
 
 
 def test_hide_only_quit_keeps_the_launch_spacing(ctx, monkeypatch):
@@ -598,6 +618,62 @@ def test_a_start_that_failed_leaves_no_pending_record(server, monkeypatch):
     (server.base / "backend.json").unlink()
     monkeypatch.setattr(pa, "spawn", lambda *a, **k: None)
     assert pa.start(server.base)[0] == "failed" and st.blocked(server.base) == {}
+
+
+def test_a_backend_that_opened_before_the_record_leaves_no_reason(server, monkeypatch):
+    """Another start's backend came up between the check and the record."""
+    (server.base / "backend.json").unlink()
+    due = pa._launch_due
+    monkeypatch.setattr(pa, "_launch_due", lambda base: due(base) and not server.backend(**st.pill_code()))
+    assert pa.start(server.base)[0] == "started" and st.blocked(server.base) == {}
+
+
+def test_a_second_window_records_nothing_about_this_installs_own_pill(old):
+    old.backend(**st.pill_code(), turn_at=time.time())
+    assert vp.may_replace([old.line()], old.base)["replace"] is False
+    assert st.blocked(old.base) == {}
+
+
+@pytest.mark.parametrize("alive, code", [(True, "other"), (False, None)])
+def test_a_reason_about_an_older_or_dead_backend_stays(old, alive, code):
+    old.backend(**{**st.pill_code(), **({"code": code} if code else {})})
+    if not alive:
+        info = st._read_json(old.base / "backend.json")
+        st._write_json(old.base / "backend.json", {**info, "pid": 2 ** 22 + 1})
+    st.set_blocked("why", old.base)
+    assert st.blocked(old.base)["reason"] == "why"
+
+
+@pytest.mark.parametrize("what", ["spawn", "start_command"])
+def test_a_start_that_raises_leaves_no_pending_record(server, monkeypatch, what):
+    (server.base / "backend.json").unlink()
+
+    def fail(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr(pa, what, fail)
+    with pytest.raises(RuntimeError):
+        pa.start(server.base)
+    assert st.blocked(server.base) == {}
+
+
+def test_a_record_that_cannot_be_written_does_not_stop_the_start(server, monkeypatch):
+    (server.base / "backend.json").unlink()
+    write = st._write_json
+
+    def fail(path, obj):
+        if path.name == "blocked.json":
+            raise OSError("disk full")
+        write(path, obj)
+    monkeypatch.setattr(st, "_write_json", fail)
+    assert pa.start(server.base)[0] == "started" and len(server.started) == 1
+
+
+def test_show_on_a_hidden_older_pill_too_soon_names_the_limit(server):
+    server.backend(code="other", code_at=1.0, turn_at=time.time() - 120)
+    server.hide()
+    st._write_json(server.base / "autostart.json", {"at": time.time(), "pid": ME})
+    outcome, why = pa.start(server.base, show=True)
+    assert outcome == "not_due" and "20 s" in why and "used" not in why
 
 
 def test_an_older_pill_kept_says_why(server):

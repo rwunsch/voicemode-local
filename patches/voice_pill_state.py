@@ -1149,11 +1149,17 @@ def running_pill(log_lines, distro=None):
 
 
 def set_blocked(reason, base=None, pending=False) -> None:
-    """pending: the start is still under way; the reason holds only if no backend comes up."""
+    """pending: the start is still under way; the reason holds only if no backend comes up. A
+    reason that cannot be written never stops a start."""
     path = _base(base) / "blocked.json"
     if reason:
-        _write_json(path, {"reason": reason, "at": time.time(), "pending": pending})
-    else:
+        with contextlib.suppress(OSError):
+            _write_json(path, {"reason": reason, "at": time.time(), "pending": pending})
+    # This base's own pill is up with this code: no start is blocked. Checked after the write: a
+    # backend that comes up later removes the reason itself.
+    info = _read_json(_base(base) / "backend.json")
+    if not reason or (info.get("code") == pill_code()["code"] and isinstance(info.get("pid"), int)
+                      and _alive_same(info["pid"], info.get("start"), info.get("start_unknown") is True)):
         _unlink(path)
 
 

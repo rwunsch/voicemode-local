@@ -280,16 +280,19 @@ def spawn(command: list[str], kind: str, base=None):
 
 
 def start(base=None, show=False) -> tuple[str, str]:
-    """Bring the window up if it should be up: ("started", ""), ("not_due", "") when it should
-    not or a start was claimed in the last LAUNCH_SPACING_S, or ("failed", why) when the start
+    """Bring the window up if it should be up: ("started", ""), ("not_due", why) when it should
+    not or a start was claimed in the last LAUNCH_SPACING_S (why: only when that is all that kept
+    an unused older pill), or ("failed", why) when the start
     did not happen (Talos on FELIX #1813: a failed detached launch used to count as started).
     show: the user asked for the pill, so an earlier close is undone, after the running pill was
     judged: an old version hidden by the user is known to be unused only by that close."""
     replace = older_unused(base) if st.pill_enabled() and autostart_on() else None
     if show:
         st.set_pill_closed(False, base)
-    if not should_start(base, replace is not None) or not _launch_due(base):
+    if not should_start(base, replace is not None):
         return ("not_due", "")
+    if not _launch_due(base):
+        return ("not_due", f"a pill start was already made in the last {int(LAUNCH_SPACING_S)} s" if replace else "")
     if replace is not None:
         st._write_json(st._base(base) / "takeover.json", {"pid": replace, "at": time.time()})
     # Replaced by the real answer, or removed by the backend that comes up. Written here because
@@ -299,8 +302,13 @@ def start(base=None, show=False) -> tuple[str, str]:
     global last_failure
     last_failure = ""
     kind = platform_kind()
-    if spawn(start_command(kind, base), kind, base) is None:
-        st.set_blocked(None, base)
+    proc = None
+    try:
+        proc = spawn(start_command(kind, base), kind, base)
+    finally:
+        if proc is None:
+            st.set_blocked(None, base)
+    if proc is None:
         return ("failed", last_failure or f"the window process could not be started; see {st._base(base) / 'autostart.log'}")
     return ("started", "")
 

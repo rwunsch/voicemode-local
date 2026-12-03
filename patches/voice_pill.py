@@ -96,6 +96,7 @@ class Context:
         self.turn_at = time.time()        # the last voice turn of this pill's chats (its start counts)
         self.turn_written = 0.0           # when backend.json last got turn_at
         self.quit = False                 # the user quit the pill: run_stdio ends
+        self.launch = None                # autostart.json when this backend started
         self.on_turn = None               # main sets it: writes backend.json
         self.barge_thread = barge_thread
         self.barge_wanted = None          # the last barge state asked for: "on" or "off"
@@ -932,7 +933,8 @@ def handle_command(msg, ctx=None):
         # first; then the process ends, unless "show the pill" could not start a new one.
         st.set_pill_closed(True, ctx.base)
         ctx.quit = str(st.setting("VOICEMODE_PILL_AUTOSTART", "") or "").strip().strip('"').lower() != "off"
-        if ctx.quit:   # the launch this pill came from is over: "show the pill" may start at once
+        # The launch this pill came from is over: "show the pill" may start at once.
+        if ctx.quit and st._read_json(ctx.base / "autostart.json") == ctx.launch:
             st._unlink(ctx.base / "autostart.json")
     elif cmd == "set_barge" and isinstance(msg.get("on"), bool):
         _set_barge(ctx, msg["on"])
@@ -1193,6 +1195,7 @@ def main(argv=None) -> int:
     me = {"pid": os.getpid(), **st._identity(os.getpid()), **st.pill_code()}  # start_unknown if ps failed
     ctx.on_turn = lambda: st._write_json(alive_file, {**me, "turn_at": ctx.turn_at})
     ctx.on_turn()
+    ctx.launch = st._read_json(ctx.base / "autostart.json")
     st.set_blocked(None, ctx.base)
     code = 0
     try:

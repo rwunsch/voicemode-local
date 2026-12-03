@@ -279,6 +279,22 @@ def test_show_says_that_an_older_pill_of_this_install_was_kept(tool):
     assert "already" in out and "older version" in out and "it was used 1 min ago" in out
 
 
+def test_show_names_the_start_limit_before_any_recorded_reason(tool):
+    mod, st, pa, _ = tool
+    pa.alive, pa.kept, pa.start_result = True, "it was used 2 min ago", ("not_due", "the 20 s limit")
+    st.set_blocked("It is in use (x).")
+    out = run(mod, "show")
+    assert "older version" in out and "the 20 s limit" in out and "used" not in out and "in use" not in out
+
+
+def test_show_ignores_a_reason_dated_in_the_future(tool):
+    import time
+    mod, st, pa, _ = tool
+    pa.alive, pa.result = True, False
+    st._write_json(st._base(None) / "blocked.json", {"reason": "It is in use (x).", "at": time.time() + 9e6})
+    assert "already showing" in run(mod, "show")
+
+
 def test_show_never_guesses_that_a_start_is_under_way(tool):
     mod, _, pa, _ = tool
     pa.result = False                       # within the launch spacing, nothing else known

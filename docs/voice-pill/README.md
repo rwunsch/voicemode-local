@@ -128,7 +128,8 @@ never opened, with no reason given.
   A start records "gave no answer" before it launches the window, so a question that times out or
   fails still leaves a reason. For 60 s `show` and `status` say "still opening" instead.
 - **Same base, older pill kept:** `show` says that it runs an older version and why it was kept.
-- **Quit, then show:** Quit ends the 20 s launch spacing, so "show the pill" starts at once. For
+- **Quit, then show:** Quit ends the 20 s launch spacing, so "show the pill" starts at once
+  (not if a newer start was claimed meanwhile: then wait 20 s). For
   the second it takes the old pill to end, `show` may still say it is showing: ask again.
 - **Quit when the pill's backend cannot start again** (it crashed, and the restart refuses): the
   window ends, but the close is not saved, so the next voice turn opens a pill again.

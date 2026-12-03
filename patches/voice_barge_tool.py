@@ -83,8 +83,10 @@ def _pill_show() -> str:
     started = outcome == "started"
     if started:
         return _pill_refused(asked, before) or "The pill window is starting; it shows while a voice session is live."
+    if up and why:
+        return f"The pill is already showing. It runs an older version and was not replaced: {why}."
     found = voice_pill_state.blocked()
-    if found and asked - found["at"] < pill_autostart.LAUNCH_SPACING_S:
+    if found and 0 <= time.time() - found["at"] < pill_autostart.LAUNCH_SPACING_S:
         return _refusal(found)
     if up:
         kept = pill_autostart.older_kept()
