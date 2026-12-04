@@ -282,7 +282,13 @@ function Invoke-NativeInstall {
             return 1
         }
         Write-Host "  Installing uv for this user: $UvInstallCommand"
-        & powershell.exe -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex" | Out-Host
+        # Run from PowerShell 7, a 5.1 child that inherits 7's PSModulePath lacks Invoke-RestMethod;
+        # without the variable it builds its own. pwsh 7.6.10 already fixes a direct call itself
+        # (measured 2026-12-04); this is for versions that may not (not measured).
+        $savedModulePath = $env:PSModulePath
+        Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
+        try { & powershell.exe -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex" | Out-Host }
+        finally { $env:PSModulePath = $savedModulePath }
         $uv = Find-Uv
         if (-not $uv) { fail "uv is still not found after its installer ran."; return 1 }
     }

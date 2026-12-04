@@ -19,6 +19,7 @@ Rules (2026-11-18):
 Stdlib only (vendored by FELIX). Reusable from Python: diagnose(Env.default()) returns
 (text, suspects, path); collect_* return {"lines": [...], <facts>}.
 """
+import importlib.util
 import io
 import json
 import os
@@ -100,8 +101,20 @@ HOST_SCRIPT = (
 
 # -- the environment (everything external goes through here, so tests can fake it) --------------
 
+def _powershell_env():
+    """voice_pill_state.powershell_env (beside this file): from WSL, PSModulePath goes empty to
+    powershell.exe, which otherwise may inherit PowerShell 7's and lack Get-CimInstance."""
+    spec = importlib.util.spec_from_file_location("_stall_voice_pill_state",
+                                                  os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                               "voice_pill_state.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.powershell_env(windows=sys.platform == "win32")
+
+
 def _run(cmd, timeout):
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+    env = _powershell_env() if os.path.basename(cmd[0]).lower() == "powershell.exe" else None
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return p.returncode, p.stdout, p.stderr
 

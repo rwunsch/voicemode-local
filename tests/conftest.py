@@ -45,6 +45,23 @@ _HOME_VARS = ("HOME", "USERPROFILE")
 for _name in _HOME_VARS:
     os.environ[_name] = str(_ISOLATION_ROOT / "home")
 os.environ.pop("VOICEMODE_BASE_DIR", None)
+
+# No test's powershell.exe (Windows PowerShell 5.1) may inherit PowerShell 7's PSModulePath: a run
+# started from pwsh 7 otherwise fails every Get-FileHash / Start-Process in a child (13 tests on a
+# Windows VM, 2026-12-04). On Windows the variable goes; from WSL, where Windows children take the
+# environment of the wsl.exe that started the session, it goes empty through WSLENV. The rule is
+# vml_supervisor.procs.powershell_env (its copy in voice_pill_state, which loads standalone, is used
+# here); tests/test_powershell_env.py sets the variable itself to check the product's own starts.
+if os.name == "nt" or os.environ.get("WSL_DISTRO_NAME"):
+    import importlib.util
+    _spec = importlib.util.spec_from_file_location(
+        "_conftest_voice_pill_state", Path(__file__).resolve().parent.parent / "patches" / "voice_pill_state.py")
+    _vps = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_vps)
+    _clean = _vps.powershell_env(dict(os.environ), windows=os.name == "nt")
+    for _name in [k for k in os.environ if k.upper() in ("PSMODULEPATH", "WSLENV")]:
+        del os.environ[_name]
+    os.environ.update({k: v for k, v in _clean.items() if k.upper() in ("PSMODULEPATH", "WSLENV")})
 atexit.register(shutil.rmtree, _ISOLATION_ROOT, ignore_errors=True)
 
 if not os.environ.get("VM_SRC") and os.environ.get("VM812_SRC"):

@@ -115,7 +115,9 @@ class Pill:
         command[command.index("-BackendExe") + 1] = exe or sys.executable
         command[command.index("-BackendArgs") + 1] = args or subprocess.list2cmdline([str(FAKE), str(self.fake)])
         self.command = command
-        self.env = {**os.environ, **(env or {})}
+        # As the launcher's environment has none (service_environment), no PSModulePath: a run
+        # from pwsh 7 otherwise hands 5.1 its module folders and Get-FileHash fails (2026-12-04).
+        self.env = vn.procs.powershell_env({**os.environ, **(env or {})}, windows=True)
         for key in [k for k, v in self.env.items() if v is None]:
             del self.env[key]  # None: not set at all
         self.out = tmp_path / f"{name}-stdout.txt"
@@ -413,7 +415,8 @@ def print_names(data_dir, cwd):
     out = subprocess.run([vn.powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                           str(REPO / "pill-windows.ps1"), "-BackendExe", "C:\\none\\python.exe",
                           "-DataDir", str(data_dir), "-PrintNames"],
-                         capture_output=True, cwd=cwd, timeout=60, **vn.procs.background_options())
+                         capture_output=True, cwd=cwd, timeout=60, env=vn.procs.powershell_env(windows=True),
+                         **vn.procs.background_options())
     assert out.returncode == 0, out
     return tuple(line.strip() for line in out.stdout.decode("ascii").splitlines() if line.strip())
 
@@ -446,3 +449,30 @@ def test_an_8dot3_short_name_gives_the_long_names_name(tmp_path):
     (long_dir / "pill").mkdir()
     assert vn.pill_names(short + "\\pill") == want
     assert print_names(short + "\\pill", tmp_path) == want
+
+
+# -- PSModulePath: a Windows PowerShell 5.1 started from PowerShell 7 ---------------------------
+
+PWSH7_MODULES = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "PowerShell" / "7" / "Modules"
+
+
+def _file_hash(env, tmp_path):
+    target = tmp_path / "hash-me.txt"
+    target.write_text("x")
+    return subprocess.run([vn.powershell(), "-NoProfile", "-NonInteractive", "-Command",
+                           f"(Get-FileHash -Algorithm SHA256 -Path '{target}').Algorithm"],
+                          capture_output=True, text=True, timeout=60, env=env, **vn.procs.background_options())
+
+
+def test_get_filehash_is_found_under_a_pwsh_7_module_path(tmp_path):
+    """pill-windows.ps1 checks the WebView2 download with Get-FileHash. A 5.1 that inherits pwsh
+    7's PSModulePath loads 7's Microsoft.PowerShell.Utility and has none: 13 tests failed so on a
+    VM run from pwsh 7 (2026-12-04). procs.powershell_env drops the variable."""
+    if not PWSH7_MODULES.is_dir():
+        pytest.skip(f"no PowerShell 7 at {PWSH7_MODULES}: its module path cannot be reproduced")
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules"
+    like_pwsh7 = {**os.environ, "PSModulePath": f"{PWSH7_MODULES.parent.parent / 'Modules'};{PWSH7_MODULES};{system}"}
+    broken = _file_hash(like_pwsh7, tmp_path)
+    assert "Get-FileHash" in broken.stderr, (broken.stdout, broken.stderr)   # the failure is real here
+    fixed = _file_hash(vn.procs.powershell_env(like_pwsh7, windows=True), tmp_path)
+    assert fixed.returncode == 0 and fixed.stdout.strip() == "SHA256", (fixed.stdout, fixed.stderr)

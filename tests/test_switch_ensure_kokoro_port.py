@@ -15,6 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 SWITCH = Path(__file__).resolve().parent.parent / "voicemode-switch"
 
 
@@ -150,14 +152,17 @@ def _run_pill(tmp_path: Path, action: str, env_text: str = "", wsl: bool = True,
     calls = scratch / "calls.log"
     _stub(bin_dir / "pkill", f'echo "pkill $*" >> "{calls}"')
     # `window` is what the launcher prints: "running", or the wrapper's exit code.
-    _stub(bin_dir / "powershell.exe", f'echo "powershell.exe $*" >> "{calls}"; printf "{window}\\r\\n"')
+    _stub(bin_dir / "powershell.exe", f'echo "powershell.exe $*" >> "{calls}"; '
+          f'echo "env PSModulePath=[${{PSModulePath-unset}}] WSLENV=[${{WSLENV-}}]" >> "{calls}"; '
+          f'printf "{window}\\r\\n"')
     _stub(bin_dir / "pgrep", "exit 1")
     _stub(bin_dir / "uname", 'echo Linux')   # these tests are Linux/WSL; on a Mac "Darwin" took the Mac path
     _stub(bin_dir / "wslpath", 'echo "\\\\\\\\wsl.localhost\\\\Ubuntu\\\\app\\\\pill-windows.ps1"')
     env_file = home / ".voicemode/voicemode.env"
     env_file.write_text(env_text)
-    env = {k: v for k, v in os.environ.items() if k != "WSL_DISTRO_NAME"}
-    env.update(HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}")
+    env = {k: v for k, v in os.environ.items() if k not in ("WSL_DISTRO_NAME", "WSLENV")}
+    env.update(HOME=str(home), PATH=f"{bin_dir}:{os.environ['PATH']}", WSLENV="FOO/p",
+               PSModulePath=r"C:\Program Files\PowerShell\7\Modules")
     if wsl:
         env["WSL_DISTRO_NAME"] = "Ubuntu"
     done = subprocess.run([str(script), "pill", action], env=env, capture_output=True, text=True, timeout=30)
@@ -184,6 +189,15 @@ def test_pill_on_opens_the_window_only_under_wsl(tmp_path):
     assert "powershell.exe" in calls and "pill-windows.ps1" in calls
     _, _, calls = _run_pill(tmp_path / "other", "on", wsl=False)
     assert "powershell.exe" not in calls
+
+
+@pytest.mark.parametrize("action", ["on", "off"])
+def test_pill_window_calls_pass_powershell_no_module_path(tmp_path, action):
+    """A WSL session started from pwsh 7 hands Windows children 7's PSModulePath, and the 5.1
+    then lacks Start-Process (tests/test_powershell_env.py): it goes empty through WSLENV."""
+    _, _, calls = _run_pill(tmp_path, action, "VOICEMODE_PILL=true\n")
+    envs = [line for line in calls.splitlines() if line.startswith("env ")]
+    assert envs and all(line == "env PSModulePath=[] WSLENV=[FOO/p:PSModulePath]" for line in envs), calls
 
 
 def test_pill_off_clears_the_flag_stops_the_backend_and_keeps_the_control_channel(tmp_path):
