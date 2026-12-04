@@ -50,15 +50,20 @@ os.environ.pop("VOICEMODE_BASE_DIR", None)
 # started from pwsh 7 otherwise fails every Get-FileHash / Start-Process in a child (13 tests on a
 # Windows VM, 2026-12-04). On Windows the variable goes; from WSL, where Windows children take the
 # environment of the wsl.exe that started the session, it goes empty through WSLENV. The rule is
-# vml_supervisor.procs.powershell_env (its copy in voice_pill_state, which loads standalone, is used
-# here); tests/test_powershell_env.py sets the variable itself to check the product's own starts.
+# vml_supervisor.procs.powershell_env, inline here because conftest must load on its own (it is
+# copied alone by test_conftest_release_check.py); test_powershell_env.py checks they agree and
+# sets the variable itself to check the product's own starts.
+def _without_module_path(env, windows):
+    out = {k: v for k, v in env.items() if k.upper() != "PSMODULEPATH"}
+    if not windows:
+        names = [n for n in out.get("WSLENV", "").split(":") if n and n.split("/")[0].upper() != "PSMODULEPATH"]
+        out["PSModulePath"] = ""
+        out["WSLENV"] = ":".join(names + ["PSModulePath"])
+    return out
+
+
 if os.name == "nt" or os.environ.get("WSL_DISTRO_NAME"):
-    import importlib.util
-    _spec = importlib.util.spec_from_file_location(
-        "_conftest_voice_pill_state", Path(__file__).resolve().parent.parent / "patches" / "voice_pill_state.py")
-    _vps = importlib.util.module_from_spec(_spec)
-    _spec.loader.exec_module(_vps)
-    _clean = _vps.powershell_env(dict(os.environ), windows=os.name == "nt")
+    _clean = _without_module_path(dict(os.environ), windows=os.name == "nt")
     for _name in [k for k in os.environ if k.upper() in ("PSMODULEPATH", "WSLENV")]:
         del os.environ[_name]
     os.environ.update({k: v for k, v in _clean.items() if k.upper() in ("PSMODULEPATH", "WSLENV")})

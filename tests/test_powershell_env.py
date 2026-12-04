@@ -80,8 +80,21 @@ def test_from_wsl_the_variable_goes_empty_through_wslenv_once(helper, case):
 
 @pytest.mark.parametrize("windows", [True, False])
 @pytest.mark.parametrize("case", CASES)
-def test_the_two_copies_agree(case, windows):
-    assert procs.powershell_env(case, windows=windows) == st.powershell_env(case, windows=windows)
+def test_the_copies_agree(case, windows):
+    want = procs.powershell_env(case, windows=windows)
+    assert st.powershell_env(case, windows=windows) == want
+    assert _conftest_rule()(case, windows=windows) == want
+
+
+def _conftest_rule():
+    """conftest's _without_module_path, compiled alone: importing conftest again would rerun its
+    session-wide isolation, and "conftest" in sys.modules may be another folder's."""
+    import ast
+    tree = ast.parse((Path(__file__).with_name("conftest.py")).read_text(encoding="utf-8"))
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_without_module_path")
+    space = {}
+    exec(compile(ast.Module([node], []), "conftest.py", "exec"), space)
+    return space["_without_module_path"]
 
 
 def test_by_default_this_process_environment(monkeypatch):
