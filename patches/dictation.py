@@ -15,25 +15,42 @@ same class serves Windows now and the Mac later, and the tests drive it with fak
 A press while a turn listens or writes is ignored, and so is a release with no turn.
 
 Nothing dictated is stored or logged: the log holds times, lengths, counts and result codes.
+
+The helper (Task 5): ``python -m voice_mode.dictation``, started by the voice host while
+VOICEMODE_DICTATE is on (vml_profiles/claude.py, kind "dictation"). ``main()`` runs on Windows
+only for now. ``run()`` serves the status at <base>/dictation.sock (``Endpoint``; read it with
+dictation_client.status), registers VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid
+one falls back to the default and says why in the status message) and runs the shortcut loop
+until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
+Pill can say why. One helper per install: a second one that finds the endpoint answering exits.
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
+import queue
+import signal
+import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
 import uuid
 import wave
+from pathlib import Path
 
 import numpy as np
 
 try:
     from .dictation_core import MAX_S, RATE, Preview, heard, typed
-except ImportError:  # loaded on its own (tests, a script): dictation_core.py is beside this file
+    from . import dictation_client
+    from .hotkeys import parse, shown
+except ImportError:  # loaded on its own (tests, a script): the modules are beside this file
     from dictation_core import MAX_S, RATE, Preview, heard, typed
+    import dictation_client
+    from hotkeys import parse, shown
 
 log = logging.getLogger("voice_mode.dictation")
 
@@ -396,14 +413,19 @@ def _loopback(url: str) -> bool:
     return host in LOOPBACK_HOSTS
 
 
-def speech_url(home=None):
-    """The first entry of VOICEMODE_STT_BASE_URLS on this computer (127.0.0.1, ::1 or
-    localhost), else None. Never a cloud server."""
+def _st():
+    """voice_pill_state: the settings reader and the voice server's status."""
     try:
         from . import voice_pill_state as st
     except ImportError:
         import voice_pill_state as st
-    raw = st.setting("VOICEMODE_STT_BASE_URLS", "", home) or ""
+    return st
+
+
+def speech_url(home=None):
+    """The first entry of VOICEMODE_STT_BASE_URLS on this computer (127.0.0.1, ::1 or
+    localhost), else None. Never a cloud server."""
+    raw = _st().setting("VOICEMODE_STT_BASE_URLS", "", home) or ""
     for entry in raw.split(","):
         entry = entry.strip()
         if entry and _loopback(entry):
@@ -442,3 +464,271 @@ def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
         with opener.open(req, timeout=timeout) as r:
             return " ".join(str(json.loads(r.read().decode("utf-8")).get("text", "")).split())
     return recognise
+
+
+
+def recogniser(home=None):
+    """recognise(audio) against the local speech server, or None when there is none (R7)."""
+    url = speech_url(home)
+    return http_recogniser(url) if url else None
+
+
+# -- the helper's parts (Task 5) ------------------------------------------------------------
+
+DEFAULT_KEY = "ctrl+alt+space"
+KEY_SETTING = "VOICEMODE_DICTATE_KEY"
+KEYS_STOPPED = "The shortcut stopped working"
+VOICE_STATE_TIMEOUT_S = 0.3
+MIC_OPEN_TIMEOUT_S = 3.0
+MIC_BLOCK_S = 0.05
+MIC_POLL_S = 0.1
+
+
+def choose_key(text):
+    """(Hotkey, problem). An unset or empty setting is the default with no problem; an invalid
+    one is the default, and problem names the reason and the default (ruling R3)."""
+    default = parse(DEFAULT_KEY)
+    if text is None or not str(text).strip():
+        return default, ""
+    try:
+        return parse(str(text)), ""
+    except ValueError as exc:
+        reason = str(exc).strip().rstrip(".")
+        return default, f"{reason}; using {'+'.join(shown(default))}"
+
+
+def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S):
+    """voice_state() for Dictation (ruling R1): "listening" while the voice server records (its
+    control status says listening, or holding: the push-to-talk key is down), "muted" while the
+    Pill's microphone is paused, else "free". A spoken reply does not block (spec).
+
+    Bounded: a read that takes longer than `timeout` raises TimeoutError, which Dictation takes
+    as free (ruling R8)."""
+    if status is None:
+        status = lambda: _st()._status(_st().control_socket_path())  # noqa: E731
+    if paused is None:
+        paused = lambda: _st().is_paused()  # noqa: E731
+
+    def work():
+        s = status()
+        s = s if isinstance(s, dict) else {}
+        if s.get("listening") or s.get("holding"):
+            return "listening"
+        return "muted" if paused() else "free"
+
+    def read():
+        box, done = {}, threading.Event()
+
+        def run_it():
+            try:
+                box["value"] = work()
+            except Exception as exc:  # noqa: BLE001 - handed to the caller
+                box["error"] = exc
+            finally:
+                done.set()
+        threading.Thread(target=run_it, name="dictation-voice-state", daemon=True).start()
+        if not done.wait(timeout):
+            raise TimeoutError("the voice state took too long")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
+    return read
+
+
+def sounddevice_mic(sd=None, open_timeout=MIC_OPEN_TIMEOUT_S):
+    """mic() for Dictation (ruling R7): sounddevice's InputStream, 16 kHz mono int16. Opening
+    gives up after open_timeout (TimeoutError; a stream that opens later is closed at once), so
+    status never sticks at listening. The blocks come at least every 0.1 s, empty when the
+    device sent nothing. Audio stays in memory."""
+
+    @contextlib.contextmanager
+    def mic():
+        module = sd
+        if module is None:
+            import sounddevice as module  # noqa: N813 - loaded on first use only
+        blocks_q = queue.Queue()
+
+        def callback(indata, frames, when, status):
+            blocks_q.put(np.asarray(indata, dtype=np.int16).reshape(-1).copy())
+
+        lock, opened = threading.Lock(), threading.Event()
+        state = {"stream": None, "error": None, "abandoned": False}
+
+        def opener():
+            stream = None
+            try:
+                stream = module.InputStream(samplerate=RATE, channels=1, dtype="int16",
+                                            blocksize=int(RATE * MIC_BLOCK_S), callback=callback)
+                stream.start()
+            except BaseException as exc:  # noqa: BLE001 - handed to the caller
+                state["error"] = exc
+                _close_stream(stream)
+                stream = None
+            with lock:
+                if state["abandoned"]:
+                    _close_stream(stream)
+                else:
+                    state["stream"] = stream
+                opened.set()
+
+        threading.Thread(target=opener, name="dictation-mic-open", daemon=True).start()
+        opened.wait(open_timeout)
+        with lock:
+            if not opened.is_set():
+                state["abandoned"] = True
+                raise TimeoutError("the microphone did not open")
+        if state["error"] is not None:
+            raise state["error"]
+        stream = state["stream"]
+
+        def blocks():
+            while True:
+                try:
+                    yield blocks_q.get(timeout=MIC_POLL_S)
+                except queue.Empty:
+                    yield np.zeros(0, dtype=np.int16)
+        try:
+            yield blocks()
+        finally:
+            _close_stream(stream)
+    return mic
+
+
+def _close_stream(stream) -> None:
+    if stream is None:
+        return
+    for step in ("stop", "close"):
+        try:
+            getattr(stream, step)()
+        except Exception:  # noqa: BLE001 - closing on the way out
+            pass
+
+
+Endpoint = dictation_client.Endpoint   # stdlib only, so it lives beside the client
+
+
+class _View:
+    """What the endpoint answers: the turn's status, the key in use, and why the shortcut
+    cannot be had (state problem) or why the setting was not used (message while idle)."""
+
+    def __init__(self, dictation, key, key_problem):
+        self._dictation = dictation
+        self._key = key
+        self._key_problem = key_problem
+        self._problem = ""
+
+    def fail(self, message: str) -> None:
+        self._problem = message
+
+    def answer(self) -> dict:
+        s = dict(self._dictation.status())
+        s["key"] = self._key
+        if self._problem:
+            s.update(state="problem", text="", message=self._problem)
+        elif self._key_problem and s.get("state") == "idle" and not s.get("message"):
+            s["message"] = self._key_problem
+        return s
+
+
+_DEFAULT = object()
+
+
+def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop=None, ready=None,
+        dictation=None) -> int:
+    """The helper until `stop` is set. `keys` has dictation_windows' interface: register(hk) ->
+    "" or the reason, loop(on_press, on_release) on the registering thread, stop(), Keyboard.
+    Returns 0, also when another helper already serves this install (it exits before
+    registering anything); 1 when the endpoint cannot be created at all."""
+    st = _st()
+    base = Path(base) if base is not None else st.voicemode_base()
+    if dictation_client.status(base):
+        log.info("dictation: already_running, exiting")
+        return 0
+    hk, key_problem = choose_key(st.setting(KEY_SETTING, None))
+    label = "+".join(shown(hk))
+    if key_problem:
+        log.warning("dictation: key_invalid, using %s", label)
+    if recognise is _DEFAULT:
+        recognise = recogniser()
+    if recognise is None:
+        log.warning("dictation: no_local_stt")
+    if dictation is None:
+        dictation = Dictation(mic or sounddevice_mic(), recognise, keys.Keyboard(),
+                              voice_state or voice_state_reader(), show=lambda: None)
+    view = _View(dictation, label, key_problem)
+    endpoint = Endpoint(dictation_client.socket_path(base), view.answer)
+    try:
+        endpoint.start()
+    except PermissionError:
+        log.info("dictation: already_running (endpoint taken), exiting")
+        return 0
+    except OSError as exc:
+        log.error("dictation: endpoint_failed %s", type(exc).__name__)
+        return 1
+    stop = stop if stop is not None else threading.Event()
+
+    def key_thread():
+        try:
+            reason = keys.register(hk)
+            if reason:
+                view.fail(reason)
+                log.warning("dictation: register_failed key=%s", label)
+                return
+            log.info("dictation: ready key=%s", label)
+            keys.loop(dictation.press, dictation.release)
+            if not stop.is_set():
+                view.fail(KEYS_STOPPED)
+                log.warning("dictation: loop_ended")
+        except Exception as exc:  # noqa: BLE001 - said in status; the helper stays up
+            view.fail(FAILED)
+            log.error("dictation: keys_failed %s", type(exc).__name__)
+
+    # One loop per process (ruling R15): register() and loop() on this one thread.
+    thread = threading.Thread(target=key_thread, name="dictation-keys", daemon=True)
+    thread.start()
+    if ready is not None:
+        ready()
+    try:
+        while not stop.wait(0.1):
+            pass
+    finally:
+        dictation.close()          # ruling R13: a held shortcut gets no release on stop
+        try:
+            keys.stop()
+        except Exception as exc:  # noqa: BLE001 - shutting down
+            log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
+        endpoint.close()
+        thread.join(2.0)
+        log.info("dictation: stopped")
+    return 0
+
+
+def install_stop_handlers(stop: threading.Event) -> None:
+    """Ctrl-C, SIGTERM and (Windows) Ctrl-Break set `stop`, as voice_barge does. The host ends
+    the helper with TerminateProcess; Windows then frees the shortcut and the pipe itself."""
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, lambda *_: stop.set())
+        except (ValueError, OSError):
+            pass
+
+
+def main(argv=None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    if sys.platform != "win32":
+        print("dictation: not supported here (Windows only for now)", file=sys.stderr)
+        return 0
+    try:
+        from . import dictation_windows as keys
+    except ImportError:
+        import dictation_windows as keys
+    stop = threading.Event()
+    install_stop_handlers(stop)
+    return run(keys, stop=stop)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

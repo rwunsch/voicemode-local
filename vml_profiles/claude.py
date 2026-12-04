@@ -10,8 +10,9 @@ job is still found; 60 s to start, 5 s to stop, a look every 3 s, at most 3 rest
 
 Hooks (vml_supervisor.hooks; loaded once by the host, so this module imports what it needs at
 import time and takes plain data):
-- read_mode(profile, kind): the trigger's (barge) or the listener's (ptt) mode: "true" or "auto"
-  for the trigger, "true" for the listener, "off" for neither.
+- read_mode(profile, kind): the trigger's (barge), the listener's (ptt) or the dictation helper's
+  mode: "true" or "auto" for the trigger, "true" for the listener, "on" for dictation, "off" for
+  none of them.
 - environment(profile, runtime, ports, modes): the connector's environment (profile.env, built by
   the launcher from runtime_environment, tool_selection and voice_mode_settings), pointed at the
   services' actual ports, with a helper's mode as its setting.
@@ -50,8 +51,9 @@ STT_PORTS = (22022, 22041)
 PIPER_PORTS = (28900, 28919)   # piper-proxy.py, the German voices; FELIX has no Piper
 FELIX_PORTS = (*range(18880, 18900), *range(12022, 12042))
 PORTS_FILE = "ports.json"   # in run_dir: {"tts": port, "stt": port, "piper": port}, the launcher's port settings
-MODES_FILE = "modes.json"   # in run_dir: {"barge": mode, "ptt": mode}, the latest decision
-MODE_SETTINGS = {"barge": "VOICEMODE_VOICE_BARGE", "ptt": "VOICEMODE_PTT_ENABLED"}
+MODES_FILE = "modes.json"   # in run_dir: {"barge": mode, "ptt": mode, "dictation": mode}, the latest decision
+MODE_SETTINGS = {"barge": "VOICEMODE_VOICE_BARGE", "ptt": "VOICEMODE_PTT_ENABLED",
+                 "dictation": "VOICEMODE_DICTATE"}
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
 SILERO = "models/silero/silero_vad.onnx"
 LEASE_MARKERS = ("voicemode_native.py launch", "voicemode_native.py serve")
@@ -131,8 +133,9 @@ def ptt_log(root) -> Path:
 
 
 def optional_command(kind, runtime, root=None, windows=WINDOWS):
-    """(command, marker) of the pill window, the push-to-talk listener or the barge trigger, which
-    hears the mic through sounddevice. root is the install; by default the one that holds runtime.
+    """(command, marker) of the pill window, the push-to-talk listener, the barge trigger, which
+    hears the mic through sounddevice, or the dictation helper (patches/dictation.py: its own
+    shortcut, mic and typing). root is the install; by default the one that holds runtime.
     The listener runs in native mode: -SenderExe, the runtime's Python running
     voice_mode.ptt_control_client --stdin, which names the control pipe from the environment
     voice-mode also gets and writes the command; never the WSL relay."""
@@ -140,6 +143,8 @@ def optional_command(kind, runtime, root=None, windows=WINDOWS):
     python = str(venv_program(runtime, "python", windows))
     if kind == "barge":
         return [python, "-m", "voice_mode.voice_barge", str(runtime / SILERO)], "voice_mode.voice_barge"
+    if kind == "dictation":
+        return [python, "-m", "voice_mode.dictation"], "voice_mode.dictation"
     script = REPO / ("pill-windows.ps1" if kind == "pill" else "ptt-listener-windows.ps1")
     command = [powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)]
     root = Path(root) if root is not None else runtime.parent.parent
@@ -188,9 +193,11 @@ def service_specs(runtime, windows=WINDOWS, piper=True) -> dict:
 
 
 def helper_specs(root, runtime, windows=WINDOWS) -> dict:
-    """The trigger and the listener: Windows only, each started and stopped by its mode."""
+    """The trigger, the listener and the dictation helper: Windows only, each started and stopped
+    by its mode. Dictation too needs_mode: the host asks read_mode only for such a helper, and
+    "off" (VOICEMODE_DICTATE unset or off) is what stops it; its command holds no {mode}."""
     specs = {}
-    for kind in ("barge", "ptt"):
+    for kind in ("barge", "ptt", "dictation"):
         argv, marker = optional_command(kind, runtime, root, windows)
         specs[kind] = HelperSpec(argv=argv, marker=marker, log=f"{kind}.log", platforms=("win32",),
                                  needs_mode=True)
@@ -240,8 +247,11 @@ def personal_profile(root: Path, runtime: Path, *, env: dict | None = None, allo
 
 def mode_of(kind: str, value) -> str:
     """A setting's value as the helper's mode, read as voice_pill_state reads it: spaces and quotes
-    around it dropped, any case. The trigger: true, auto or off; the listener: true or off."""
+    around it dropped, any case. The trigger: true, auto or off; the listener: true or off;
+    dictation (VOICEMODE_DICTATE=on|off): on or off, true taken as on."""
     word = (value or "").strip().strip("\"'").strip().lower()
+    if kind == "dictation":
+        return "on" if word in ("on", "true") else "off"
     if word == "true" or (kind == "barge" and word == "auto"):
         return word
     return "off"

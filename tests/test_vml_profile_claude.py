@@ -29,7 +29,8 @@ def home(tmp_path, monkeypatch):
     (h / ".voicemode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    for key in ("VOICEMODE_VOICE_BARGE", "VOICEMODE_PTT_ENABLED", "VOICEMODE_NATIVE_ENV_SETTINGS"):
+    for key in ("VOICEMODE_VOICE_BARGE", "VOICEMODE_PTT_ENABLED", "VOICEMODE_DICTATE",
+                "VOICEMODE_NATIVE_ENV_SETTINGS"):
         monkeypatch.delenv(key, raising=False)
     return h
 
@@ -101,20 +102,24 @@ def test_service_commands_bind_loopback_and_can_be_owned(tmp_path, windows):
 def test_the_helpers_are_the_trigger_and_the_listener(tmp_path):
     root = tmp_path / "root"
     p = claude.personal_profile(root, root / "runtime" / "abc", windows=True)
-    assert set(p.helpers) == {"barge", "ptt"}
-    barge, ptt = p.helpers["barge"], p.helpers["ptt"]
+    assert set(p.helpers) == {"barge", "ptt", "dictation"}
+    barge, ptt, dictate = p.helpers["barge"], p.helpers["ptt"], p.helpers["dictation"]
     assert barge.argv == [str(p.python), "-m", "voice_mode.voice_barge",
                           str(p.runtime_dir / "models/silero/silero_vad.onnx")]
     assert barge.marker == "voice_mode.voice_barge" and barge.log == "barge.log"
     assert ptt.marker == str(REPO / "ptt-listener-windows.ps1") and ptt.log == "ptt.log"
     assert ptt.argv[ptt.argv.index("-LogPath") + 1] == str(root / "run" / "ptt-listener.log")
-    for spec in (barge, ptt):
+    # The dictation helper: the runtime's Python running voice_mode.dictation (Task 5).
+    assert dictate.argv == [str(p.python), "-m", "voice_mode.dictation"]
+    assert dictate.marker == "voice_mode.dictation" and dictate.log == "dictation.log"
+    for spec in (barge, ptt, dictate):
         assert spec.platforms == ("win32",) and spec.needs_mode
         assert spec.marker in " ".join(spec.argv)
         # stop_unrecorded finds an unrecorded one only by the marker AND this install's folder.
         assert str(root) in " ".join(spec.argv)
     assert claude.optional_command("ptt", p.runtime_dir, root, windows=True) == (ptt.argv, ptt.marker)
     assert claude.optional_command("barge", p.runtime_dir, root, windows=True) == (barge.argv, barge.marker)
+    assert claude.optional_command("dictation", p.runtime_dir, root, windows=True) == (dictate.argv, dictate.marker)
 
 
 def test_the_profile_survives_the_file_the_host_reads(tmp_path):
@@ -144,6 +149,18 @@ def test_read_mode_follows_voicemode_env(home, tmp_path, value, barge, ptt):
     _env_file(home, f"VOICEMODE_VOICE_BARGE={value}\nVOICEMODE_PTT_ENABLED={value}\n")
     assert claude.read_mode(p, "barge") == barge
     assert claude.read_mode(p, "ptt") == ptt
+
+
+@pytest.mark.parametrize("value,mode", [("on", "on"), (" ON ", "on"), ('"on"', "on"), ("true", "on"),
+                                        ("off", "off"), ("false", "off"), ("yes", "off"), ("", "off")])
+def test_dictation_follows_voicemode_dictate(home, tmp_path, value, mode):
+    """VOICEMODE_DICTATE=on|off (the spec); true is taken as on, as the other switches write it."""
+    _env_file(home, f"VOICEMODE_DICTATE={value}\n")
+    assert claude.read_mode(_profile(tmp_path).to_dict(), "dictation") == mode
+
+
+def test_dictation_is_off_when_unset(home, tmp_path):
+    assert claude.read_mode(_profile(tmp_path).to_dict(), "dictation") == "off"
 
 
 def test_read_mode_without_a_file_is_off(home, tmp_path):

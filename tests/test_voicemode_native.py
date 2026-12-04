@@ -47,6 +47,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
     for key in ("VOICEMODE_PILL", "VOICEMODE_PTT_ENABLED", "VOICEMODE_VOICE_BARGE", "VOICEMODE_NATIVE_ROOT",
+                "VOICEMODE_DICTATE", "VOICEMODE_DICTATE_KEY",
                 "VOICEMODE_NATIVE_TTS_PORT", "VOICEMODE_NATIVE_STT_PORT", "VOICEMODE_BASE_DIR",
                 "FELIX_HOME", "FELIX_VOICE_ROOT", "VOICEMODE_WHISPER_GPU", "VOICEMODE_NATIVE_PIPER",
                 "VOICEMODE_NATIVE_PIPER_PORT"):
@@ -455,7 +456,7 @@ class FakeWorld:
         text = " ".join(map(str, command))
         for kind, needle in (("tts", "kokoro-onnx-server"), ("stt", "whisper-server"), ("piper", "piper-proxy"),
                              ("pill", "pill-windows.ps1"), ("ptt", "ptt-listener-windows.ps1"),
-                             ("barge", "voice_mode.voice_barge"),
+                             ("barge", "voice_mode.voice_barge"), ("dictation", "voice_mode.dictation"),
                              ("voice-mode", "voice-mode")):
             if needle in text:
                 return kind
@@ -2796,3 +2797,102 @@ def test_status_survives_a_pill_backend_check_that_fails(vn, home, tmp_path, mon
     monkeypatch.setattr(vn, "optional_services", lambda: ["pill"])
     assert vn.status(root) == 0
     assert "Pill: not running; it starts with the voice connector." in _helper_lines(capsys.readouterr().out)
+
+
+# ----- dictation (Task 5): the helper, started and stopped by VOICEMODE_DICTATE -------------------
+
+
+def test_dictate_is_a_switch(vn):
+    assert vn.SWITCHES["dictation"] == vn.OPTIONAL_SETTINGS["dictation"] == "VOICEMODE_DICTATE"
+    assert vn.SWITCH_TITLES["dictation"] == "Dictation" and vn.STATUS_TITLES["dictation"] == "Dictation"
+    assert "dictation" in vn.OPTIONAL
+
+
+def test_dictate_on_off_status_reach_the_dictation_switch(vn, home, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vn, "native_root", lambda allow_outside=False: Path("/nowhere"))
+    monkeypatch.setattr(vn, "switch", lambda root, kind, action: seen.append([kind, action]) or 0)
+    for action in ("on", "off", "status"):
+        assert vn.main(["dictate", action]) == 0
+    assert seen == [["dictation", "on"], ["dictation", "off"], ["dictation", "status"]]
+    with pytest.raises(SystemExit):
+        vn.main(["dictate", "auto"])          # auto is barge's only
+
+
+@pytest.mark.parametrize("value,on", [("on", True), ("ON", True), ('"on"', True), ("true", True),
+                                      ("off", False), ("false", False), ("", False), ("yes", False)])
+def test_dictation_is_an_optional_service_only_when_on(vn, home, value, on):
+    _env_file(home, f"VOICEMODE_DICTATE={value}\n")
+    assert ("dictation" in vn.optional_services()) == on
+
+
+def test_dictation_unset_is_not_started_at_launch(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    world = FakeWorld(vn, monkeypatch, root, host=True)
+    runtime = _fake_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn, "check_models", lambda runtime: None)
+    assert vn.launch(root) == 0
+    assert "spawn:dictation" not in world.events
+
+
+@pytest.mark.parametrize("host", [False, True])
+def test_dictation_on_is_started_at_launch(vn, home, tmp_path, monkeypatch, host):
+    root = tmp_path / "root"
+    world = FakeWorld(vn, monkeypatch, root, host=host)
+    runtime = _fake_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn, "check_models", lambda runtime: None)
+    monkeypatch.setenv("VOICEMODE_DICTATE", "on")
+    assert vn.launch(root) == 0
+    events = _non_events(world.events)
+    at = events.index
+    assert at("spawn:stt") < at("spawn:dictation") < at("spawn:voice-mode")
+    assert "kill:dictation" in world.events            # stopped with the last connector
+
+
+def test_dictate_switch_starts_and_stops_the_helper(vn, home, tmp_path, monkeypatch, capsys):
+    s = Switch(vn, home, tmp_path, monkeypatch)
+    assert vn.switch(s.root, "dictation", "on") == 0
+    assert "VOICEMODE_DICTATE=on" in s.env_file()
+    assert [e for e in s.events if e.startswith("spawn:")] == ["spawn:dictation"]
+    entry = s.state()["dictation"]
+    assert _owned(vn, entry) and str(s.runtime) in " ".join(entry["command"])
+    assert "voice_mode.dictation" in " ".join(entry["command"])
+    assert _host_mode(vn, s.root, "dictation") == ("on", None)   # the host's next look keeps it
+    out = capsys.readouterr().out
+    assert "Dictation is on: VOICEMODE_DICTATE=on" in out and f"started (process {entry['pid']})" in out
+    s.events.clear()
+    assert vn.switch(s.root, "dictation", "off") == 0
+    assert "VOICEMODE_DICTATE=off" in s.env_file()
+    assert s.events == ["kill:dictation"]
+    assert "dictation" not in s.state()
+    assert _host_mode(vn, s.root, "dictation") == ("off", None)
+
+
+def test_dictate_status_is_on_or_off_then_the_helper(vn, home, tmp_path, monkeypatch, capsys):
+    s = Switch(vn, home, tmp_path, monkeypatch)
+    vn.switch(s.root, "dictation", "status")
+    assert capsys.readouterr().out.splitlines() == ["off", "helper: not running"]
+    vn.switch(s.root, "dictation", "on")
+    capsys.readouterr()
+    vn.switch(s.root, "dictation", "status")
+    pid = s.state()["dictation"]["pid"]
+    assert capsys.readouterr().out.splitlines() == ["on", f"helper: running (process {pid})"]
+
+
+def test_status_has_a_dictation_line(vn, home, tmp_path):
+    root = tmp_path / "root"
+    lines = vn.helper_status_lines(root, {}, {})
+    assert "Dictation: off." in lines
+    _env_file(home, "VOICEMODE_DICTATE=on\n")
+    lines = vn.helper_status_lines(root, {}, {"dictation": {"pid": 42}})
+    assert "Dictation: running (process 42)." in lines
+
+
+def test_dictation_on_turns_the_control_channel_on(vn, home, monkeypatch):
+    """The helper reads the voice server's status (is it listening?) over the control channel."""
+    _clear(monkeypatch, *SPEECH_SETTINGS)
+    assert vn.CONTROL_CHANNEL not in vn.voice_mode_settings()
+    _env_file(home, "VOICEMODE_DICTATE=on\n")
+    assert vn.voice_mode_settings()[vn.CONTROL_CHANNEL] == "true"

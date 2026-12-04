@@ -143,6 +143,8 @@ INTENDED_COPIES_SINCE_BASELINE: list = [
     "dictation_core.py",
     # dictation (2026-12-04): the dictation turn
     "dictation.py",
+    # dictation (2026-12-04): the helper's status client, for the pill
+    "dictation_client.py",
 ]
 
 

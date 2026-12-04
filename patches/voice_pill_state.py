@@ -859,7 +859,8 @@ def _barge_note_once(pid: int, base) -> str:
 # time, next_step) in the folder this setting names; voicemode_native.py sets it for voice-mode.
 # Read from the real environment only (trusted_env): its text goes to the agent.
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
-HELPER_NAMES = {"pill": "the voice pill", "ptt": "push-to-talk", "barge": "interrupt by voice"}
+HELPER_NAMES = {"pill": "the voice pill", "ptt": "push-to-talk", "barge": "interrupt by voice",
+                "dictation": "dictation"}
 
 
 def _helpers_told_path(pid, base) -> Path:
@@ -875,6 +876,8 @@ def _helper_wanted(kind: str) -> bool:
         return (setting("VOICEMODE_PTT_ENABLED", "") or "").strip().strip("\"'").strip().lower() == "true"
     if kind == "barge":
         return (setting("VOICEMODE_VOICE_BARGE", "") or "").strip().strip("\"'").strip().lower() in ("true", "auto")
+    if kind == "dictation":
+        return (setting("VOICEMODE_DICTATE", "") or "").strip().strip("\"'").strip().lower() in ("on", "true")
     return True
 
 

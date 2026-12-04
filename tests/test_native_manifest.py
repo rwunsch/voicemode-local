@@ -158,6 +158,7 @@ HOTKEYS_LINES = [
     b'    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},\n',
     b'    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},\n',
     b'    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},\n',
+    b'    {"copy": "dictation_client.py", "to": "dictation_client.py", "why": "the dictation helper\'s status, read from its owner-only endpoint (dictation.sock) within 0.3 s; for the pill"},\n',
 ]
 # Dictation (2026-12-04): Windows keys and typing, native list only, right after dictation.py.
 WINDOWS_DICTATION_LINES = [
@@ -165,9 +166,9 @@ WINDOWS_DICTATION_LINES = [
 ]
 INTENDED = {
     "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
-                      "copies": ["hotkeys.py", "dictation_core.py", "dictation.py"], "edits": []},
+                      "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py"], "edits": []},
     "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_windows.py"], "edits": []},
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_windows.py"], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

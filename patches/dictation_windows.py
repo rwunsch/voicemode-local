@@ -211,9 +211,12 @@ def register(hk: Hotkey, api=None) -> str:
         return reason(hk, code)
     # The queue first, so a stop() that sees the thread id can post to it. The stop flag is
     # never cleared here: a stop() before or during register() must still end loop(), which
-    # checks the flag before it waits.
+    # checks the flag before it waits. The api before the thread id: a stop() that sees the
+    # thread id must also find the api to post with.
     api.ensure_queue()
-    _state.hk, _state.thread, _state.api = hk, api.thread_id(), api
+    _state.api = api
+    _state.hk = hk
+    _state.thread = api.thread_id()
     return ""
 
 

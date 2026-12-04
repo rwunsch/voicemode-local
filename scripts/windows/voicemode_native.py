@@ -24,10 +24,11 @@ Commands
   watch   internal (POSIX): stops the services once no connector is left, then exits
   host    internal (Windows): `host <profile file>`, the voice host vml_supervisor starts
           outside every chat; it owns the services and helpers until no connector is left
-  barge on|off|status, pill on|off|status, ptt on|off|status
+  barge on|off|status, pill on|off|status, ptt on|off|status, dictate on|off|status
           the native switch: writes VOICEMODE_VOICE_BARGE / VOICEMODE_PILL /
-          VOICEMODE_PTT_ENABLED to voicemode.env and, while a connector runs, starts or stops
-          the trigger, the pill window or the push-to-talk listener at once
+          VOICEMODE_PTT_ENABLED / VOICEMODE_DICTATE to voicemode.env and, while a connector
+          runs, starts or stops the trigger, the pill window, the push-to-talk listener or the
+          dictation helper at once
   info    internal: one JSON line for install.ps1 (root, runtime, a stable Python for the
           MCP entry); starts nothing
 
@@ -125,21 +126,26 @@ PROXY_VARIABLES = ("http_proxy", "https_proxy", "all_proxy", "ftp_proxy")
 PORT_SETTINGS = {"tts": "VOICEMODE_NATIVE_TTS_PORT", "stt": "VOICEMODE_NATIVE_STT_PORT",
                  "piper": "VOICEMODE_NATIVE_PIPER_PORT"}
 SPEECH = ("tts", "stt")
-OPTIONAL = ("pill", "ptt", "barge")
+OPTIONAL = ("pill", "ptt", "barge", "dictation")
 OPTIONAL_SETTINGS = {"pill": "VOICEMODE_PILL", "ptt": "VOICEMODE_PTT_ENABLED",
-                     "barge": "VOICEMODE_VOICE_BARGE"}
+                     "barge": "VOICEMODE_VOICE_BARGE", "dictation": "VOICEMODE_DICTATE"}
 SILERO = "models/silero/silero_vad.onnx"
 # The native switch: the setting each command writes, and the word for its process.
-SWITCHES = {"barge": "VOICEMODE_VOICE_BARGE", "pill": "VOICEMODE_PILL", "ptt": "VOICEMODE_PTT_ENABLED"}
-SWITCH_NOUNS = {"barge": "trigger", "pill": "window", "ptt": "listener"}
-SWITCH_TITLES = {"barge": "Interrupt by voice", "pill": "The voice pill", "ptt": "Push-to-talk"}
+SWITCHES = {"barge": "VOICEMODE_VOICE_BARGE", "pill": "VOICEMODE_PILL", "ptt": "VOICEMODE_PTT_ENABLED",
+            "dictation": "VOICEMODE_DICTATE"}
+SWITCH_NOUNS = {"barge": "trigger", "pill": "window", "ptt": "listener", "dictation": "helper"}
+SWITCH_TITLES = {"barge": "Interrupt by voice", "pill": "The voice pill", "ptt": "Push-to-talk",
+                 "dictation": "Dictation"}
+# The command a switch is typed as, where it is not the kind: `dictate on` switches dictation.
+SWITCH_COMMANDS = {"barge": "barge", "pill": "pill", "ptt": "ptt", "dictate": "dictation"}
 # Which switch settings the launcher's own environment held: voice-mode copies voicemode.env
 # into its environment at start, so under a connector only these are real overrides.
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
 BARGE_COMMAND_SETTING = "VOICEMODE_BARGE_CONTROL_COMMAND"
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
 # status: one line per optional helper, in this order, each running, off, or not running and why.
-STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice"}
+STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice",
+                 "dictation": "Dictation"}
 STOP_WAIT = 5  # seconds a pill window gets to close on its stop event
 
 LAYOUT = 1
@@ -254,12 +260,19 @@ def is_auto(value):
     return (value or "").strip().strip("\"'").strip().lower() == "auto"
 
 
+def is_on(kind, value):
+    """The kind's setting turns it on: true (barge also auto); dictation's VOICEMODE_DICTATE
+    says on (spec: on|off), true taken as on too."""
+    if kind == "dictation":
+        return profile_values.mode_of(kind, value) == "on"
+    return truthy(value) or (kind == "barge" and is_auto(value))
+
+
 def optional_services():
-    """The pill, the push-to-talk listener and the voice barge-in trigger, each only when its
-    setting is exactly true. The listener runs in native mode (optional_command): its sender
-    writes to this install's control pipe, never to the WSL relay."""
-    return [kind for kind in OPTIONAL if truthy(setting(OPTIONAL_SETTINGS[kind], ""))
-            or (kind == "barge" and is_auto(setting(OPTIONAL_SETTINGS[kind], "")))]
+    """The pill, the push-to-talk listener, the voice barge-in trigger and the dictation helper,
+    each only when its setting is on (is_on). The listener runs in native mode
+    (optional_command): its sender writes to this install's control pipe, never to the WSL relay."""
+    return [kind for kind in OPTIONAL if is_on(kind, setting(OPTIONAL_SETTINGS[kind], ""))]
 
 
 def piper_enabled():
@@ -1386,12 +1399,14 @@ def _say_no_channel(run_dir, leases):
 
 
 def switch(root, kind, action):
-    """barge|pill|ptt on|off|status. See the module docstring."""
+    """barge|pill|ptt|dictation on|off|status. See the module docstring."""
     if action == "status":
         return switch_status(root, kind)
     # auto (barge only): the trigger runs and listens only while the route is headphones.
     name, on = SWITCHES[kind], action in ("on", "auto")
     value = "auto" if action == "auto" else ("true" if on else "false")
+    if kind == "dictation":
+        value = "on" if on else "off"   # VOICEMODE_DICTATE=on|off
     if on and kind == "barge":
         runtime, _ = configured_runtime(root, manifest()[1])
         if not silero_present(runtime):
@@ -1500,7 +1515,7 @@ def switch_status(root, kind):
         mode = resolver().barge_mode()
         line = barge_cannot_run() if mode is None else mode
     else:
-        line = "on" if truthy(resolver().file_first_setting(SWITCHES[kind], "")) else "off"
+        line = "on" if is_on(kind, resolver().file_first_setting(SWITCHES[kind], "")) else "off"
     print(line)
     entry = (read_json(root / "run" / "state.json", {}) or {}).get(kind)
     noun = SWITCH_NOUNS[kind]
@@ -1569,13 +1584,16 @@ def _on(name):
 
 def voice_mode_settings():
     """What voice-mode needs for the optional services, unless the user set it (environment
-    or voicemode.env): the control channel whenever the pill, barge or push-to-talk is on
+    or voicemode.env): the control channel whenever the pill, barge (true), push-to-talk or
+    dictation (which reads whether the voice server is listening) is on
     (without it the trigger never sees `speaking`: 0 cuts, then 2 of 2 with it, controller's
     spoken test 2026-11-06), and buffered playback with barge (the trigger is inert while
     playback streams, docs/voice-barge-in/README.md). Natively the channel is the named pipe
     of patch_control_transport.py, which manifest.windows.json applies."""
     extra = {}
-    if any(_on(OPTIONAL_SETTINGS[kind]) for kind in OPTIONAL) and setting(CONTROL_CHANNEL) is None:
+    wanted = [kind for kind in OPTIONAL if (is_on(kind, setting(OPTIONAL_SETTINGS[kind], ""))
+                                            if kind == "dictation" else _on(OPTIONAL_SETTINGS[kind]))]
+    if wanted and setting(CONTROL_CHANNEL) is None:
         extra[CONTROL_CHANNEL] = "true"
     if _on(OPTIONAL_SETTINGS["barge"]) and setting(STREAMING) is None:
         extra[STREAMING] = "false"
@@ -1866,9 +1884,9 @@ def main(argv=None):
         return sv_host.host_main(Path(argv[1]))
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["setup", "launch", "serve", "status", "stop", "watch",
-                                            "barge", "pill", "ptt", "info", "remove-data"])
+                                            "barge", "pill", "ptt", "dictate", "info", "remove-data"])
     parser.add_argument("action", nargs="?", choices=["on", "off", "auto", "status"],
-                        help="for barge, pill and ptt: on, off or status; barge also auto")
+                        help="for barge, pill, ptt and dictate: on, off or status; barge also auto")
     parser.add_argument("--allow-root-outside-profile", action="store_true",
                         help="accept a VOICEMODE_NATIVE_ROOT outside the profile and LOCALAPPDATA")
     parser.add_argument("--no-questions", action="store_true",
@@ -1876,8 +1894,8 @@ def main(argv=None):
     parser.add_argument("--no-piper", action="store_true",
                         help="setup: write VOICEMODE_NATIVE_PIPER=false to voicemode.env and set up without Piper")
     args = parser.parse_args(argv)
-    if (args.command in SWITCHES) != (args.action is not None):
-        parser.error("on, off or status goes with barge, pill and ptt only, and they need one")
+    if (args.command in SWITCH_COMMANDS) != (args.action is not None):
+        parser.error("on, off or status goes with barge, pill, ptt and dictate only, and they need one")
     if args.action == "auto" and args.command != "barge":
         parser.error("auto is for barge only")
     if args.no_piper and args.command != "setup":
@@ -1912,8 +1930,8 @@ def main(argv=None):
             return 0
         if args.command == "watch":
             return watch(root)
-        if args.command in SWITCHES:
-            return switch(root, args.command, args.action)
+        if args.command in SWITCH_COMMANDS:
+            return switch(root, SWITCH_COMMANDS[args.command], args.action)
         return {"launch": launch, "serve": serve, "status": status}[args.command](root)
     except OffNetwork as error:
         print(f"voicemode-local: {error}", file=sys.stderr)

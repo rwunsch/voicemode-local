@@ -23,6 +23,10 @@
 #   tests/test_dictation_windows.py          dictation's shortcut: RegisterHotKey of
 #                                            ctrl+alt+shift+f19, a second process refused,
 #                                            stop() ends the loop; no keys pressed or typed
+#   tests/test_dictation_endpoint_windows.py dictation's status endpoint on a real pipe
+#                                            (another user's refused), its real shortcut
+#                                            ctrl+alt+shift+f19, one helper per install;
+#                                            no microphone, nothing typed
 #
 # Copies the modules they load and the test files into a fresh folder under the
 # Windows temp dir (same patches/ + tests/ layout as the repo), runs pytest there
@@ -94,7 +98,7 @@ for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
          test_supervisor_host_windows.py test_heard_text_switch_patch.py \
-         test_dictation_windows.py; do
+         test_dictation_windows.py test_dictation_endpoint_windows.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done
