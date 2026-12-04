@@ -47,6 +47,17 @@ body[data-orb-floating] #card[data-dragging] .orb-action { cursor: grabbing; }
 body[data-orb-layout] #card[data-keyboard=true] .orb-action:focus { outline: 2px solid var(--a); outline-offset: 1px; }
 body[data-orb-layout] .orb { width: 48px; height: 48px; border: 0; }
 body[data-orb-layout] .orb-bubble { transform: scale(calc(1 + var(--level) * .15)); }
+/* A clear edge at conversational levels, entirely inside the 56 px compact window. */
+body[data-orb-layout][data-tone=speaking] .orb-bubble {
+  inset: -1px;
+  background: transparent;
+  border: 1px solid #6d48b0;
+  box-shadow: inset 0 0 0 2px #ecddff;
+  transform: scale(calc(1 + var(--level) * .035));
+}
+body[data-orb-layout][data-tone=speaking][data-orb-motion=true] .orb-bubble {
+  opacity: min(1, calc(var(--level) * 2.4));
+}
 body[data-orb-layout] #orbStrip {
   position: absolute; z-index: 1; top: 0; right: var(--orb-row);
   width: max(0px, calc(min(100%, var(--orb-bar-width)) - var(--orb-row)));
