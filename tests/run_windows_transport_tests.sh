@@ -23,6 +23,8 @@
 #   tests/test_pill_takeover.py              the pill takeover's judging on Windows: the control
 #                                            channel is a named pipe there (its WSL-driven
 #                                            window tests skip: no wslpath)
+#   tests/test_powershell_env.py             no PowerShell 7 PSModulePath reaches a 5.1 we start:
+#                                            the Windows form of each check (the key dropped)
 #
 # Copies the modules they load and the test files into a fresh folder under the
 # Windows temp dir (same patches/ + tests/ layout as the repo), runs pytest there
@@ -95,7 +97,8 @@ TESTS_WIN=""
 for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply_windows.py \
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
-         test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py; do
+         test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py \
+         test_powershell_env.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done

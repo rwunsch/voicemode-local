@@ -143,13 +143,21 @@ def test_the_mac_window_keeps_the_environment_as_it_was(tmp_path, monkeypatch):
 
 
 def test_the_stall_diagnosis_asks_windows_without_it(monkeypatch):
+    """Each platform's form: natively on Windows the key is dropped; from WSL (or Linux) it goes
+    empty through WSLENV. The Windows run reads the first (it asserted the WSL form and failed
+    with KeyError there, 2026-12-04)."""
     monkeypatch.setenv("PSModulePath", PWSH7)
     seen = []
     monkeypatch.setattr(sd.subprocess, "run", lambda cmd, **kw: seen.append((cmd, kw)) or
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     sd._run(["powershell.exe", "-NoProfile", "-Command", "Get-Process"], 5)
     sd._run(["ps", "-e"], 5)
-    assert seen[0][1]["env"]["PSModulePath"] == "" and "PSModulePath" in seen[0][1]["env"]["WSLENV"].split(":")
+    env = seen[0][1]["env"]
+    if sys.platform == "win32":
+        assert not [k for k in env if k.upper() == "PSMODULEPATH"], env
+        assert "PSModulePath" not in env.get("WSLENV", "").split(":")
+    else:
+        assert env["PSModulePath"] == "" and "PSModulePath" in env["WSLENV"].split(":")
     assert seen[1][1].get("env") is None
 
 
