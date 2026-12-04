@@ -1969,3 +1969,77 @@ def test_gather_reads_the_setting_and_the_saved_choice(ctx, monkeypatch):
     assert vp.pill_appearance(ctx) == {"value": "classic", "locked": False}
     monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
     assert vp.pill_appearance(ctx) == {"value": "orb", "locked": True}
+
+
+# A silent dead Orb (review 2026-12-04): speaking with no audio_level for ORB_LEVEL_SILENCE_S
+# logs one warning per playback naming the likely causes. Never any conversation text.
+def _speaking(pid="11", levels=None, with_levels=True):
+    s = {"speaking": True, "state": "running", "pill_playback_id": pid}
+    if with_levels:
+        s["pill_levels"] = levels or {}
+    return s
+
+
+def test_level_silence_constant_is_a_few_seconds():
+    assert vp.ORB_LEVEL_SILENCE_S == 3.0
+
+
+def test_level_watch_warns_once_per_playback_after_the_silence():
+    w = vp.LevelWatch()
+    assert w.observe("speaking", _speaking(), True, 100.0) is None
+    assert w.observe("speaking", _speaking(), True, 102.9) is None
+    msg = w.observe("speaking", _speaking(), True, 103.0)
+    assert msg and "11" in msg and "3 s" in msg
+    assert "patch_voice_orb" in msg and "restart" in msg.lower()
+    assert w.observe("speaking", _speaking(), True, 110.0) is None        # once per playback
+    assert w.observe("speaking", _speaking("12"), True, 111.0) is None    # a new reply starts its own clock
+    assert w.observe("speaking", _speaking("12"), True, 114.5) is not None
+
+
+def test_level_watch_stays_quiet_when_a_level_came():
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    w.observe("speaking", _speaking(levels={"speaking": 0.0}), True, 101.0)
+    assert w.observe("speaking", _speaking(), True, 110.0) is None
+
+
+def test_level_watch_stays_quiet_for_classic_idle_and_short_replies():
+    w = vp.LevelWatch()
+    assert w.observe("speaking", _speaking(), False, 100.0) is None
+    assert w.observe("speaking", _speaking(), False, 110.0) is None     # classic: no Orb to die
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    assert w.observe("listening", {"listening": True}, True, 102.0) is None
+    assert w.observe("speaking", _speaking(), True, 104.0) is None      # the earlier speaking ended
+    assert w.observe("idle", {}, True, 120.0) is None
+
+
+def test_level_watch_returning_playback_is_not_warned_twice():
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    assert w.observe("speaking", _speaking(), True, 104.0) is not None
+    w.observe("paused", _speaking(), True, 105.0)
+    w.observe("speaking", _speaking(), True, 106.0)
+    assert w.observe("speaking", _speaking(), True, 110.0) is None
+
+
+def test_level_watch_says_when_the_server_has_no_level_patch():
+    w = vp.LevelWatch()
+    status = {"speaking": True, "state": "running"}                      # no pill_levels at all
+    w.observe("speaking", status, True, 100.0)
+    msg = w.observe("speaking", status, True, 103.5)
+    assert msg and "pill_levels" in msg and "patch_voice_orb" in msg
+
+
+def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    monkeypatch.setattr(st, "_status", lambda sock: _speaking("77"))
+    clock = [500.0]
+    monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
+    assert vp.gather(ctx)["phase"] == "speaking"
+    clock[0] += vp.ORB_LEVEL_SILENCE_S
+    vp.gather(ctx)
+    clock[0] += 5
+    vp.gather(ctx)
+    err = capsys.readouterr().err
+    assert err.count("no audio level") == 1 and "77" in err

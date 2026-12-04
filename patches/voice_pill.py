@@ -109,6 +109,7 @@ class Context:
         self.preview_thread = None
         self.preview_proc = None          # the child playing the sample, while it plays
         self.preview_cut = False          # the guard stopped it: a turn began
+        self.level_watch = LevelWatch()   # warns once per playback when the Orb gets no level
 
     base = property(lambda self: Path(self._base) if self._base else st.default_base(),
                     lambda self, v: setattr(self, "_base", v), doc="pill state dir")
@@ -432,6 +433,56 @@ def pill_appearance(ctx) -> dict:
     return appearance(st.setting("VOICEMODE_PILL_APPEARANCE", "", ctx.home), st.load_ui(ctx.base))
 
 
+# A silent dead Orb (review 2026-12-04): while the Orb speaks, the server's status should carry
+# a speaking level (patch_voice_orb measures playback). None for this long means the Orb shows
+# the still and never moves; the pill backend logs it once per playback.
+ORB_LEVEL_SILENCE_S = 3.0
+_WARNED_KEEP = 64
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+class LevelWatch:
+    """Watches speaking phases for audio levels. observe() returns the warning to log (once
+    per playback) or None. It sees only the phase, the playback id and whether a level came,
+    never what is said."""
+
+    def __init__(self):
+        self.key = None          # the playback being watched (its id, else this speaking stretch)
+        self.since = None
+        self.heard = False
+        self.warned = []         # recent playbacks already warned about
+
+    def observe(self, phase, status, orb, now):
+        if phase != "speaking" or not orb:
+            self.key = None
+            return None
+        status = status if isinstance(status, dict) else {}
+        pid = status.get("pill_playback_id")
+        key = pid if isinstance(pid, str) and pid else (self.key or ("stretch", now))
+        if key != self.key:
+            self.key, self.since, self.heard = key, now, False
+        levels = status.get("pill_levels")
+        level = levels.get("speaking") if isinstance(levels, dict) else None
+        if type(level) in (int, float) and 0 <= level <= 1:
+            self.heard = True
+        if self.heard or now - self.since < ORB_LEVEL_SILENCE_S or key in self.warned:
+            return None
+        self.warned = (self.warned + [key])[-_WARNED_KEEP:]
+        name = key if isinstance(key, str) else "without an id"
+        if "pill_levels" not in status:
+            why = ("the voice server's status has no pill_levels at all, so its voice-mode "
+                   "install runs without patch_voice_orb")
+        else:
+            why = "the voice server reports pill_levels but no speaking level for this playback"
+        return (f"voice_pill: the Orb got no audio level for {ORB_LEVEL_SILENCE_S:g} s of speaking "
+                f"(playback {name}); it shows the still image instead of moving. {why}. Likely "
+                "causes: patch_voice_orb is not applied to the voice-mode install (run apply.sh), "
+                "or the MCP server was not restarted after apply (/mcp, reconnect voicemode).")
+
+
 def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=False,
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
@@ -621,7 +672,7 @@ def gather(ctx) -> dict:
     platform = detect_platform()
     status, paused = st._status(ctx.sock), st.is_paused(ctx.base)
     note_turn(ctx, status, paused, conch, sessions)
-    return build_snapshot(
+    snap = build_snapshot(
         status, sessions, conch, paused=paused,
         ptt=ptt, closed=st.pill_closed(ctx.base), mic_muted=st.mic_muted(ctx.base),
         last_floor=_remember_floor(ctx, conch),
@@ -636,6 +687,10 @@ def gather(ctx) -> dict:
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
+    warning = ctx.level_watch.observe(snap["phase"], status, snap["orb"], _monotonic())
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
+    return snap
 
 
 TURN_WRITE_S = 10.0

@@ -23,6 +23,11 @@ still when reduced motion is requested. The blue listener and warm speaker
 crossfade. The mute shade blends over the face and the blue listening state
 does not appear while input is blocked.
 
+If the Orb speaks for 3 s (`ORB_LEVEL_SILENCE_S`) without a measured level, the pill
+backend logs one warning per playback: the face then stays still for the whole reply.
+The usual causes are `patch_voice_orb` not applied to the voice-mode install, or the
+MCP server not restarted after `apply.sh`. The warning names the playback id only, no text.
+
 To prepare the assets again, pass the approved still and PNG frame directory
 to `scripts/build-pill-orb-art.py`. It requires Pillow at build time only.
 
