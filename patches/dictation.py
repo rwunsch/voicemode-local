@@ -43,6 +43,7 @@ CLEAR_S = 1.5             # the result stays in status this long, then status is
 FINAL_TIMEOUT_S = 60.0    # the final recognition gives up after this
 PREVIEW_TIMEOUT_S = 10.0  # a live-words request gives up after this
 POLL_S = 0.02             # how often waits look again
+RELEASE_WAIT_S = 60.0     # after the 60 s limit, wait this long for the release before writing
 MAX_SAMPLES = int(MAX_S * RATE)
 
 VOICE_LISTENING = "Voice is listening"
@@ -193,6 +194,11 @@ class Dictation:
         facts["result"] = code
         self._finish(turn, "problem", message=message)
 
+    def _closed_end(self, turn, facts) -> None:
+        """Shutting down: never type, no problem message."""
+        facts["result"] = "closed"
+        self._finish(turn, "idle")
+
     def _turn_body(self, turn, released, facts) -> None:
         clock = self._clock
         began = clock()
@@ -240,9 +246,8 @@ class Dictation:
         finally:
             stop.set()
             rec.fresh.set()
-        if self._closed.is_set():  # shutting down: never type
-            facts["result"] = "closed"
-            return self._finish(turn, "idle")
+        if self._closed.is_set():
+            return self._closed_end(turn, facts)
         self._set(turn, state="writing")
         written_from = clock()
         audio = rec.audio()
@@ -255,6 +260,8 @@ class Dictation:
 
         ok, text = self._ask(audio, FINAL_TIMEOUT_S)
         facts["recognise_s"] = clock() - written_from
+        if not ok and text == "closed":
+            return self._closed_end(turn, facts)
         if not ok:
             facts["error"] = text
             return self._problem(turn, facts, "stt_failed", STT_FAILED)
@@ -263,11 +270,23 @@ class Dictation:
         if not out:
             return self._problem(turn, facts, "nothing_heard", NOTHING_HEARD)
 
+        if facts.get("limit"):
+            # The 60 s ran out while the shortcut is still held: wait for the release first,
+            # or the modifier wait below would almost always end in "let go of all keys".
+            deadline = clock() + RELEASE_WAIT_S
+            while not released.is_set() and clock() < deadline:
+                self._sleep(POLL_S)
+            if self._closed.is_set():
+                return self._closed_end(turn, facts)
         deadline = clock() + KEYS_WAIT_S
         while self._keyboard.held():  # typing with Ctrl or Alt down would be a shortcut
-            if clock() >= deadline or self._closed.is_set():
+            if self._closed.is_set():
+                return self._closed_end(turn, facts)
+            if clock() >= deadline:
                 return self._problem(turn, facts, "keys_held", KEYS_HELD)
             self._sleep(POLL_S)
+        if self._closed.is_set():  # shutdown landed after recognition: never type
+            return self._closed_end(turn, facts)
         try:
             self._keyboard.type(out)
         except Exception as exc:
@@ -283,6 +302,14 @@ class Dictation:
         None starts after the release: its answer would be dropped. The audio is taken before
         the release is checked, so a request never holds the tail after the release.
         """
+        try:
+            self._preview_loop(turn, rec, stop, released, previews)
+        except Exception as exc:
+            # An uncaught thread error would print its message (maybe dictated words) to
+            # stderr, which is the helper's log file. Live words stop; the turn goes on.
+            log.warning("dictation: live words stopped: %s", type(exc).__name__)
+
+    def _preview_loop(self, turn, rec, stop, released, previews) -> None:
         pv = Preview()
         while not stop.is_set():
             rec.fresh.wait(0.1)
@@ -305,7 +332,8 @@ class Dictation:
                 self._live(turn, text)
 
     def _ask(self, audio, limit):
-        """(True, text) or (False, error name); gives up after `limit` seconds of the clock.
+        """(True, text) or (False, error name, "timeout" or "closed"); gives up after `limit`
+        seconds of the clock, or at once on close().
 
         The request runs on its own thread, so a server that hangs cannot hold the turn; its
         late answer is dropped.
@@ -324,7 +352,9 @@ class Dictation:
                 done.set()
         threading.Thread(target=call, name="dictation-recognise", daemon=True).start()
         while not done.wait(POLL_S):
-            if self._clock() >= deadline or self._closed.is_set():
+            if self._closed.is_set():
+                return False, "closed"
+            if self._clock() >= deadline:
                 return False, "timeout"
         if "text" in box:
             return True, box["text"]

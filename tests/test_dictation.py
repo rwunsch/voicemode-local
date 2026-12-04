@@ -196,6 +196,7 @@ def make_turn(made, seconds=1.5, **kw):
 
 def test_constants():
     assert (TAIL_S, KEYS_WAIT_S, CLEAR_S, FINAL_TIMEOUT_S, PREVIEW_TIMEOUT_S) == (0.3, 3.0, 1.5, 60.0, 10.0)
+    assert dictation.RELEASE_WAIT_S == 60.0
 
 
 def test_normal_turn_listens_writes_types_once_and_clears(made):
@@ -387,10 +388,23 @@ def test_typing_refused_says_not_written(made):
 def test_stops_by_itself_after_60_s_and_writes(made):
     h = made(script=[block(0.5) for _ in range(int(MAX_S / 0.5) + 20)])
     h.d.press()
+    h.wait_state("writing")
+    h.d.release()             # the user lets go after the limit
     done = h.wait_state("done")
     assert done["text"] == "hello world"
     assert h.keyboard.typed == ["hello world "]
     assert h.recognise.calls[-1] == int(MAX_S * RATE)
+
+
+def test_at_60_s_the_wait_for_the_release_is_bounded(made):
+    h = made(script=[block(0.5) for _ in range(int(MAX_S / 0.5) + 20)])
+    h.d.press()
+    h.wait_state("writing")
+    time.sleep(0.05)
+    assert h.d.status()["state"] == "writing"
+    h.clock.advance(dictation.RELEASE_WAIT_S)   # no release comes
+    assert h.wait_state("done")["text"] == "hello world"
+    assert h.keyboard.typed == ["hello world "]
 
 
 # -- one turn only -------------------------------------------------------------------------
@@ -660,3 +674,96 @@ def test_show_failure_is_swallowed(made, caplog):
 
 def test_module_logger_name():
     assert dictation.log.name == "voice_mode.dictation"
+
+
+# -- fix round 1 ---------------------------------------------------------------------------
+
+def test_at_60_s_waits_for_the_release_then_writes(made):
+    let_go = threading.Event()
+    clock_ref = []
+
+    def held():
+        clock_ref[0].advance(0.1)
+        return not let_go.is_set()
+    h = made(script=[block(0.5) for _ in range(int(MAX_S / 0.5) + 20)], keyboard=Keyboard(held=held))
+    clock_ref.append(h.clock)
+    h.d.press()
+    h.wait_state("writing")
+    time.sleep(0.15)          # the user still holds the keys well after the limit
+    assert h.d.status()["state"] == "writing"
+    let_go.set()
+    h.d.release()
+    done = h.wait_state("done")
+    assert done["text"] == "hello world"
+    assert h.keyboard.typed == ["hello world "]
+    assert all(s["message"] != "Not written: let go of all keys" for s in h.history)
+
+
+def test_close_during_the_final_request_types_nothing_and_says_closed(made, caplog):
+    gate, entered = threading.Event(), threading.Event()
+
+    class Held(Recogniser):
+        def __call__(self, audio):
+            if len(audio) >= FINAL_MIN:
+                entered.set()
+                gate.wait(WAIT)
+            return super().__call__(audio)
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    h = make_turn(made, recognise=Held())
+    try:
+        h.d.press()
+        assert entered.wait(WAIT)
+        h.d.close()
+        h.wait_state("idle")
+    finally:
+        gate.set()
+    time.sleep(0.05)
+    assert h.keyboard.typed == []
+    assert all(s["message"] != "Speech recognition did not answer" for s in h.history)
+    assert "result=closed" in caplog.text and "stt_failed" not in caplog.text
+
+
+def test_close_after_recognition_with_no_key_held_types_nothing(made, caplog):
+    ref = []
+
+    def held():
+        ref[0].d.close()      # shutdown lands right after the final request returned
+        return False
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    h = make_turn(made, keyboard=Keyboard(held=held))
+    ref.append(h)
+    h.d.press()
+    h.wait_state("idle")
+    time.sleep(0.05)
+    assert h.keyboard.typed == []
+    assert "result=closed" in caplog.text
+
+
+def test_live_words_error_is_logged_by_name_only_and_the_turn_finishes(made, caplog, capfd, monkeypatch):
+    marker = "quokkawombat"
+    uncaught = []   # in the helper, an uncaught thread error is printed to stderr (the log file)
+    monkeypatch.setattr(threading, "excepthook", lambda args: uncaught.append(args.exc_type))
+    raised = threading.Event()
+    ref = []
+
+    def on_block(i):
+        if i == 14:
+            assert raised.wait(WAIT)    # a live-words answer has hit the error
+            ref[0].d.release()
+    h = made(script=speech(1.5), on_block=on_block)
+    ref.append(h)
+
+    def boom(turn, text):
+        raised.set()
+        raise RuntimeError(marker)
+    h.d._live = boom
+    caplog.set_level(logging.DEBUG)
+    h.d.press()
+    assert h.wait_state("done")["text"] == "hello world"
+    assert raised.is_set()
+    time.sleep(0.05)
+    assert uncaught == []
+    out, err = capfd.readouterr()
+    assert marker not in out and marker not in err
+    assert marker not in caplog.text
+    assert "RuntimeError" in caplog.text
