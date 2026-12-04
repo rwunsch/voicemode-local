@@ -154,12 +154,13 @@ SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
 # patch_silence_default.
 HOTKEYS_LINES = [
     b'    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},\n',
+    b'    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},\n',
 ]
 INTENDED = {
     "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
-                      "copies": ["hotkeys.py"], "edits": []},
+                      "copies": ["hotkeys.py", "dictation_core.py"], "edits": []},
     "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py"], "edits": []},
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py"], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
