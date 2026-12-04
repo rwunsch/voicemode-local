@@ -18,6 +18,13 @@ imports the code under test, and still in force in module- and session-scoped
 fixtures, child processes, and threads that outlive a test's teardown. The per-test
 fixture below then gives each test its own empty dir inside that tree.
 tests/test_test_isolation.py guards it (2026-11-19).
+
+The user's home the same way (2026-12-04): HOME and USERPROFILE (Windows' Path.home() reads
+USERPROFILE, not HOME) point at <isolation root>/home, and VOICEMODE_BASE_DIR is dropped, so
+the pill's state (VOICEMODE_BASE_DIR, else Path.home()/.voicemode) and anything else under
+~ lands inside the tree. A Windows VM run had found blocked.json in the real
+%USERPROFILE%\\.voicemode\\pill. The real home stays readable for read-only lookups as
+VML_TEST_REAL_HOME. The per-test fixture gives each test its own empty home too.
 """
 import atexit
 import os
@@ -31,6 +38,13 @@ ISOLATION_ROOT_VAR = "VML_TEST_ISOLATION_ROOT"
 _ISOLATION_ROOT = Path(tempfile.mkdtemp(prefix="vml-tests-no-claude-")).resolve()
 os.environ[ISOLATION_ROOT_VAR] = str(_ISOLATION_ROOT)
 os.environ["CLAUDE_CONFIG_DIR"] = str(_ISOLATION_ROOT / "claude")
+REAL_HOME_VAR = "VML_TEST_REAL_HOME"
+os.environ.setdefault(REAL_HOME_VAR, str(Path.home()))
+_HOME_VARS = ("HOME", "USERPROFILE")
+(_ISOLATION_ROOT / "home").mkdir()
+for _name in _HOME_VARS:
+    os.environ[_name] = str(_ISOLATION_ROOT / "home")
+os.environ.pop("VOICEMODE_BASE_DIR", None)
 atexit.register(shutil.rmtree, _ISOLATION_ROOT, ignore_errors=True)
 
 if not os.environ.get("VM_SRC") and os.environ.get("VM812_SRC"):
@@ -80,3 +94,13 @@ def _no_real_claude_sessions(monkeypatch):
     find, let alone message, a real Claude Code session on this machine. The dir is
     inside the session-wide isolation tree, and teardown restores that tree's dir."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", tempfile.mkdtemp(prefix="no-claude-", dir=_ISOLATION_ROOT))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_home(monkeypatch):
+    """Each test its own empty HOME / USERPROFILE inside the isolation tree, and no
+    VOICEMODE_BASE_DIR; teardown restores the session-wide ones, also inside the tree."""
+    home = tempfile.mkdtemp(prefix="home-", dir=_ISOLATION_ROOT)
+    for name in _HOME_VARS:
+        monkeypatch.setenv(name, home)
+    monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)

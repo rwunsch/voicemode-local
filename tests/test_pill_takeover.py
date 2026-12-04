@@ -401,10 +401,13 @@ def test_an_unknown_pill_names_the_way_out(mine):
 def test_the_command_line_answers_one_json_line(old, tmp_path):
     old.hide()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VOICEMODE", "WSL_DISTRO"))}
-    env["HOME"] = str(tmp_path / "newhome")
+    # Both: Windows' Path.home() reads USERPROFILE, not HOME. With HOME alone, a Windows run
+    # wrote this answer's blocked.json into the real %USERPROFILE%\\.voicemode\\pill (2026-12-04).
+    env["HOME"] = env["USERPROFILE"] = str(tmp_path / "newhome")
     done = subprocess.run([sys.executable, str(PATCHES / "voice_pill.py"), "--may-replace"],
                           input=old.line() + "\n", capture_output=True, text=True, env=env, timeout=30)
     assert json.loads(done.stdout) == {"replace": True, "pid": old.pid}, done.stderr
+    assert (tmp_path / "newhome" / ".voicemode" / "pill" / "blocked.json").exists()   # the note, here
 
 
 # -- the backend: turn times, and ending on Quit / hide ----------------------------

@@ -11,6 +11,14 @@ CLAUDE_CONFIG_DIR was unset and the lookup fell back to the real ~/.claude.
 conftest now points CLAUDE_CONFIG_DIR at a session-wide temp dir when it is
 imported, before any test module. These checks fail if any of those places
 resolves a path outside that temp tree.
+
+The same for the user's home (2026-12-04). A Windows VM run found blocked.json written into
+the real %USERPROFILE%\\.voicemode\\pill: a test child set HOME, which Windows' Path.home()
+ignores, and on Linux a threading.Timer could write after a test's monkeypatches were undone.
+conftest now also points HOME and USERPROFILE at the isolation tree and drops
+VOICEMODE_BASE_DIR at import time, so the pill's state (voice_pill_state: VOICEMODE_BASE_DIR,
+else Path.home()/.voicemode) can only land inside it. The checks below fail if any of those
+places resolves the pill's home or base outside the tree. They never look at the real home.
 """
 import importlib.util
 import os
@@ -24,6 +32,9 @@ REPO = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("_isolation_session_wake", REPO / "patches" / "session_wake.py")
 sw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sw)
+_st_spec = importlib.util.spec_from_file_location("_isolation_voice_pill_state", REPO / "patches" / "voice_pill_state.py")
+st = importlib.util.module_from_spec(_st_spec)
+_st_spec.loader.exec_module(st)
 
 ROOT_VAR = "VML_TEST_ISOLATION_ROOT"
 
@@ -40,7 +51,12 @@ def _inside(path, root):
 
 
 def _claude_paths():
-    return {"claude_dir": sw.claude_dir(), "sessions": sw._sessions_dir()}
+    return {"claude_dir": sw.claude_dir(), "sessions": sw._sessions_dir(),
+            "Path.home()": Path.home(), "~": Path(os.path.expanduser("~")),
+            "pill home": st.upstream_home(), "voicemode base": st.voicemode_base(),
+            "pill base": st.default_base(),
+            **{name: Path(os.environ[name]) for name in ("HOME", "USERPROFILE", "VOICEMODE_BASE_DIR")
+               if os.environ.get(name)}}
 
 
 AT_IMPORT = {"root": os.environ.get(ROOT_VAR), "paths": _claude_paths()}
@@ -97,3 +113,28 @@ def test_this_process_has_no_claude_session_to_find():
     # the real registry this would name it. Isolated, there is no registry to find.
     assert sw.claude_pid_for(os.getpid()) is None
     assert not list(sw._sessions_dir().glob("*.json"))
+
+
+def test_a_pill_note_written_after_a_teardown_stays_isolated(monkeypatch):
+    # tests/test_voice_pill_tool.py's timers called st.set_blocked() with no base; one that
+    # fired after the teardown wrote into the real ~/.voicemode/pill.
+    root = _root()
+    monkeypatch.undo()
+    # Checked before the write: a failing check must never itself write outside the tree.
+    assert _inside(st.default_base() / "blocked.json", root), st.default_base()
+    st.set_blocked("isolation check")
+    try:
+        assert st.blocked()["reason"] == "isolation check"
+    finally:
+        st.set_blocked(None)
+
+
+def test_a_child_process_resolves_the_pill_base_inside_the_tree():
+    # Windows' Path.home() reads USERPROFILE, not HOME: a child given only HOME used the real one.
+    root = _root()
+    code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('s', sys.argv[1]); "
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.default_base())")
+    out = subprocess.run([sys.executable, "-c", code, str(REPO / "patches" / "voice_pill_state.py")],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert _inside(out.stdout.strip(), root), out.stdout
