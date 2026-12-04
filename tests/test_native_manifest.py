@@ -150,11 +150,16 @@ SILENCE_LINES = [
     b'    {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},\n',
 ]
 SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
+# Dictation (2026-12-04): the shortcut names module, a copy step in both lists, right after
+# patch_silence_default.
+HOTKEYS_LINES = [
+    b'    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},\n',
+]
 INTENDED = {
-    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
-                      "copies": [], "edits": []},
-    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": [], "edits": []},
+    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
+                      "copies": ["hotkeys.py"], "edits": []},
+    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py"], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

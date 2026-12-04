@@ -67,6 +67,7 @@
     {"patch": "patch_git_timeout.py", "targets": ["config.py"], "why": "the transcript-saving git call is bounded (5 s, stdin closed): it froze the voice server for 176 s on Windows"},
     {"patch": "patch_env_file_encoding.py", "targets": ["config.py"], "why": "voicemode.env is written as UTF-8 and read in whatever encoding wrote it: a cp1252 template (multiplication sign) crashed every UTF-8-mode voice server at import on Windows"},
     {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},
+    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},
     {"copy": "tts_chunks.py", "to": "tts_chunks.py", "why": "a long reply is spoken in parts, one TTS request each (VOICEMODE_TTS_CHUNK_CHARS, default 300)"},
     {"patch": "patch_tts_chunks.py", "targets": ["simple_failover.py"], "why": "simple_tts_failover speaks a long reply in parts; needs tts_chunks.py"},
     {"patch": "patch_tts_no_double_synthesis.py", "targets": ["core.py", "streaming.py"], "why": "a timed-out local TTS request is not sent again buffered, so the server never generates the same speech twice"},

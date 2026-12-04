@@ -136,7 +136,10 @@ INTENDED_SINCE_BASELINE: list = [
     ("patch_silence_default.py", ["config.py"], "(silence default)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
-INTENDED_COPIES_SINCE_BASELINE: list = []
+INTENDED_COPIES_SINCE_BASELINE: list = [
+    # dictation (2026-12-04): shortcut names
+    "hotkeys.py",
+]
 
 
 def apply_intended(pkg: Path) -> None:
