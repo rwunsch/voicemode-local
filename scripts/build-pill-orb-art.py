@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the approved FELIX still and 60-frame export for the 40 pt Voice Orb.
+"""Prepare the approved still and 60-frame exports for the Voice Orb.
 
 Requires Pillow for asset preparation only; the Pill reads the checked-in files.
 """
@@ -52,21 +52,10 @@ def lift_existing_star_peaks(orb):
     return orb
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("still", type=Path, help="the approved felix-orb.png export")
-    parser.add_argument("frames", type=Path, help="the approved motion-frames-felix directory")
-    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "ui/pill")
-    args = parser.parse_args()
-    source_frames = sorted(args.frames.glob("*.png"))
+def make_sheet(parser, frames, output, box, radius, lift_stars=False):
+    source_frames = sorted(frames.glob("*.png"))
     if len(source_frames) != 60:
-        parser.error("expected the original 60 frames")
-
-    with Image.open(args.still) as original:
-        if original.size != (156, 158):
-            parser.error("unexpected still export dimensions")
-        still = crop_circle(original, (0, 1, 156, 157), 77.1)
-        lift_existing_star_peaks(still).save(args.output / "orb-felix.png")
+        parser.error(f"expected the original 60 frames in {frames}")
 
     tile = 96
     sheet = Image.new("RGBA", (tile * 10, tile * 6))
@@ -74,10 +63,32 @@ def main():
         with Image.open(path) as frame:
             if frame.size != (360, 360):
                 parser.error(f"unexpected frame dimensions: {path.name}")
-            face = crop_circle(frame, (126, 128, 233, 235), 53.15)
-            face = lift_existing_star_peaks(face.resize((tile, tile), Image.Resampling.LANCZOS))
+            face = crop_circle(frame, box, radius).resize((tile, tile), Image.Resampling.LANCZOS)
+            if lift_stars:
+                face = lift_existing_star_peaks(face)
             sheet.paste(face, (index % 10 * tile, index // 10 * tile))
-    sheet.save(args.output / "orb-felix-motion.webp", lossless=True, method=6)
+    sheet.save(output, lossless=True, method=6)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("still", type=Path, help="the approved felix-orb.png export")
+    parser.add_argument("frames", type=Path, help="the approved motion-frames-felix directory")
+    parser.add_argument("--listening-frames", type=Path, help="the approved motion-frames-user directory")
+    parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "ui/pill")
+    args = parser.parse_args()
+
+    with Image.open(args.still) as original:
+        if original.size != (156, 158):
+            parser.error("unexpected still export dimensions")
+        still = crop_circle(original, (0, 1, 156, 157), 77.1)
+        lift_existing_star_peaks(still).save(args.output / "orb-felix.png")
+    make_sheet(parser, args.frames, args.output / "orb-felix-motion.webp", (126, 128, 233, 235), 53.15,
+               lift_stars=True)
+    if args.listening_frames:
+        # Crop just inside the original blue face; its simulated halo must not ship in the art.
+        make_sheet(parser, args.listening_frames, args.output / "orb-listening-motion.webp",
+                   (128, 130, 230, 232), 50.7)
 
 
 if __name__ == "__main__":

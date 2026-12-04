@@ -4,11 +4,13 @@
 // {"window":{"drag":true}}. "hidden" is sent once on Dismiss; the wrapper then hides the window.
 (function () {
   var M = window.PillModel, $ = function (id) { return document.getElementById(id); };
-  var orbButton = $("orbAction"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
-  var lastVisible = false, surfaceVisible = true, levelTimer = null, miniPointer = null;
+  var orbButton = $("orbAction"), orbFace = $("orb"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
+  var lastVisible = false, surfaceVisible = null, levelTimer = null, miniPointer = null;
   var orbPress = null, orbMoved = false;
   var orbPalette = null, lastOrbOnly = null;
   var felixPlayback = null, felixHasSignal = false;
+  var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = 0;
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
@@ -76,6 +78,26 @@
     var el = hovered && hovered.closest ? hovered.closest(".btn") : null;
     return el && !el.hidden && el.dataset && el.dataset.hint ? el.dataset.hint : "";
   }
+  function advanceOrb(now) {
+    if (orbFrameTime !== null) orbElapsed += Math.min(now - orbFrameTime, 160);
+    orbFrameTime = now;
+    var frame = Math.floor(orbElapsed / 80) % 60;
+    // Give the changing material an obvious direction of travel inside the fixed face.
+    orbFace.style.setProperty("--orb-flow-turn", (22 * Math.sin(orbElapsed * Math.PI / 1800)) + "deg");
+    if (frame !== orbFrame) {
+      orbFrame = frame;
+      orbFace.style.setProperty("--orb-frame-x", (frame % 10 * 100 / 9) + "%");
+      orbFace.style.setProperty("--orb-frame-y", (Math.floor(frame / 10) * 20) + "%");
+    }
+    orbAnimation = requestAnimationFrame(advanceOrb);
+  }
+  function setOrbAnimation(running) {
+    if (running && orbAnimation === null) orbAnimation = requestAnimationFrame(advanceOrb);
+    else if (!running && orbAnimation !== null) {
+      cancelAnimationFrame(orbAnimation);
+      orbAnimation = orbFrameTime = null;  // retain the visible frame when paused
+    }
+  }
   function render() {
     var vm = M.viewModel(snapshot, lastSeen, Date.now(), { interruptedUntil: interruptedUntil });
     var orbEnabled = !!(snapshot && snapshot.orb);
@@ -93,8 +115,10 @@
     if (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening") orbPalette = vm.indicator.tone;
     else if (vm.phase !== "paused") orbPalette = null;
     document.body.dataset.orbPalette = orbPalette || "";
-    document.body.dataset.orbMotion = String(orbEnabled && lastVisible && surfaceVisible && !hidden &&
-      vm.mode !== "dot" && vm.mode !== "tab" && (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening"));
+    var visible = surfaceVisible === null ? !document.hidden : surfaceVisible;
+    var motion = orbEnabled && lastVisible && visible && !hidden && !reducedMotion.matches &&
+      vm.mode !== "dot" && vm.mode !== "tab" && (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening");
+    document.body.dataset.orbMotion = String(motion);
     var interruptible = vm.phase === "speaking" && snapshot && snapshot.playback_id;
     var orbText = interruptible ? (snapshot.mic_muted ? "Interrupt speech" : "Interrupt speech and listen") : "Toggle voice controls";
     var orbState = [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": ");
@@ -107,7 +131,7 @@
     $("keyboard").hidden = !orbEnabled;
     $("tray").textContent = snapshot && snapshot.platform === "mac" ? "Minimize to menu bar" : "Minimize to system tray";
     if (levelTimer !== null) clearTimeout(levelTimer);
-    var level = orbEnabled && document.body.dataset.orbMotion === "true" ?
+    var level = motion ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
     // Keep the approved still until this reply has actually produced audio.
     if (orbEnabled && vm.phase === "speaking") {
@@ -119,6 +143,8 @@
       felixHasSignal = false;
     }
     document.body.dataset.felixFrames = String(felixHasSignal);
+    // Sample both axes from the same clock. Snapshot ticks and pauses keep the frame.
+    setOrbAnimation(motion && (vm.phase === "listening" || felixHasSignal));
     orbBubble.style.setProperty("--level", level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8));
     if (level !== null) levelTimer = setTimeout(function () {
       orbBubble.style.setProperty("--level", 0);
@@ -392,10 +418,9 @@
   card.addEventListener("focusin", function () { orbPill.reveal(); updateOrbRegion(); });
   card.addEventListener("focusout", function () { setTimeout(function () { orbPill.reveal(); updateOrbRegion(); }, 0); });
   window.pillSurfaceVisible = function (visible) { surfaceVisible = visible; render(); };
-  document.addEventListener("visibilitychange", function () {
-    surfaceVisible = !document.hidden;
-    render();
-  });
+  // On macOS the native wrapper knows whether its nonactivating window is on screen.
+  document.addEventListener("visibilitychange", render);
+  reducedMotion.addEventListener("change", render);
   document.addEventListener("mouseover", function (e) {
     setHovered(e.target && e.target.closest ? e.target.closest(".btn,.tab,.edge") : null);
   });

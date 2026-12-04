@@ -26,18 +26,22 @@ server supports the action and reports a long recording (`VOICEMODE_PILL_STILL_L
 30 seconds by default). It sends that recording for transcription and keeps the conversation
 going. It is disabled once sent. Classic retains its existing Done control.
 
-The Orb uses the approved 18 November FELIX exports: the still and the recorded
-motion frames. The asset preparation crops the Orb itself to transparent
-circles and rescales the frames for the 40 pt surface. It does not retint the
+The Orb uses the approved 18 November exports: the FELIX still and motion
+frames, and the light blue cloud frames for listening. Asset preparation crops
+the faces to transparent circles for the 48 pt surface. It does not retint the
 art or include the underlying reference screenshot, mockup chrome or demo halo.
+The blue frames come from the approved preview, whose cloud renderer is based
+on [orb-ui's MIT-licensed Cloud theme](https://github.com/exprmntl/orb-ui/blob/f3b96072c14b6f814f0edd20f5fd73063963d773/src/themes/cloud/CloudTheme.tsx).
 The pill draws its own outer halo from measured audio levels. The warm face
 uses the approved still until a reply produces a measured signal, and stays
 still when reduced motion is requested. The blue listener and warm speaker
-crossfade. The mute shade blends over the face and the blue listening state
+crossfade. While voice is active, the material moves inside the fixed circle.
+The mute shade blends over the face and the blue listening state
 does not appear while input is blocked.
 
-To prepare the assets again, pass the approved still and PNG frame directory
-to `scripts/build-pill-orb-art.py`. It requires Pillow at build time only.
+To prepare the assets again, pass the approved still and FELIX PNG frame
+directory to `scripts/build-pill-orb-art.py`, plus `--listening-frames` with the
+original blue PNG frame directory. It requires Pillow at build time only.
 
 Mute is stored per VoiceMode install. It does not Pause output or mute other apps.
 The recorder waits without opening an input while muted, closes a recording if it

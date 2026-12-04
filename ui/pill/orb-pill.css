@@ -29,11 +29,12 @@ body[data-orb-layout] #drag {
   justify-content: center; gap: 0;
 }
 body[data-orb-layout][data-orb-side=left] #drag { right: auto; left: 0; }
-body[data-orb-layout] .orb-action { width: 46px; height: 46px; }
+body[data-orb-layout] .orb-action { width: 52px; height: 52px; }
 body[data-orb-floating] .orb-action { cursor: grab; }
 body[data-orb-floating] #card[data-dragging] .orb-action { cursor: grabbing; }
 body[data-orb-layout] #card[data-keyboard=true] .orb-action:focus { outline: 2px solid var(--a); outline-offset: 1px; }
-body[data-orb-layout] .orb { width: 40px; height: 40px; border: 0; }
+body[data-orb-layout] .orb { width: 48px; height: 48px; border: 0; }
+body[data-orb-layout] .orb-bubble { transform: scale(calc(1 + var(--level) * .15)); }
 body[data-orb-layout] #orbStrip {
   position: absolute; z-index: 1; top: 0; left: var(--orb-strip-inset); right: var(--orb-row);
   height: var(--orb-row); display: flex;
@@ -167,7 +168,7 @@ html.windows:has(body[data-orb-layout]) { background: transparent; }
   inset: 0;
   transition: opacity 340ms ease;
 }
-/* Use the approved exports at the real 40 pt face size. Never tint the still. */
+/* Keep the approved still; move only the material shown inside the round face. */
 body[data-orb-layout] .orb-pigment:not(.orb-blue) {
   background: url(orb-felix.png) center / 100% 100% no-repeat;
   animation: none;
@@ -178,27 +179,22 @@ body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=id
 }
 body[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
   content: ""; position: absolute; inset: 0; background-image: url(orb-felix-motion.webp);
-  background-size: 1000% 600%; background-repeat: no-repeat;
   opacity: 0; transition: opacity 180ms ease;
-  animation: felix-frame-column 800ms steps(10, jump-none) infinite,
-             felix-frame-row 4800ms steps(6, jump-none) infinite;
-  animation-play-state: paused;
 }
 body[data-orb-layout][data-felix-frames=true] .orb-pigment:not(.orb-blue)::after { opacity: 1; }
-body[data-orb-layout][data-felix-frames=true][data-orb-motion=true] .orb-pigment:not(.orb-blue)::after {
-  animation-play-state: running;
-}
-@keyframes felix-frame-column { from { background-position-x: 0%; } to { background-position-x: 100%; } }
-@keyframes felix-frame-row { from { background-position-y: 0%; } to { background-position-y: 100%; } }
 .orb-blue, .orb-shade { display: none; }
 body[data-orb-layout][data-orb=animated] .orb-blue {
   display: block;
   clip-path: circle(50%);
-  background:
-    radial-gradient(ellipse at 47% 39%, #141b51 0%, #153592c2 29%, transparent 60%),
-    radial-gradient(ellipse at 69% 80%, #a1eeff 4%, #3b95eb 32%, transparent 64%),
-    radial-gradient(ellipse at 24% 39%, #657eff 7%, #414de3 34%, transparent 63%), #262886;
+  background-image: url(orb-listening-motion.webp);
+  animation: none;
   opacity: 0;
+}
+body[data-orb-layout] .orb-pigment:not(.orb-blue)::after,
+body[data-orb-layout][data-orb=animated] .orb-blue {
+  background-size: 1000% 600%; background-repeat: no-repeat;
+  background-position: var(--orb-frame-x, 0%) var(--orb-frame-y, 0%);
+  transform: rotate(var(--orb-flow-turn, 0deg)) scale(1.07);
 }
 body[data-orb-layout][data-orb-palette=listening]:is([data-tone=listening], [data-tone=muted]) .orb-blue { opacity: 1; }
 body[data-orb-layout]:not([data-orb-palette=listening]) .orb-stars { display: none; }
@@ -216,6 +212,7 @@ body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) .orb {
 body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pigment, .orb-stars) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   body[data-orb-layout] .orb-pigment:not(.orb-blue)::after { display: none; }
+  body[data-orb-layout][data-orb=animated] .orb-blue { background-position: 0% 0%; transform: none; }
   body[data-orb-layout] :is(#orbStrip, #orbContext, .orb-panel, .orb-pigment, .orb-shade),
   body[data-orb-layout] #orbSurface::before { animation: none !important; transition: none; }
 }

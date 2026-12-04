@@ -166,7 +166,7 @@ INTENDED_COPIES += ["voice_sensitivity.py"]
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_audio_recover.py", "targets": ["tools/converse.py"], "why": "a mic stream that fails to start (Wait timed out, -9987) is re-initialised and retried once with silence detection; the fixed-length fallback ends on cancel and VOICEMODE_FALLBACK_RECORD_MAX_S caps it"},\n')
 INTENDED_PATCHES.append(("patch_audio_recover.py", ["tools/converse.py"]))
 # 2026-11-27: measured orb levels and a playback-scoped interrupt.
-ORB_ASSETS = ["orb-pill.css", "orb-pill.js", "orb-felix.png", "orb-felix-motion.webp",
+ORB_ASSETS = ["orb-pill.css", "orb-pill.js", "orb-felix.png", "orb-felix-motion.webp", "orb-listening-motion.webp",
               "spectrum.js", "spectrum.NOTICES.txt"]
 for asset in ORB_ASSETS:
     path = f"ui/pill/{asset}"
