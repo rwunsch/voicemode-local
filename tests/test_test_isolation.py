@@ -189,3 +189,17 @@ def test_a_windows_home_drive_and_path_cannot_lead_to_the_real_profile(tmp_path)
     # environment without USERPROFILE would otherwise land in the real profile.
     done = _run_probe(tmp_path, ["HOMEDRIVE", "HOMEPATH"], HOMEDRIVE="C:", HOMEPATH="\\Users\\real")
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+# Every VOICEMODE_* setting whose value is a place: state files, the control socket, the install
+# root, the interpreters a start runs (grep of patches/, scripts/, vml_supervisor/, vml_profiles/,
+# voicemode-switch, voicemode-mcp, lib/, 2026-12-04). A shell's value would send a test there.
+PATH_SETTINGS = ["VOICEMODE_BASE_DIR", "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_CONTROL_SOCKET_PATH",
+                 "VOICEMODE_PILL_DATA_DIR", "VOICEMODE_HELPER_FAILURES_DIR", "VOICEMODE_PTT_TOKEN_PATH",
+                 "VOICEMODE_NATIVE_ROOT", "VOICEMODE_PILL_PYTHON", "VOICEMODE_PILL_BACKEND_PYTHON",
+                 "VOICEMODE_BARGE_PYTHON", "VOICEMODE_UV"]
+
+
+def test_no_path_setting_of_the_shell_reaches_a_test(tmp_path):
+    done = _run_probe(tmp_path, PATH_SETTINGS, **{name: "/real/place" for name in PATH_SETTINGS})
+    assert done.returncode == 0, done.stdout + done.stderr

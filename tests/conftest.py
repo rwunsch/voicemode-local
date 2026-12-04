@@ -63,7 +63,15 @@ for _name, _value in _home_env(_ISOLATION_ROOT / "home").items():
         os.environ.pop(_name, None)
     else:
         os.environ[_name] = _value
-os.environ.pop("VOICEMODE_BASE_DIR", None)
+# Every VOICEMODE_* setting whose value is a place (state, socket, install root, the interpreter a
+# start runs; grep of the product, 2026-12-04): a shell's value would send a test there. Tests that
+# need one set it themselves.
+PATH_SETTINGS = ("VOICEMODE_BASE_DIR", "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_CONTROL_SOCKET_PATH",
+                 "VOICEMODE_PILL_DATA_DIR", "VOICEMODE_HELPER_FAILURES_DIR", "VOICEMODE_PTT_TOKEN_PATH",
+                 "VOICEMODE_NATIVE_ROOT", "VOICEMODE_PILL_PYTHON", "VOICEMODE_PILL_BACKEND_PYTHON",
+                 "VOICEMODE_BARGE_PYTHON", "VOICEMODE_UV")
+for _name in PATH_SETTINGS:
+    os.environ.pop(_name, None)
 
 # No test's powershell.exe (Windows PowerShell 5.1) may inherit PowerShell 7's PSModulePath: a run
 # started from pwsh 7 otherwise fails every Get-FileHash / Start-Process in a child (13 tests on a
@@ -139,12 +147,13 @@ def _no_real_claude_sessions(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_home(monkeypatch):
-    """Each test its own empty HOME / USERPROFILE inside the isolation tree, and no
-    VOICEMODE_BASE_DIR; teardown restores the session-wide ones, also inside the tree."""
+    """Each test its own empty HOME / USERPROFILE inside the isolation tree, and none of the
+    PATH_SETTINGS; teardown restores the session-wide ones, also inside the tree."""
     home = tempfile.mkdtemp(prefix="home-", dir=_ISOLATION_ROOT)
     for name, value in _home_env(home).items():
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
             monkeypatch.setenv(name, value)
-    monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)
+    for name in PATH_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
