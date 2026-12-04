@@ -26,17 +26,18 @@ server supports the action and reports a long recording (`VOICEMODE_PILL_STILL_L
 30 seconds by default). It sends that recording for transcription and keeps the conversation
 going. It is disabled once sent. Classic retains its existing Done control.
 
-The Orb uses the approved 18 November exports: the FELIX still and motion
-frames, and the light blue cloud frames for listening. Asset preparation crops
-the faces to transparent circles for the 48 pt surface. It does not retint the
-art or include the underlying reference screenshot, mockup chrome or demo halo.
-The blue frames come from the approved preview, whose cloud renderer is based
+The Orb uses fixed artwork and softened color layers from the approved 18
+November exports, including the light blue cloud for listening. Asset
+preparation crops the original art to transparent circles for the 48 pt
+surface, leaving out the mockup chrome and demo halo. The blue artwork comes
+from the approved preview, whose cloud renderer is based
 on [orb-ui's MIT-licensed Cloud theme](https://github.com/exprmntl/orb-ui/blob/f3b96072c14b6f814f0edd20f5fd73063963d773/src/themes/cloud/CloudTheme.tsx).
 The material turns clockwise inside the fixed circle while a voice session is
-active, including between turns. Rotation runs independently of the atlas, and
-the frames blend across each step and the loop seam. Voice Pause holds the
-current frame. The blue listener and warm speaker crossfade. The outer halo
-follows measured audio levels only. Reduced motion keeps the face still.
+active, including between turns. A softer color layer drifts inside the face.
+Both move with CSS transforms and opacity; the Pill does not swap image frames
+at runtime. Voice Pause holds the current position. The blue listener and warm
+speaker crossfade. The outer halo follows measured audio levels only. Reduced
+motion keeps the face still.
 The mute shade blends over the face and the blue listening state
 does not appear while input is blocked.
 

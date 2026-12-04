@@ -4,13 +4,11 @@
 // {"window":{"drag":true}}. "hidden" is sent once on Dismiss; the wrapper then hides the window.
 (function () {
   var M = window.PillModel, $ = function (id) { return document.getElementById(id); };
-  var orbButton = $("orbAction"), orbFace = $("orb"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
+  var orbButton = $("orbAction"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
   var lastVisible = false, surfaceVisible = null, levelTimer = null, miniPointer = null;
   var orbPress = null, orbMoved = false;
   var orbPalette = null, lastOrbOnly = null;
   var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  var ORB_FRAME_MS = 80, ORB_SEAM_MS = 400, ORB_LAST_FRAME = 59;
-  var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = -1;
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
@@ -78,32 +76,6 @@
     var el = hovered && hovered.closest ? hovered.closest(".btn") : null;
     return el && !el.hidden && el.dataset && el.dataset.hint ? el.dataset.hint : "";
   }
-  function advanceOrb(now) {
-    if (orbFrameTime !== null) orbElapsed += Math.min(now - orbFrameTime, 48);
-    orbFrameTime = now;
-    var seam = ORB_LAST_FRAME * ORB_FRAME_MS;
-    orbElapsed %= seam + ORB_SEAM_MS;
-    var frame = Math.min(ORB_LAST_FRAME, Math.floor(orbElapsed / ORB_FRAME_MS));
-    var mix = (orbElapsed - frame * ORB_FRAME_MS) / (frame === ORB_LAST_FRAME ? ORB_SEAM_MS : ORB_FRAME_MS);
-    if (frame === ORB_LAST_FRAME) mix = mix * mix * (3 - 2 * mix);
-    if (frame !== orbFrame) {
-      orbFrame = frame;
-      setOrbTile("--orb-frame", frame);
-      setOrbTile("--orb-next", frame === ORB_LAST_FRAME ? 0 : frame + 1);
-    }
-    orbFace.style.setProperty("--orb-frame-mix", mix.toFixed(3));
-    orbAnimation = requestAnimationFrame(advanceOrb);
-  }
-  function setOrbTile(property, frame) {
-    orbFace.style.setProperty(property, (frame % 10 * 100 / 9) + "% " + (Math.floor(frame / 10) * 20) + "%");
-  }
-  function setOrbAnimation(running) {
-    if (running && orbAnimation === null) orbAnimation = requestAnimationFrame(advanceOrb);
-    else if (!running && orbAnimation !== null) {
-      cancelAnimationFrame(orbAnimation);
-      orbAnimation = orbFrameTime = null;  // retain the visible frame when paused
-    }
-  }
   function render() {
     var vm = M.viewModel(snapshot, lastSeen, Date.now(), { interruptedUntil: interruptedUntil });
     var orbEnabled = !!(snapshot && snapshot.orb);
@@ -140,8 +112,7 @@
     if (levelTimer !== null) clearTimeout(levelTimer);
     var level = motion ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
-    // Turn boundaries keep the same clock. Only the halo follows audio levels.
-    setOrbAnimation(motion);
+    // The material's CSS clocks are independent of snapshots. Only the halo follows audio levels.
     orbBubble.style.setProperty("--level", level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8));
     if (level !== null) levelTimer = setTimeout(function () {
       orbBubble.style.setProperty("--level", 0);

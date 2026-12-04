@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare the approved still and 60-frame exports for the Voice Orb.
+"""Prepare fixed artwork and soft color layers from the approved Voice Orb exports.
 
 Requires Pillow for asset preparation only; the Pill reads the checked-in files.
 """
@@ -8,7 +8,7 @@ import math
 from pathlib import Path
 from statistics import median
 
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 def crop_circle(source, box, radius):
@@ -52,22 +52,34 @@ def lift_existing_star_peaks(orb):
     return orb
 
 
-def make_sheet(parser, frames, output, box, radius, lift_stars=False):
+def read_face(parser, frames, index, box, radius):
     source_frames = sorted(frames.glob("*.png"))
     if len(source_frames) != 60:
         parser.error(f"expected the original 60 frames in {frames}")
+    path = source_frames[index]
+    with Image.open(path) as frame:
+        if frame.size != (360, 360):
+            parser.error(f"unexpected frame dimensions: {path.name}")
+        return crop_circle(frame, box, radius).resize((96, 96), Image.Resampling.LANCZOS)
 
-    tile = 96
-    sheet = Image.new("RGBA", (tile * 10, tile * 6))
-    for index, path in enumerate(source_frames):
-        with Image.open(path) as frame:
-            if frame.size != (360, 360):
-                parser.error(f"unexpected frame dimensions: {path.name}")
-            face = crop_circle(frame, box, radius).resize((tile, tile), Image.Resampling.LANCZOS)
-            if lift_stars:
-                face = lift_existing_star_peaks(face)
-            sheet.paste(face, (index % 10 * tile, index // 10 * tile))
-    sheet.save(output, lossless=True, method=6)
+
+def save_cloud(face, output):
+    """Soften color only; keep the original circular alpha and remove sharp dots."""
+    rgb = face.convert("RGB")
+    px = rgb.load()
+    center = (face.width - 1) / 2
+    r = center - 2
+    # Extend the face's edge color before blur, so the original dark backdrop
+    # doesn't bleed into the cloud along the circular mask.
+    for y in range(rgb.height):
+        for x in range(rgb.width):
+            dx, dy = x - center, y - center
+            d = math.hypot(dx, dy)
+            if d > r:
+                px[x, y] = px[round(center + dx * r / d), round(center + dy * r / d)]
+    cloud = rgb.filter(ImageFilter.GaussianBlur(5)).convert("RGBA")
+    cloud.putalpha(face.getchannel("A"))
+    cloud.save(output, lossless=True, method=6)
 
 
 def main():
@@ -83,12 +95,14 @@ def main():
             parser.error("unexpected still export dimensions")
         still = crop_circle(original, (0, 1, 156, 157), 77.1)
         lift_existing_star_peaks(still).save(args.output / "orb-felix.png")
-    make_sheet(parser, args.frames, args.output / "orb-felix-motion.webp", (126, 128, 233, 235), 53.15,
-               lift_stars=True)
+    save_cloud(read_face(parser, args.frames, 24, (126, 128, 233, 235), 53.15),
+               args.output / "orb-felix-cloud.webp")
     if args.listening_frames:
-        # Crop just inside the original blue face; its simulated halo must not ship in the art.
-        make_sheet(parser, args.listening_frames, args.output / "orb-listening-motion.webp",
-                   (128, 130, 230, 232), 50.7)
+        # Crop inside the original face; its simulated halo must not ship in the art.
+        box = (128, 130, 230, 232)
+        read_face(parser, args.listening_frames, 0, box, 50.7).save(args.output / "orb-listening.png")
+        save_cloud(read_face(parser, args.listening_frames, 33, box, 50.7),
+                   args.output / "orb-listening-cloud.webp")
 
 
 if __name__ == "__main__":

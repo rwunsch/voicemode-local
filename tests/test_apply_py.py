@@ -139,8 +139,8 @@ INTENDED_COPIES_SINCE_BASELINE += ["voice_languages.py", "voice_fallback.py"]   
 INTENDED_COPIES_SINCE_BASELINE += ["voice_sensitivity.py"]   # 2026-11-18
 INTENDED_COPIES_SINCE_BASELINE += ["ui/pill/orb-pill.css", "ui/pill/orb-pill.js",
                                   "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt",
-                                  "ui/pill/orb-felix.png", "ui/pill/orb-felix-motion.webp",
-                                  "ui/pill/orb-listening-motion.webp"]
+                                  "ui/pill/orb-felix.png", "ui/pill/orb-felix-cloud.webp",
+                                  "ui/pill/orb-listening.png", "ui/pill/orb-listening-cloud.webp"]
 INTENDED_COPIES_SINCE_BASELINE += ["conversation_text.py"]   # 2026-11-29: VOICEMODE_SAVE_CONVERSATION_TEXT
 
 

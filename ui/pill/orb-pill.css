@@ -169,7 +169,9 @@ html.windows:has(body[data-orb-layout]) { background: transparent; }
 }
 /* Keep the approved still; move only the material shown inside the round face. */
 body[data-orb-layout] .orb-pigment:not(.orb-blue) {
-  background: url(orb-felix.png) center / 100% 100% no-repeat;
+  --orb-art: url(orb-felix.png);
+  --orb-cloud: url(orb-felix-cloud.webp);
+  background: var(--orb-art) center / 100% 100% no-repeat;
   animation: none;
 }
 /* Idle and between turns use the warm FELIX palette. */
@@ -178,38 +180,43 @@ body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=id
 }
 .orb-blue, .orb-shade { display: none; }
 body[data-orb-layout][data-orb=animated] .orb-blue {
+  --orb-art: url(orb-listening.png);
+  --orb-cloud: url(orb-listening-cloud.webp);
   display: block;
   clip-path: circle(50%);
-  background: url(orb-listening-motion.webp) 0 0 / 1000% 600% no-repeat;
+  background: var(--orb-art) center / 100% 100% no-repeat;
   animation: none;
   opacity: 0;
 }
-/* Rotate independently of atlas updates, so the browser can composite it at screen refresh. */
+/* Fixed textures: only transform and opacity change during motion. */
 body[data-orb-layout] .orb-material {
-  --orb-sheet: url(orb-felix-motion.webp);
   position: absolute; inset: 0;
+  background: var(--orb-art) center / 100% 100% no-repeat;
   opacity: 0; transition: opacity 180ms ease;
   will-change: transform;
   animation: orb-material-turn 12s linear infinite paused;
 }
-body[data-orb-layout] .orb-blue .orb-material { --orb-sheet: url(orb-listening-motion.webp); }
 body[data-orb-layout]:is([data-orb-motion=true], [data-phase=paused]) .orb-material { opacity: 1; }
-body[data-orb-layout][data-orb-motion=true] .orb-material { animation-play-state: running; }
+body[data-orb-layout][data-orb-motion=true] .orb-material,
+body[data-orb-layout][data-orb-motion=true] .orb-material::after { animation-play-state: running; }
 @keyframes orb-material-turn {
   from { transform: rotate(0deg) scale(1.07); }
   to { transform: rotate(360deg) scale(1.07); }
 }
-body[data-orb-layout] .orb-material::before,
+/* Keep the second texture blurred so it can move the color without duplicating stars. */
 body[data-orb-layout] .orb-material::after {
   content: ""; position: absolute; inset: 0;
-  background-image: var(--orb-sheet);
-  background-size: 1000% 600%; background-repeat: no-repeat;
+  background: var(--orb-cloud) center / 100% 100% no-repeat;
+  will-change: transform, opacity;
+  animation: orb-cloud-orbit 9s linear infinite paused, orb-cloud-strength 7s ease-in-out infinite paused;
 }
-body[data-orb-layout] .orb-material::before { background-position: var(--orb-frame, 0% 0%); }
-body[data-orb-layout] .orb-material::after {
-  background-position: var(--orb-next, 0% 0%);
-  opacity: var(--orb-frame-mix, 0);
-  will-change: opacity;
+@keyframes orb-cloud-orbit {
+  from { transform: rotate(0deg) translateX(4px) rotate(0deg) scale(1.21); }
+  to { transform: rotate(360deg) translateX(4px) rotate(-360deg) scale(1.21); }
+}
+@keyframes orb-cloud-strength {
+  0%, 100% { opacity: .24; }
+  50% { opacity: .46; }
 }
 body[data-orb-layout][data-orb-palette=listening]:is([data-tone=listening], [data-tone=muted]) .orb-blue { opacity: 1; }
 body[data-orb-layout]:not([data-orb-palette=listening]) .orb-stars { display: none; }
