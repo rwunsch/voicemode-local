@@ -840,7 +840,8 @@ def _upstream_loader():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     # _vml_env_key_allowed: patch_env_allowlist's helper, present in a patched install.
     funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-             and n.name in ("find_voicemode_env_files", "load_voicemode_env", "_vml_env_key_allowed")]
+             and (n.name in ("find_voicemode_env_files", "load_voicemode_env")
+                  or n.name.startswith("_vml_"))]  # our helpers (env allowlist, UTF-8 read)
     names = {n.name for n in funcs}
     assert {"find_voicemode_env_files", "load_voicemode_env"} <= names, f"upstream {path} drifted"
     ns = {"Path": Path, "os": os}
