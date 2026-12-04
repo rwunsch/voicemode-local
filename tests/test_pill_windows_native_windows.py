@@ -453,7 +453,17 @@ def test_an_8dot3_short_name_gives_the_long_names_name(tmp_path):
 
 # -- PSModulePath: a Windows PowerShell 5.1 started from PowerShell 7 ---------------------------
 
-PWSH7_MODULES = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "PowerShell" / "7" / "Modules"
+def pwsh7_module_path():
+    """($PSHOME, PSModulePath) of the pwsh on PATH, started without an inherited PSModulePath: the
+    value a PowerShell 7 hands every child, its own module folders first. The Store install
+    (a WindowsApps alias on PATH) as well as the MSI one in Program Files\\PowerShell\\7."""
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    done = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command",
+                           "$PSHOME; $env:PSModulePath"], capture_output=True, text=True, timeout=60, env=env,
+                          **vn.procs.background_options())
+    home, path = (done.stdout.strip().splitlines() + ["", ""])[:2]
+    assert done.returncode == 0 and home and path, (done.returncode, done.stdout, done.stderr)
+    return home.strip(), path.strip()
 
 
 def _file_hash(env, tmp_path):
@@ -464,14 +474,24 @@ def _file_hash(env, tmp_path):
                           capture_output=True, text=True, timeout=60, env=env, **vn.procs.background_options())
 
 
+def test_the_pwsh_7_module_path_comes_from_the_pwsh_on_path():
+    """A Store install of PowerShell 7 lives under WindowsApps, not Program Files\\PowerShell\\7:
+    a fixed path skipped the check on the VM that has only that one (2026-12-04)."""
+    if shutil.which("pwsh") is None:
+        pytest.skip("no pwsh on PATH")
+    home, path = pwsh7_module_path()
+    folders = [f.rstrip("\\").lower() for f in path.split(";") if f]
+    assert str(Path(home) / "Modules").lower() in folders, (home, path)
+    assert any("windowspowershell" not in f for f in folders), path   # 7's own folders, not 5.1's
+
+
 def test_get_filehash_is_found_under_a_pwsh_7_module_path(tmp_path):
     """pill-windows.ps1 checks the WebView2 download with Get-FileHash. A 5.1 that inherits pwsh
     7's PSModulePath loads 7's Microsoft.PowerShell.Utility and has none: 13 tests failed so on a
     VM run from pwsh 7 (2026-12-04). procs.powershell_env drops the variable."""
-    if not PWSH7_MODULES.is_dir():
-        pytest.skip(f"no PowerShell 7 at {PWSH7_MODULES}: its module path cannot be reproduced")
-    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "Modules"
-    like_pwsh7 = {**os.environ, "PSModulePath": f"{PWSH7_MODULES.parent.parent / 'Modules'};{PWSH7_MODULES};{system}"}
+    if shutil.which("pwsh") is None:
+        pytest.skip("no pwsh (PowerShell 7) on PATH: its module path cannot be reproduced")
+    like_pwsh7 = {**os.environ, "PSModulePath": pwsh7_module_path()[1]}
     broken = _file_hash(like_pwsh7, tmp_path)
     assert "Get-FileHash" in broken.stderr, (broken.stdout, broken.stderr)   # the failure is real here
     fixed = _file_hash(vn.procs.powershell_env(like_pwsh7, windows=True), tmp_path)
