@@ -26,7 +26,7 @@ FELIX_THREE = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py", "patch_l
 NATIVE_OURS = ["patch_windows_tempfile.py", "patch_native_client_folder.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
-    "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
+    "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py", "audio_player.py": "audio_player.py",
     "server.py": "server.py", "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
     "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
     "config.py": "config.py",
@@ -100,6 +100,8 @@ INTENDED_STEP_LINES = [
     b'needs hold, barge and pill"},\n',
 ]
 INTENDED_PATCHES = [("patch_ptt_instant.py", ["control_channel.py", "control_socket.py", "tools/converse.py"])]
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_streaming_live_playback.py", "targets": ["streaming.py"], "why": "report speaking on the first audio write so voice barge-in can warm during generation"},\n')
+INTENDED_PATCHES.append(("patch_streaming_live_playback.py", ["streaming.py"]))
 # 2026-11-07: session_wake.py, copied in after voice_pill_state.py.
 INTENDED_STEP_LINES.append(
     b'    {"copy": "session_wake.py", "to": "session_wake.py", "why": "wake an idle Claude Code '
@@ -165,6 +167,17 @@ INTENDED_COPIES += ["voice_sensitivity.py"]
 # 2026-11-18: a mic stream that fails to start is retried once; the fallback ends on cancel.
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_audio_recover.py", "targets": ["tools/converse.py"], "why": "a mic stream that fails to start (Wait timed out, -9987) is re-initialised and retried once with silence detection; the fixed-length fallback ends on cancel and VOICEMODE_FALLBACK_RECORD_MAX_S caps it"},\n')
 INTENDED_PATCHES.append(("patch_audio_recover.py", ["tools/converse.py"]))
+# 2026-11-27: measured orb levels and a playback-scoped interrupt.
+ORB_ASSETS = ["orb-pill.css", "orb-pill.js", "orb-felix.png", "orb-felix-cloud.webp", "orb-listening.png", "orb-listening-cloud.webp",
+              "spectrum.js", "spectrum.NOTICES.txt"]
+for asset in ORB_ASSETS:
+    path = f"ui/pill/{asset}"
+    INTENDED_STEP_LINES.append(f'    {{"copy": "../{path}", "to": "{path}"}},\n'.encode())
+    INTENDED_COPIES.append(path)
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_voice_orb.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py", "audio_player.py", "core.py"],\n'
+                           b'     "why": "measure speaker levels and bind Pill interrupt clicks to one playback"},\n')
+INTENDED_PATCHES.append(("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
+                                              "streaming.py", "audio_player.py", "core.py"]))
 # 2026-11-27 (FELIX #2095): audio-device calls get a deadline; a stuck voice server exits.
 INTENDED_STEP_LINES.append(b'    {"copy": "audio_deadline.py", "to": "audio_deadline.py"},\n')
 INTENDED_STEP_LINES.append(
@@ -176,6 +189,8 @@ INTENDED_COPIES += ["audio_deadline.py"]
 INTENDED_STEP_LINES.append(b'    {"copy": "turn_stats.py", "to": "turn_stats.py"},\n')
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_turn_stats.py", "targets": ["tools/converse.py", "control_socket.py"], "why": "RECORDING_END carries per-turn numbers and how the recording ended, no audio or text; the status reply carries listening_since for the pill (FELIX #2107); needs turn_stats.py"},\n')
 INTENDED_PATCHES.append(("patch_turn_stats.py", ["tools/converse.py", "control_socket.py"]))
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},\n')
+INTENDED_PATCHES.append(("patch_mic_mute.py", ["tools/converse.py"]))
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_pill_done.py", "targets": ["control_channel.py", "control_socket.py"], "why": "the pill\'s Done in one exchange: skip_forward only while a recording runs, decided under the control state\'s lock (Talos on FELIX #2104); needs voice pill and voice barge"},\n')
 INTENDED_PATCHES.append(("patch_pill_done.py", ["control_channel.py", "control_socket.py"]))
 INTENDED_COPIES += ["turn_stats.py"]
@@ -184,8 +199,11 @@ INTENDED_STEP_LINES.append(b'    {"copy": "conversation_text.py", "to": "convers
 INTENDED_STEP_LINES.append(b'    {"patch": "patch_conversation_text.py", "targets": ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false: no exchanges log, events carry the text\'s length only, no transcription files; default unchanged; needs conversation_text.py"},\n')
 INTENDED_PATCHES.append(("patch_conversation_text.py", ["conversation_logger.py", "core.py", "tools/converse.py", "config.py"]))
 INTENDED_COPIES += ["conversation_text.py"]
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_orb_controls.py", "targets": ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"], "why": "stable Orb chat IDs, temporary handoff leases and recording-scoped Send now"},\n')
+INTENDED_PATCHES.append(("patch_orb_controls.py", ["tools/converse.py", "conch_queue.py", "control_channel.py", "control_socket.py"]))
 # Text edits those additions force on lines that were already there: (now, before).
 INTENDED_EDITS = [
+    (b'    "audio_player.py",\n', b''),
     (b'    "streaming.py",\n    "conch_notify.py",\n    "conch_queue.py",\n    "conch.py",\n    "config.py",\n    "tools/configuration_management.py",\n    "conversation_logger.py"\n', b'    "streaming.py"\n'),
     (b'"why": "MCP tool for switching voice barge-in"},\n', b'"why": "MCP tool for switching voice barge-in"}\n'),
 ]

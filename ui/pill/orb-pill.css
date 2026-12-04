@@ -1,0 +1,279 @@
+/* The same anchor is used by the native compact and wide frames. */
+#pillTheme { display: block; }
+:is(#orbStrip, #orbContext) { display: none; }
+body[data-orb-layout] {
+  --orb-row: 56px;
+  --orb-context-height: 36px;
+  --orb-controls-height: calc(var(--orb-row) + var(--orb-context-height));
+  --orb-surface-inset: 4px;
+  --orb-bar-width: 288px;
+}
+body[data-orb-layout][data-phase=listening] { --orb-bar-width: 244px; }
+body[data-orb-handoff] { --orb-context-height: 64px; }
+body[data-orb-layout] #pillTheme {
+  color-scheme: light dark;
+  --orb-panel-bg: light-dark(#fff, #2a2b30);
+  --orb-panel-border: light-dark(#d1d2d9, #50515a);
+  --orb-panel-hover: light-dark(#eeeff3, #383941);
+  color: var(--spectrum-neutral-content-color-default, var(--t));
+}
+body[data-orb-layout] #card {
+  position: relative; width: 100%; height: 100vh; min-height: var(--orb-row);
+  padding: 0; background: transparent; border: 0;
+}
+body[data-orb-layout] :is(.edge, #tab, .top > :not(#drag), #drag > :not(#orbAction), #more) { display: none; }
+body[data-orb-layout] .top {
+  position: absolute; z-index: 1; left: 0; right: 0; top: 0; height: var(--orb-row);
+  pointer-events: none;
+}
+/* The capsule stays at the Orb; the status and chat controls sit in their own row. */
+body[data-orb-layout] .top::before {
+  content: ""; position: absolute; inset-block: 2px; right: var(--orb-surface-inset);
+  width: min(calc(100% - 2 * var(--orb-surface-inset)), var(--orb-bar-width));
+  border: 1px solid var(--orb-panel-border); border-radius: 28px;
+  background: var(--orb-panel-bg); opacity: 0; transition: opacity 165ms ease;
+}
+body[data-orb-layout][data-orb-reveal=true] .top::before { opacity: 1; }
+body[data-orb-layout][data-orb-side=left] .top::before { left: var(--orb-surface-inset); right: auto; }
+body[data-orb-layout] #drag {
+  position: absolute; top: 0; right: 0;
+  width: var(--orb-row); height: var(--orb-row);
+  justify-content: center; gap: 0; pointer-events: auto;
+}
+body[data-orb-layout][data-orb-side=left] #drag { right: auto; left: 0; }
+body[data-orb-layout] .orb-action { width: 52px; height: 52px; }
+body[data-orb-floating] .orb-action { cursor: grab; }
+body[data-orb-floating] #card[data-dragging] .orb-action { cursor: grabbing; }
+body[data-orb-layout] #card[data-keyboard=true] .orb-action:focus { outline: 2px solid var(--a); outline-offset: 1px; }
+body[data-orb-layout] .orb { width: 48px; height: 48px; border: 0; }
+body[data-orb-layout] .orb-bubble { transform: scale(calc(1 + var(--level) * .15)); }
+/* A clear edge at conversational levels, entirely inside the 56 px compact window. */
+body[data-orb-layout][data-tone=speaking] .orb-bubble {
+  inset: -1px;
+  background: transparent;
+  border: 1px solid #6d48b0;
+  box-shadow: inset 0 0 0 2px #ecddff;
+  transform: scale(calc(1 + var(--level) * .035));
+}
+body[data-orb-layout][data-tone=speaking][data-orb-motion=true] .orb-bubble {
+  opacity: min(1, calc(var(--level) * 2.4));
+}
+body[data-orb-layout] #orbStrip {
+  position: absolute; z-index: 1; top: 0; right: var(--orb-row);
+  width: max(0px, calc(min(100%, var(--orb-bar-width)) - var(--orb-row)));
+  height: var(--orb-row); display: flex;
+  align-items: center; justify-content: center; gap: 4px;
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(4px);
+  transition: opacity 165ms ease, transform 180ms ease, visibility 165ms;
+}
+body[data-orb-layout][data-orb-reveal=true] :is(#orbStrip, #orbContext) {
+  opacity: 1; visibility: visible; pointer-events: auto; transform: none;
+  transition: opacity 165ms ease, transform 180ms ease;
+}
+body[data-orb-layout][data-orb-side=left] #orbStrip {
+  left: var(--orb-row); right: auto;
+}
+body[data-orb-layout][data-orb-reveal=false] :is(#orbStrip, #orbContext) * { pointer-events: none; }
+body[data-orb-layout] :is(sp-action-button, sp-button, sp-picker, sp-switch) { -webkit-app-region: no-drag; }
+body[data-orb-layout] #orbStrip > * { flex: none; }
+body[data-orb-layout] #orbMute { --mod-actionbutton-border-color-default: var(--orb-panel-border); }
+body[data-orb-layout] #orbSettingsToggle {
+  --mod-actionbutton-height: 28px;
+  --mod-actionbutton-min-width: 28px;
+  --mod-actionbutton-icon-size: 18px;
+  margin-inline-start: 4px;
+}
+body[data-orb-layout] #orbContext {
+  position: absolute; z-index: 1; top: var(--orb-row); inset-inline: var(--orb-surface-inset);
+  height: var(--orb-context-height); display: grid; align-content: start;
+  padding-block-start: 3px;
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-3px);
+  transition: opacity 165ms ease, transform 180ms ease, visibility 165ms;
+}
+.orb-context-row {
+  min-height: 28px; display: flex; align-items: center; justify-content: end; gap: 7px;
+  color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); font-size: 12px;
+}
+body[data-orb-layout][data-orb-side=left] .orb-context-row { justify-content: start; }
+#orbStatusActions, #orbHandoff {
+  background: var(--orb-panel-bg); border-radius: 8px;
+  min-width: 0; min-height: 28px; padding: 1px 2px;
+}
+#orbStatusActions { display: flex; align-items: center; gap: 4px; }
+#orbStatus { padding-inline: 5px; }
+#orbHandoff { justify-self: end; margin-block-start: 3px; padding-inline-start: 7px; }
+body[data-orb-layout][data-orb-side=left] #orbHandoff { justify-self: start; }
+#orbStatus, #orbHandoffText, #orbChatName, .orb-chat-label {
+  min-width: 0; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#orbSend, #orbCancelChat { flex: none; }
+#orbSend {
+  --mod-actionbutton-content-color-default: light-dark(#1e498c, #bad1ff);
+  --mod-actionbutton-background-color-default: light-dark(#e8effc, #303e60);
+  --mod-actionbutton-background-color-hover: light-dark(#dbe7fb, #394c75);
+  --mod-actionbutton-border-radius: 7px;
+}
+#orbChatToggle {
+  min-width: 0; max-width: 46%;
+  --mod-actionbutton-height: 30px;
+  --mod-actionbutton-border-radius: 8px;
+  --mod-actionbutton-border-color-default: var(--orb-panel-border);
+  --mod-actionbutton-background-color-default: var(--orb-panel-bg);
+  --mod-actionbutton-background-color-hover: var(--orb-panel-hover);
+}
+#orbChatToggle[aria-expanded=true] { --mod-actionbutton-background-color-default: var(--orb-panel-hover); }
+.orb-chat-trigger { display: flex; align-items: center; gap: 5px; }
+#orbChatCaption, #orbChatEmpty { color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); }
+#orbChatName { font-weight: 600; }
+#orbChatEmpty { margin: 2px 0 4px; font-size: 12px; line-height: 1.4; }
+#orbChatChoices { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+#orbChatChoices:empty { display: none; }
+.orb-chat-choice {
+  width: 100%; overflow: hidden;
+  --spectrum-actionbutton-label-flex-grow: 1;
+  --spectrum-actionbutton-label-text-align: start;
+}
+.orb-chat-content { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.orb-chat-detail { flex: none; color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); }
+.orb-chat-detail:empty { display: none; }
+.orb-chat-choice[aria-current=true] {
+  font-weight: 600;
+  --mod-actionbutton-background-color-default: var(--orb-panel-hover);
+}
+.orb-chat-choice[data-next] { box-shadow: inset 0 0 0 1px var(--orb-panel-border); }
+body[data-orb-layout] #orbSurface {
+  --orb-strip-height: calc(var(--orb-controls-height) - var(--orb-surface-inset) + 3px);
+  position: absolute; top: var(--orb-surface-inset); inset-inline: var(--orb-surface-inset);
+  box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: flex-end;
+  padding-block-start: var(--orb-strip-height);
+  max-block-size: calc(100% - 2 * var(--orb-surface-inset));
+  pointer-events: none;
+}
+body[data-orb-layout][data-orb-side=left] #orbSurface { align-items: flex-start; }
+body[data-orb-layout] .orb-panel {
+  position: relative; z-index: 2; min-block-size: 0; width: min(100%, 266px);
+  display: grid; gap: 7px; padding: 10px;
+  overflow-y: auto; pointer-events: auto;
+  border: 1px solid var(--orb-panel-border); border-radius: 12px;
+  background: var(--orb-panel-bg);
+  --orb-panel-entry: -4px;
+  animation: orb-panel-enter 150ms ease-out 40ms backwards;
+}
+body[data-orb-layout] #orbChats { width: min(100%, 290px); }
+#orbMenu sp-action-button {
+  --spectrum-actionbutton-label-flex-grow: 1;
+  --spectrum-actionbutton-label-text-align: start;
+}
+#orbPttKeys { display: grid; gap: 6px; }
+@keyframes orb-panel-enter {
+  from { opacity: 0; transform: translateY(var(--orb-panel-entry)); }
+  to { opacity: 1; transform: none; }
+}
+body[data-orb-layout][data-orb-above=true] :is(.top, #orbStrip) { top: auto; bottom: 0; }
+body[data-orb-layout][data-orb-above=true] #orbContext { top: auto; bottom: var(--orb-row); align-content: end; padding-block: 0 3px; }
+body[data-orb-layout][data-orb-above=true] #orbSurface {
+  top: auto; bottom: var(--orb-surface-inset);
+  padding-block: 0 var(--orb-strip-height);
+}
+body[data-orb-layout][data-orb-above=true] .orb-panel {
+  --orb-panel-entry: 4px;
+}
+#orbSettings sp-picker { width: 100%; }
+#orbSettings .row sp-picker { flex: 1 1 auto; min-width: 0; }
+#orbSettings .row > :not(sp-picker) { flex: none; }
+#orbPreviewStatus { color: var(--spectrum-neutral-subdued-content-color-default, var(--m)); font-size: 12px; }
+#orbPreviewStatus:empty { display: none; }
+html.windows:has(body[data-orb-layout]) { background: transparent; }
+
+/* Mask the composited face and the moving layers themselves. WebKit can paint
+   an animated child beyond a parent's rounded clip as the Pill resizes. */
+[data-orb-layout] .orb {
+  --orb-circle: radial-gradient(circle closest-side, #000 calc(100% - .4px), transparent 100%);
+  clip-path: circle(50%);
+  -webkit-mask-image: var(--orb-circle);
+  mask-image: var(--orb-circle);
+}
+[data-orb-layout] :is(.orb-pigment, .orb-stars) {
+  -webkit-mask-image: var(--orb-circle);
+  mask-image: var(--orb-circle);
+}
+[data-orb-layout][data-orb-palette=listening] .orb::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  box-shadow: inset 0 0 0 1px #e1d9ff94; pointer-events: none;
+}
+[data-orb-layout] .orb-pigment {
+  inset: 0;
+  transition: opacity 340ms ease;
+}
+/* Keep the approved still; move only the material shown inside the round face. */
+body[data-orb-layout] .orb-pigment:not(.orb-blue) {
+  --orb-art: url(orb-felix.png);
+  --orb-cloud: url(orb-felix-cloud.webp);
+  background: var(--orb-art) center / 100% 100% no-repeat;
+  animation: none;
+}
+/* Idle and between turns use the warm FELIX palette. */
+body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=idle], [data-phase=working]) .orb-pigment:not(.orb-blue) {
+  opacity: 1;
+}
+.orb-blue, .orb-shade { display: none; }
+body[data-orb-layout][data-orb=animated] .orb-blue {
+  --orb-art: url(orb-listening.png);
+  --orb-cloud: url(orb-listening-cloud.webp);
+  display: block;
+  clip-path: circle(50%);
+  background: var(--orb-art) center / 100% 100% no-repeat;
+  animation: none;
+  opacity: 0;
+}
+/* Fixed textures: only transform and opacity change during motion. */
+body[data-orb-layout] .orb-material {
+  position: absolute; inset: 0;
+  background: var(--orb-art) center / 100% 100% no-repeat;
+  opacity: 0; transition: opacity 180ms ease;
+  will-change: transform;
+  animation: orb-material-turn 12s linear infinite paused;
+}
+body[data-orb-layout]:is([data-orb-motion=true], [data-phase=paused]) .orb-material { opacity: 1; }
+body[data-orb-layout][data-orb-motion=true] .orb-material,
+body[data-orb-layout][data-orb-motion=true] .orb-material::after { animation-play-state: running; }
+@keyframes orb-material-turn {
+  from { transform: rotate(0deg) scale(1.07); }
+  to { transform: rotate(360deg) scale(1.07); }
+}
+/* Keep the second texture blurred so it can move the color without duplicating stars. */
+body[data-orb-layout] .orb-material::after {
+  content: ""; position: absolute; inset: 0;
+  background: var(--orb-cloud) center / 100% 100% no-repeat;
+  will-change: transform, opacity;
+  animation: orb-cloud-orbit 9s linear infinite paused, orb-cloud-strength 7s ease-in-out infinite paused;
+}
+@keyframes orb-cloud-orbit {
+  from { transform: rotate(0deg) translateX(4px) rotate(0deg) scale(1.21); }
+  to { transform: rotate(360deg) translateX(4px) rotate(-360deg) scale(1.21); }
+}
+@keyframes orb-cloud-strength {
+  0%, 100% { opacity: .24; }
+  50% { opacity: .46; }
+}
+body[data-orb-layout][data-orb-palette=listening]:is([data-tone=listening], [data-tone=muted]) .orb-blue { opacity: 1; }
+body[data-orb-layout]:not([data-orb-palette=listening]) .orb-stars { display: none; }
+body[data-orb-layout] .orb-shade {
+  display: block; position: absolute; inset: 0; opacity: 0; pointer-events: none;
+  background:
+    radial-gradient(ellipse 65% 40% at 50% 104%, #a2a4be69, transparent 94%),
+    radial-gradient(ellipse 91% 94% at 65% 111%, #282d42 15%, #34374ded 36%, #414557a4 54%, #49475b30 73%, transparent 94%);
+  transition: opacity 360ms cubic-bezier(.24,.65,.3,1);
+}
+body[data-orb-layout][data-mic-muted=true] .orb-shade { opacity: 1; }
+body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) .orb {
+  background: radial-gradient(ellipse at 42% 25%, #9a9db3, #5e627f 46%, #252838 88%);
+}
+body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pigment, .orb-stars) { opacity: 0; }
+@media (prefers-reduced-motion: reduce) {
+  body[data-orb-layout] .orb-material { display: none; }
+  body[data-orb-layout] :is(#orbStrip, #orbContext, .orb-panel, .orb-pigment, .orb-shade),
+  body[data-orb-layout] .top::before { animation: none !important; transition: none; }
+}

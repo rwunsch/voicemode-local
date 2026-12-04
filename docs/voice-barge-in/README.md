@@ -104,6 +104,10 @@ start. On Windows alone, opening the stream took about 50 ms and its first audio
 164 ms (median, n=10). Generation time is the margin: the warm mic helps only as far as
 generating the reply takes longer than the mic's start-up plus the warmup.
 
+For streaming replies, `speaking` starts when the first audio samples are written to the
+output. Reporting it before the request reaches the TTS provider would hide the generation
+phase from the trigger and make it open the microphone cold.
+
 ## macOS: echo cancellation on the built-in speakers
 
 Plain capture on a MacBook's built-in speakers hears the assistant at the level of speech

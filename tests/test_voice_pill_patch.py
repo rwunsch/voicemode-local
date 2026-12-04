@@ -9,6 +9,7 @@ test is the real patched text; only its collaborators are fake.
 import ast
 import asyncio
 import importlib.util
+import io
 import logging
 import os
 import shutil
@@ -75,8 +76,12 @@ def work(tmp_path_factory):
         _patch("patch_voice_barge.py", d / f)
     for f in PILL_FILES:
         _patch("patch_voice_pill.py", d / f)
+    _patch("patch_streaming_live_playback.py", d / "streaming.py")
+    _patch("patch_mic_mute.py", d / "converse.py")
     for f in ("control_channel.py", "control_socket.py"):
         _patch("patch_pill_done.py", d / f)   # manifest order: after the pill and barge patches
+    for f in ("converse.py", "control_channel.py", "control_socket.py"):
+        _patch("patch_orb_controls.py", d / f)
     return d
 
 
@@ -178,20 +183,66 @@ def test_streaming_players_report_speaking(work, st, control, func):
 
     async def inner(*a, **k):
         seen.append((state.is_speaking, a, k))
+        ns["_voice_pill_stream_started"]()
+        assert state.is_speaking
         if k.get("boom"):
             raise RuntimeError("stream died")
         return True, "metrics"
 
     ns = _base_ns(st)
     ns.update(get_control_state=lambda: state, StreamMetrics=object, **{f"{func}_inner": inner})
-    _lift(work, "streaming.py", [func], ns)
+    _lift(work, "streaming.py", ["_voice_pill_stream_started", func], ns)
 
     assert asyncio.run(ns[func]("text", 1, x=2)) == (True, "metrics")
-    assert seen == [(True, ("text", 1), {"x": 2})]
+    assert seen == [(False, ("text", 1), {"x": 2})]
     assert state.is_speaking is False
     with pytest.raises(RuntimeError):
         asyncio.run(ns[func]("text", boom=True))
     assert state.is_speaking is False
+
+
+def test_pcm_stream_can_warm_the_interrupt_mic_before_its_first_chunk(work, st, control):
+    state = control.ControlState()
+    events = []
+
+    class Stream:
+        def start(self):
+            assert not state.is_speaking  # opening the device isn't playback
+
+        def write(self, samples):
+            assert len(samples) > 0
+            events.append("played")
+            assert state.is_speaking
+            assert state.request_barge_in()
+
+        def close(self):
+            events.append("closed")
+
+    class Response:
+        async def iter_bytes(self, **kwargs):
+            events.append("generating")
+            assert not state.is_speaking
+            assert not state.request_barge_in()
+            yield b"\x01\x00" * 128
+            yield b"\x01\x00" * 128  # the cut stops before this chunk is written
+
+    @asynccontextmanager
+    async def create(**kwargs):
+        yield Response()
+
+    client = types.SimpleNamespace(audio=types.SimpleNamespace(speech=types.SimpleNamespace(
+        with_streaming_response=types.SimpleNamespace(create=create))))
+    ns = _base_ns(st)
+    ns.update(get_control_state=lambda: state, StreamMetrics=types.SimpleNamespace,
+              Path=Path, io=io, SAMPLE_RATE=24000, STREAM_CHUNK_SIZE=4096,
+              sd=types.SimpleNamespace(OutputStream=lambda **kwargs: Stream()),
+              get_event_logger=lambda: None, _abort_stream=lambda stream: events.append("cut"))
+    _lift(work, "streaming.py", ["_voice_pill_stream_started", "stream_pcm_audio", "stream_pcm_audio_inner"], ns)
+
+    ok, metrics = asyncio.run(ns["stream_pcm_audio"]("hello", client, {}))
+    assert ok and metrics.transport_interrupted
+    assert events == ["generating", "played", "cut", "closed"]
+    assert not state.is_speaking
 
 
 def _reaches(tree, start):
@@ -290,7 +341,7 @@ def test_is_paused_reads_false_when_the_base_is_unusable(st, tmp_path):
 
 def test_enter_runs_before_the_conch_and_replaces_voice(work):
     src = ast.unparse(_named(_tree(work, "converse.py"), "_converse_core"))
-    enter = src.index("_voice_pill_enter(voice)")
+    enter = src.index("_voice_pill_enter(voice, session_id)")
     replace = src.index("voice = _voice_pill_voice(voice)")
     assert enter < replace < src.index("resolved_voice =") < src.index("conch.try_acquire()")
 
@@ -476,6 +527,49 @@ def test_flagged_recording_is_discarded_even_after_a_quick_resume(work, st, cont
     assert rec.stt == [[9]]
 
 
+def test_mute_keeps_the_mic_closed_and_discards_even_a_fast_toggle(work, st, control, monkeypatch):
+    state = control.ControlState()
+    takes = [np.array([1]), np.array([9])]
+    opened = []
+
+    def record(*_):
+        opened.append(st.mic_muted())
+        audio = takes.pop(0)
+        if takes:
+            st.set_mic_muted(True)
+            st.set_mic_muted(False)  # released before the executor returns the samples
+        return audio, True
+
+    ns, rec = _listen_ns(work, st, control, monkeypatch, record)
+    st.set_mic_muted(True)
+    release = threading.Timer(0.18, st.set_mic_muted, (False,))
+    release.start()
+    try:
+        result = _listen(ns, state)
+    finally:
+        release.join()
+    assert opened == [False, False]
+    assert rec.stt == [[9]]
+    assert result.outcome == "answered"
+
+
+def test_stop_while_muted_completes_without_opening_mic(work, st, control, monkeypatch):
+    state = control.ControlState()
+    st.set_mic_muted(True)
+
+    def record(*_):
+        pytest.fail("a muted, stopped turn must not open the mic")
+
+    ns, rec = _listen_ns(work, st, control, monkeypatch, record)
+    stop = threading.Timer(0.12, state.request_stop)
+    stop.start()
+    try:
+        result = _listen(ns, state)
+    finally:
+        stop.join()
+    assert result.outcome == "stopped" and rec.stt == []
+
+
 def test_stop_during_pause_ends_the_listen(work, st, control, monkeypatch):
     state = control.ControlState()
 
@@ -567,6 +661,19 @@ def test_fixed_duration_recording_under_pause_never_reaches_stt(work, st, contro
     assert rec.stt == [[2, 2]]  # only the take after resume
     assert result.outcome == "answered"
     assert sd.stopped == 1  # the mic was closed at once
+
+
+def test_mute_closes_a_running_fixed_duration_mic(work, st, control, monkeypatch):
+    class MuteOnPoll(_FakeRec):
+        def _pause_then_resume(self):
+            self.st.set_mic_muted(True)
+            threading.Timer(0.18, self.st.set_mic_muted, (False,)).start()
+
+    state = control.ControlState()
+    sd = MuteOnPoll(st)
+    ns, rec = _fixed_ns(work, st, control, monkeypatch, sd, state)
+    assert _listen(ns, state).outcome == "answered"
+    assert sd.stopped == 1 and rec.stt == [[2, 2]]
 
 
 def test_pause_closes_the_fixed_duration_mic(work, st, control, monkeypatch):
@@ -766,3 +873,19 @@ def test_socket_status_and_commands_are_unchanged(work, control):
     assert answer(me, '{"command": "status", "request_id": 3}', _Conn()) is True and seen == [3]
     assert answer(me, '{"command": "skip_forward"}', _Conn()) is False
     assert answer(me, "not json", _Conn()) is False
+
+
+@pytest.mark.parametrize("recording, applied", [(9.0, False), (10.0, True), (None, False)])
+def test_send_now_only_ends_the_same_recording(work, control, monkeypatch, recording, applied):
+    import json
+    pkg = types.ModuleType("voice_mode")
+    pkg.turn_stats = types.SimpleNamespace(listening_since=lambda: 10.0)
+    monkeypatch.setitem(sys.modules, "voice_mode", pkg)
+    state = control.ControlState()
+    state.set_listening(True)
+    answer = _socket_answer(work)
+    conn = _Conn()
+    server = types.SimpleNamespace(_state=state)
+    assert answer(server, json.dumps({"command": "vml_send_recording", "recording": recording}), conn)
+    assert json.loads(conn.sent)["applied"] is applied
+    assert state.snapshot().is_skip_forward is applied

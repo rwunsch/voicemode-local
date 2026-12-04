@@ -402,7 +402,7 @@ def register_session(pid: int, label: str, voice: str | None, base=None) -> None
 
 
 def touch_session(pid: int, voice: str | None = None, base=None,
-                  label: str | None = None) -> None:
+                  label: str | None = None, *, session_id: str | None = None) -> None:
     path = _session_path(pid, base)
     s = _read_json(path)
     if not s:
@@ -412,15 +412,23 @@ def touch_session(pid: int, voice: str | None = None, base=None,
         s["voice"] = voice
     if label is not None:
         s["label"] = label
+    if session_id:
+        s["session_id"] = session_id
+    else:
+        s.pop("session_id", None)
     _write_json(path, s)
 
 
-def mark_stopped(pid: int, stopped: bool, base=None) -> None:
-    """A stopped session stays listed: the pill closes only when its server exits."""
+def mark_stopped(pid: int, stopped: bool, base=None, *, hide=False) -> None:
+    """Keep the session listed; End voice may also hide its Pill until the next turn."""
     path = _session_path(pid, base)
     s = _read_json(path)
     if s:
         s["stopped"] = stopped
+        if stopped and hide:
+            s["hide_after_end"] = True
+        elif not stopped:
+            s.pop("hide_after_end", None)
         _write_json(path, s)
 
 
@@ -452,8 +460,10 @@ def live_sessions(base=None) -> list[dict]:
                 _unlink(_barge_told_path(pid, base))
                 _unlink(_helpers_told_path(pid, base))
             continue
-        out.append({k: s.get(k) for k in
-                    ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")})
+        row = {k: s.get(k) for k in ("pid", "label", "voice", "started_at", "last_voice_at", "stopped")}
+        if s.get("hide_after_end"):
+            row["hide_after_end"] = True
+        out.append(row)
     return out
 
 
@@ -548,6 +558,49 @@ def is_paused(base=None) -> bool:
 async def wait_while_paused(until=None, poll: float = 0.25, base=None) -> None:
     """Sleep until resume, or until the optional until() says to stop waiting."""
     while is_paused(base) and not (until is not None and until()):
+        await asyncio.sleep(poll)
+
+
+def mic_mute_state(base=None) -> tuple[bool, int]:
+    """Mute only VoiceMode's input. The revision invalidates audio captured across a toggle."""
+    value, status = _read_json_state(_base(base) / "mic-mute.json")
+    if status == "missing":
+        return False, 0
+    if status != "ok" or type(value.get("on")) is not bool or type(value.get("revision")) is not int:
+        return True, -1  # don't reopen a microphone when a saved mute cannot be read
+    return value["on"], value["revision"]
+
+
+def set_mic_muted(on: bool, base=None) -> None:
+    root = _base(base)
+    before, revision = mic_mute_state(root)
+    if before != on or revision < 0:
+        _write_json(root / "mic-mute.json", {"on": on, "revision": time.time_ns()})
+    if on:
+        _unlink(root / "barge_preroll.bin")
+
+
+def mic_muted(base=None) -> bool:
+    return mic_mute_state(base)[0]
+
+
+MIC_MUTED_NOTE = "Microphone muted in the voice pill."
+
+
+def mute_control(action: str = "status", base=None) -> str:
+    """Shared status and recovery for the pill, MCP tool and CLI."""
+    if action not in ("status", "on", "off"):
+        raise ValueError("Use mute status, on or off.")
+    if action != "status":
+        set_mic_muted(action == "on", base)
+    on, revision = mic_mute_state(base)
+    if revision < 0:
+        return f"{MIC_MUTED_NOTE} The saved mute setting is unreadable or invalid; input stays closed."
+    return MIC_MUTED_NOTE if on else "VoiceMode microphone is unmuted."
+
+
+async def wait_for_mic(until, poll: float = 0.08, base=None) -> None:
+    while (mic_muted(base) or is_paused(base)) and not until():
         await asyncio.sleep(poll)
 
 
@@ -924,7 +977,7 @@ def _default_autostart():
     return pill_autostart.ensure
 
 
-async def enter(pid: int, label: str, voice: str | None, base=None) -> str | None:
+async def enter(pid: int, label: str, voice: str | None, base=None, *, session_id: str | None = None) -> str | None:
     """Runs before the conch is taken: a waiting session must not hold the floor.
 
     Returns a message for the agent if this session was stopped, else None.
@@ -937,7 +990,7 @@ async def enter(pid: int, label: str, voice: str | None, base=None) -> str | Non
         if not any(s["pid"] != pid for s in live_sessions(base)):
             set_pill_closed(False, base)
         register_session(pid, label, voice, base)
-    touch_session(pid, voice, base, label=label)
+    touch_session(pid, voice, base, label=label, session_id=session_id)
     hook = autostart_hook if autostart_hook is not None else _default_autostart()
     if hook is not None:
         # On its own thread: the hook waits for a middle process (POSIX detach), and this is
@@ -1152,27 +1205,32 @@ def _status(path: Path) -> dict:
     return reply if isinstance(reply, dict) else {}
 
 
-def request_done(path: Path):
+def request_done(path: Path, *, recording=None):
     """The pill's Done in one exchange (Talos on FELIX #2104): True if the server applied it,
     False if it refused (no recording running, or speaking), None if this server has no
     vml_done (older voice server: no reply), so the caller falls back to the old check."""
     if not _use_pipe() and not path.exists():
         return False
     try:
-        reply = _exchange(path, {"command": "vml_done"}, want_reply=True)
+        payload = {"command": "vml_done"} if recording is None else {
+            "command": "vml_send_recording", "recording": recording}
+        reply = _exchange(path, payload, want_reply=True)
     except (OSError, ValueError):
         return None
-    if isinstance(reply, dict) and reply.get("action") == "vml_done":
+    if isinstance(reply, dict) and reply.get("action") == payload["command"]:
         return bool(reply.get("applied"))
     return None
 
 
-def send_control(path: Path, command: str) -> bool:
+def send_control(path: Path, command: str, *, message: str | None = None) -> bool:
     """Fire-and-forget control command. True if it was delivered to a live socket."""
     if not _use_pipe() and not path.exists():
         return False
     try:
-        _exchange(path, {"command": command}, want_reply=False)
+        payload = {"command": command}
+        if message is not None:
+            payload["message"] = message
+        _exchange(path, payload, want_reply=False)
     except OSError:
         return False
     return True

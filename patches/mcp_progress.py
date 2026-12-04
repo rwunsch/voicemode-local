@@ -33,13 +33,23 @@ def _context():
     return get_context()
 
 
+def _message():
+    try:
+        from . import voice_pill_state
+        if voice_pill_state.mic_muted():
+            return voice_pill_state.MIC_MUTED_NOTE
+    except ImportError:  # standalone heartbeat probe, without an installed Pill
+        pass
+    return MESSAGE
+
+
 async def _beat(ctx, interval: float) -> None:
     n = 0
     while True:
         await asyncio.sleep(interval)
         n += 1
         try:
-            await ctx.report_progress(progress=n, message=MESSAGE)
+            await ctx.report_progress(progress=n, message=_message())
         except Exception:  # noqa: BLE001 - a lost client must not end the call
             logger.debug("progress not sent", exc_info=True)
 
