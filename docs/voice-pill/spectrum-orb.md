@@ -13,15 +13,15 @@ and drop it at the desired height. On Windows, the Settings menu also offers the
 The classic appearance remains available
 through the existing `VOICEMODE_PILL_APPEARANCE=classic` setting.
 
-The strip shows the current voice status and the chat name from VoiceMode's
+The row below the strip shows the current voice status and the chat name from VoiceMode's
 session state. The chat name opens a separate chooser for registered VoiceMode
-sessions and current queue entries. The **Voice chats** chooser stays available
+sessions and current queue entries. The **Voice-Chats** chooser stays available
 when empty and explains how to connect a chat. A selection made during a turn is shown as
-**Next** and can be cancelled until the handoff starts. The chooser only calls a
-chat **Active** after VoiceMode confirms it has the channel. An idle chat needs
+**Danach** and can be cancelled until the handoff starts. The chooser only calls a
+chat **Aktiv** after VoiceMode confirms it has the channel. An idle chat needs
 a supported session waker to take the channel; waiting chats can take it directly.
 
-Automatic end-of-speech stays the default. **Send now** only appears when the
+Automatic end-of-speech stays the default. **Jetzt senden** only appears when the
 server supports the action and reports a long recording (`VOICEMODE_PILL_STILL_LISTENING_S`,
 30 seconds by default). It sends that recording for transcription and keeps the conversation
 going. It is disabled once sent. Classic retains its existing Done control.

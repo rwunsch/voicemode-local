@@ -86,23 +86,23 @@
       var chats = data.chats || {}, rows = model.connected && Array.isArray(chats.choices) ? chats.choices : [];
       var current = rows.find(function (row) { return row.id === chats.current; });
       var label = current ? current.label : model.connected && data.floor && data.floor.label || "";
-      chatToggle.setAttribute("aria-label", label ? "Switch voice chat, current: " + label : "Voice chats");
-      chatToggle.title = label ? "Switch voice chat: " + label : "Voice chats";
-      setText($("orbChatCaption"), label ? "Chat" : "Voice chats");
+      chatToggle.setAttribute("aria-label", label ? "Chat wechseln, aktiv: " + label : "Voice-Chats");
+      chatToggle.title = label ? "Chat wechseln: " + label : "Voice-Chats";
+      setText($("orbChatCaption"), label ? "Chat" : "Voice-Chats");
       setText($("orbChatName"), label);
       $("orbChatName").hidden = !label;
       chatEmpty.hidden = rows.length > 0;
-      setText(chatEmpty, !model.connected ? "The voice server is disconnected."
-        : !data.chats ? "Chat switching requires an up-to-date VoiceMode Pill."
-        : label ? "This chat is connected without a switchable session ID."
-        : "No voice chats are connected. Start a voice session in a chat and it will appear here.");
+      setText(chatEmpty, !model.connected ? "Keine Verbindung zum Sprachdienst."
+        : !data.chats ? "Chatwechsel erfordert eine aktuelle VoiceMode-Pill."
+        : label ? "Dieser Voice-Chat unterstützt noch keinen Wechsel."
+        : "Keine Voice-Chats verbunden. Starte eine Sprachsession in einem Chat, damit er hier erscheint.");
       var handoff = model.connected && data.chat_handoff;
       var pending = handoff && handoff.state === "pending", switching = handoff && handoff.state === "switching";
       handoffRow.hidden = !handoff;
       body.toggleAttribute("data-orb-handoff", !!handoff);
       cancelChat.hidden = !pending;
       if (handoff) {
-        var prefix = pending ? "Next: " : switching ? "Switching to " : handoff.state === "no_answer" ? "No answer from " : "Unavailable: ";
+        var prefix = pending ? "Danach: " : switching ? "Wechsel zu " : handoff.state === "no_answer" ? "Keine Antwort von " : "Nicht verfügbar: ";
         setText($("orbHandoffText"), prefix + handoff.label);
         $("orbHandoffText").title = prefix + handoff.label;
       }
@@ -112,11 +112,14 @@
       if (sentRecording !== recordingKey) sentRecording = null;
       sendNow.hidden = !recording;
       sendNow.disabled = !recording || !!sentRecording || !!mutePending;
-      setText(sendNow, sentRecording ? "Sending…" : "Send now");
-      var status = model.phase === "listening" && data.still_listening ? "Still listening"
-        : model.phase === "working" && data.turn_in_progress ? "Processing…" : model.stateText || model.label;
-      setText($("orbStatus"), status);
-      $("orbStatus").title = status;
+      setText(sendNow, sentRecording ? "Wird gesendet …" : "Jetzt senden");
+      var statusNode = $("orbStatus"), processing = model.phase === "working" && data.turn_in_progress;
+      var listening = model.phase === "listening";
+      var status = listening ? (data.still_listening ? "Hört noch zu" : "Hört zu")
+        : processing ? "Verarbeitet …" : model.stateText || model.label;
+      setText(statusNode, status);
+      statusNode.title = status;
+      statusNode.lang = listening || processing ? "de" : "en";
       if (panel !== "chats") return;
       var focus = Array.from(chatChoices.children).find(function (el) { return el.matches(":focus-within"); });
       var key = JSON.stringify([rows, chats.active, handoff && handoff.id, pending, switching]);
@@ -126,14 +129,15 @@
         var button = document.createElement("sp-action-button"), content = document.createElement("span"), name = document.createElement("span");
         var detail = document.createElement("span"), activeChat = row.id === chats.active;
         var duplicate = rows.some(function (other) { return other.id !== row.id && other.label === row.label; });
-        var status = activeChat ? "Active" : (pending || switching) && handoff.id === row.id ? "Next"
-          : row.waiting ? "Waiting" : "";
+        var status = activeChat ? "Aktiv" : (pending || switching) && handoff.id === row.id ? "Als Nächstes"
+          : row.waiting ? "Wartet" : "";
         button.className = "orb-chat-choice";
         button.setAttribute("size", "s");
         button.setAttribute("quiet", "");
         button.dataset.chat = row.id;
         button.disabled = !!switching && !activeChat;
         if (activeChat) button.setAttribute("aria-current", "true");
+        button.toggleAttribute("data-next", (pending || switching) && handoff.id === row.id);
         name.className = "orb-chat-label";
         name.textContent = duplicate ? row.label + " · " + row.id.slice(0, 8) : row.label;
         detail.className = "orb-chat-detail";
@@ -185,7 +189,8 @@
       muted = !!(data && data.mic_muted);
       body.dataset.micMuted = String(muted);
       if (mutePending && (mutePending.on === muted || Date.now() >= mutePending.until || !vm.connected)) mutePending = null;
-      setText(mute, muted ? "Unmute mic" : "Mute mic");
+      setText(mute, muted ? "Unmute" : "Mute");
+      mute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
       mute.toggleAttribute("selected", muted);
       mute.disabled = !vm.connected || typeof data.mic_muted !== "boolean" || !!mutePending;
       var actions = vm.orbControls;
@@ -212,8 +217,17 @@
         $("orbBarge").checked = $("barge").getAttribute("aria-checked") === "true";
         $("orbBarge").disabled = !vm.barge.enabled;
         $("orbBarge").hidden = !vm.barge.visible;
+        $("orbBargeCount").hidden = !vm.barge.visible;
+        setText($("orbBargeCount"), vm.barge.countText);
         $("orbBeeps").checked = vm.beeps.on;
         $("orbBeeps").disabled = !vm.connected;
+      }
+      if (panel === "keyboard") {
+        var shortcuts = $("orbPttKeys"), source = $("keys");
+        shortcuts.hidden = !source.childElementCount;
+        if (shortcuts.textContent !== source.textContent) {
+          shortcuts.replaceChildren.apply(shortcuts, Array.from(source.children, function (key) { return key.cloneNode(true); }));
+        }
       }
       updateContext(vm, data);
       showRegion();
@@ -290,7 +304,7 @@
       updateContext(vm, snapshot);
     });
     $("orbOpenSettings").addEventListener("click", function () { openedPanel("settings"); });
-    $("orbSettingsDone").addEventListener("click", backToOrb);
+    $("orbSettingsDone").addEventListener("click", function () { openedPanel("menu"); });
     pause.addEventListener("click", function () { if (!pause.disabled) send({ cmd: vm.orbControls.pause.cmd }); });
     $("orbDock").addEventListener("click", function () {
       panel = ""; save({ orbDocked: ui && ui.orbDocked === false });
@@ -307,7 +321,7 @@
       openedPanel("keyboard");
       send({ window: { keyboard: true } });
     });
-    $("orbKeyboardDone").addEventListener("click", releaseKeyboard);
+    $("orbKeyboardDone").addEventListener("click", function () { openedPanel("menu"); });
     $("orbPreview").addEventListener("click", function () { $("preview").click(); });
     $("orbBarge").addEventListener("change", function () { $("barge").click(); });
     $("orbBeeps").addEventListener("change", function () { $("beeps").click(); });
