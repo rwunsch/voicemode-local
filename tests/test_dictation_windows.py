@@ -221,6 +221,56 @@ def test_stop_during_a_hold_ends_the_loop_without_a_release():
     assert api.registered == {}
 
 
+def _run_on_worker(api):
+    """register + loop on one worker thread, as on Windows; True if the loop ended in time."""
+    def worker():
+        assert dw.register(parse("ctrl+alt+space"), api=api) == ""
+        dw.loop(lambda: None, lambda: None, api=api)
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+    t.join(WAIT)
+    if t.is_alive():
+        api.quit.set()  # free the worker so the test run does not hang
+        return False
+    return True
+
+
+def test_a_stop_before_register_still_ends_the_loop():
+    """Task 5 shutting down while the worker is still starting: the stop must not be lost."""
+    api = FakeApi()
+    dw.stop(api=api)  # nothing registered yet: no thread to post to
+    assert _run_on_worker(api)
+
+
+class StopDuringRegisterApi(FakeApi):
+    """A stop() arrives while register() records the thread (its first thread_id call).
+    Posting works only once the thread has a queue, as on Windows."""
+
+    def __init__(self):
+        super().__init__()
+        self.queue = False
+        self.calls = 0
+
+    def thread_id(self):
+        self.calls += 1
+        if self.calls == 1:
+            dw.stop(api=self)
+        return super().thread_id()
+
+    def ensure_queue(self):
+        self.queue = True
+
+    def post_quit(self, tid):
+        if not self.queue:
+            return False  # PostThreadMessageW fails: no queue yet
+        return super().post_quit(tid)
+
+
+def test_a_stop_during_register_still_ends_the_loop():
+    assert _run_on_worker(StopDuringRegisterApi())
+
+
 def test_loop_needs_register_first():
     with pytest.raises(RuntimeError):
         dw.loop(lambda: None, lambda: None, api=FakeApi())

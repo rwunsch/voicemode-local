@@ -209,9 +209,11 @@ def register(hk: Hotkey, api=None) -> str:
     code = api.register(HOTKEY_ID, mods_for(hk), vk_for(hk.key))
     if code:
         return reason(hk, code)
-    _state.hk, _state.thread, _state.api = hk, api.thread_id(), api
-    _state.stopping.clear()
+    # The queue first, so a stop() that sees the thread id can post to it. The stop flag is
+    # never cleared here: a stop() before or during register() must still end loop(), which
+    # checks the flag before it waits.
     api.ensure_queue()
+    _state.hk, _state.thread, _state.api = hk, api.thread_id(), api
     return ""
 
 
@@ -252,7 +254,10 @@ def loop(on_press, on_release, api=None, sleep=time.sleep) -> None:
 
 
 def stop(api=None) -> None:
-    """End loop() from any thread. Before loop() starts, it ends at once when it does."""
+    """End loop() from any thread. Before or during register(), loop() ends at once when it
+    starts. A stop is final for the process: a later loop() also ends at once (one run per
+    process; tests start over with _reset()). The flag is set before the thread id is read, so
+    either loop() sees the flag or this call sees the thread and posts WM_QUIT to it."""
     state = _state
     state.stopping.set()
     if state.thread is not None:
