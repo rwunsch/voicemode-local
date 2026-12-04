@@ -842,7 +842,7 @@ def _upstream_loader():
     # patch_env_file_encoding, ...) add to a patched install's config.py.
     funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
              and (n.name in ("find_voicemode_env_files", "load_voicemode_env")
-                  or n.name.startswith("_vml_"))]
+                  or n.name.startswith("_vml_"))]  # our helpers (env allowlist, UTF-8 read)
     consts = [n for n in tree.body if isinstance(n, ast.Assign)
               and all(isinstance(t, ast.Name) and t.id.startswith("_VML_") for t in n.targets)]
     names = {n.name for n in funcs}
