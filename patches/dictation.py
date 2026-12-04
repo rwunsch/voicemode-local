@@ -1,0 +1,414 @@
+"""The dictation turn: hold the shortcut, speak, let go; the words are typed at the cursor.
+
+One `Dictation` object owns the turn. Everything it touches comes in as a parameter, so the
+same class serves Windows now and the Mac later, and the tests drive it with fakes:
+
+- ``mic()``: a context manager whose value is an iterable of int16 blocks. It must yield at
+  least every 0.1 s while open (an empty block is fine), so a release is seen at once.
+- ``recognise(audio) -> str``: the local speech server, or None when there is none.
+- ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)``.
+- ``voice_state() -> "free" | "listening" | "muted"``.
+- ``show()``: brings up the Pill. Its errors are logged by name only.
+- ``clock()``: monotonic seconds; ``sleep(s)``: the wait between polls.
+
+``press()`` returns at once; the turn runs on its own thread. ``release()`` only signals.
+A press while a turn listens or writes is ignored, and so is a release with no turn.
+
+Nothing dictated is stored or logged: the log holds times, lengths, counts and result codes.
+"""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import threading
+import time
+import urllib.parse
+import urllib.request
+import uuid
+import wave
+
+import numpy as np
+
+try:
+    from .dictation_core import MAX_S, RATE, Preview, heard, typed
+except ImportError:  # loaded on its own (tests, a script): dictation_core.py is beside this file
+    from dictation_core import MAX_S, RATE, Preview, heard, typed
+
+log = logging.getLogger("voice_mode.dictation")
+
+TAIL_S = 0.3              # keep recording this long after the release: the last word
+KEYS_WAIT_S = 3.0         # wait this long for Ctrl, Alt, Shift or Win to be let go
+CLEAR_S = 1.5             # the result stays in status this long, then status is idle again
+FINAL_TIMEOUT_S = 60.0    # the final recognition gives up after this
+PREVIEW_TIMEOUT_S = 10.0  # a live-words request gives up after this
+POLL_S = 0.02             # how often waits look again
+MAX_SAMPLES = int(MAX_S * RATE)
+
+VOICE_LISTENING = "Voice is listening"
+MIC_PAUSED = "Microphone is paused"
+NOTHING_HEARD = "Nothing heard"
+KEYS_HELD = "Not written: let go of all keys"
+NO_MIC = "No microphone"
+STT_FAILED = "Speech recognition did not answer"
+NO_LOCAL_STT = "No local speech recognition"
+NOT_WRITTEN = "Not written"          # the system refused the typing (not named in the brief)
+FAILED = "Dictation failed"          # an unexpected error (not named in the brief)
+
+LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+
+
+class _Recording:
+    """The audio of one turn, in memory only, capped at MAX_S."""
+
+    def __init__(self):
+        self._parts = []
+        self._n = 0
+        self._peak = 0
+        self._lock = threading.Lock()
+        self.fresh = threading.Event()  # set when a block arrives: the live words look again
+
+    def add(self, block) -> bool:
+        """Add a block; True when the recording is full."""
+        a = np.asarray(block, dtype=np.int16).reshape(-1)
+        with self._lock:
+            room = MAX_SAMPLES - self._n
+            if len(a) > room:
+                a = a[:room]
+            if len(a):
+                self._parts.append(a.copy())
+                self._n += len(a)
+                self._peak = max(self._peak, int(np.abs(a.astype(np.int32)).max()))
+            full = self._n >= MAX_SAMPLES
+        if len(a):
+            self.fresh.set()
+        return full
+
+    def size(self):
+        with self._lock:
+            return self._n, self._peak
+
+    def audio(self) -> np.ndarray:
+        with self._lock:
+            parts = list(self._parts)
+        return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+
+
+class Dictation:
+    def __init__(self, mic, recognise, keyboard, voice_state, show, clock=time.monotonic,
+                 sleep=time.sleep, on_change=None):
+        self._mic = mic
+        self._recognise = recognise
+        self._keyboard = keyboard
+        self._voice_state = voice_state
+        self._show = show
+        self._clock = clock
+        self._sleep = sleep
+        self._on_change = on_change  # called with each new status, under the lock: keep it quick
+        self._lock = threading.Lock()
+        self._status = {"state": "idle", "text": "", "message": "", "seq": 0}
+        self._turn = 0
+        self._active = False
+        self._released = threading.Event()
+        self._closed = threading.Event()
+
+    # -- the public side ---------------------------------------------------------------------
+
+    def press(self) -> None:
+        with self._lock:
+            if self._active or self._closed.is_set():
+                log.debug("dictation: press ignored, a turn is running")
+                return
+            self._active = True
+            self._turn += 1
+            turn = self._turn
+            self._released = released = threading.Event()
+        threading.Thread(target=self._run, args=(turn, released), name="dictation-turn",
+                         daemon=True).start()
+
+    def release(self) -> None:
+        with self._lock:
+            if self._active:
+                self._released.set()
+
+    def status(self) -> dict:
+        with self._lock:
+            return dict(self._status)
+
+    def close(self) -> None:
+        """Stop waiting: a running turn ends at its next look, status clears are dropped."""
+        self._closed.set()
+        with self._lock:
+            self._released.set()
+
+    # -- status ------------------------------------------------------------------------------
+
+    def _change(self, **fields) -> None:
+        """Lock held. Bump seq only when something changed."""
+        new = dict(self._status, **fields)
+        if new == self._status:
+            return
+        new["seq"] = self._status["seq"] + 1
+        self._status = new
+        if self._on_change is not None:
+            try:
+                self._on_change(dict(new))
+            except Exception as exc:
+                log.warning("dictation: status listener failed: %s", type(exc).__name__)
+
+    def _set(self, turn, **fields) -> None:
+        with self._lock:
+            if turn == self._turn:
+                self._change(**fields)
+
+    def _live(self, turn, text) -> None:
+        shown = typed(text).strip()
+        with self._lock:
+            if turn == self._turn and self._status["state"] == "listening":
+                self._change(text=shown)
+
+    def _finish(self, turn, state, text="", message="") -> None:
+        with self._lock:
+            if turn == self._turn:
+                self._change(state=state, text=text, message=message)
+                self._active = False
+
+    # -- the turn ----------------------------------------------------------------------------
+
+    def _run(self, turn, released) -> None:
+        facts = {"result": "error"}
+        try:
+            self._turn_body(turn, released, facts)
+        except Exception as exc:
+            facts["error"] = type(exc).__name__
+            self._finish(turn, "problem", message=FAILED)
+        finally:
+            with self._lock:
+                if turn == self._turn:
+                    self._active = False
+            _log_turn(facts)
+        self._clear_later(turn)
+
+    def _problem(self, turn, facts, code, message) -> None:
+        facts["result"] = code
+        self._finish(turn, "problem", message=message)
+
+    def _turn_body(self, turn, released, facts) -> None:
+        clock = self._clock
+        began = clock()
+        try:
+            self._show()
+        except Exception as exc:
+            log.warning("dictation: show failed: %s", type(exc).__name__)
+        if self._recognise is None:
+            return self._problem(turn, facts, "no_local_stt", NO_LOCAL_STT)
+        try:
+            voice = self._voice_state()
+        except Exception as exc:  # cannot tell: dictation still works
+            log.warning("dictation: voice state unknown: %s", type(exc).__name__)
+            voice = "free"
+        if voice == "listening":
+            return self._problem(turn, facts, "voice_listening", VOICE_LISTENING)
+        if voice == "muted":
+            return self._problem(turn, facts, "mic_paused", MIC_PAUSED)
+        self._set(turn, state="listening", text="", message="")
+
+        rec = _Recording()
+        stop = threading.Event()
+        previews = {"count": 0, "took": []}
+        try:
+            with self._mic() as blocks:
+                opened = clock()
+                facts["mic_ready_s"] = opened - began
+                threading.Thread(target=self._previews, args=(turn, rec, stop, released, previews),
+                                 name="dictation-preview", daemon=True).start()
+                released_at = None
+                for block in blocks:
+                    full = rec.add(block)
+                    now = clock()
+                    if full or now - opened >= MAX_S:
+                        facts["limit"] = True
+                        break
+                    if released_at is None and released.is_set():
+                        released_at = now
+                        self._set(turn, state="writing")
+                    if released_at is not None and now - released_at >= TAIL_S:
+                        break
+        except Exception as exc:
+            facts["error"] = type(exc).__name__
+            return self._problem(turn, facts, "no_mic", NO_MIC)
+        finally:
+            stop.set()
+            rec.fresh.set()
+        if self._closed.is_set():  # shutting down: never type
+            facts["result"] = "closed"
+            return self._finish(turn, "idle")
+        self._set(turn, state="writing")
+        written_from = clock()
+        audio = rec.audio()
+        facts["spoke_s"] = len(audio) / RATE
+        facts["previews"] = previews["count"]
+        if previews["took"]:
+            facts["preview_median_s"] = sorted(previews["took"])[len(previews["took"]) // 2]
+        if not heard(audio):
+            return self._problem(turn, facts, "nothing_heard", NOTHING_HEARD)
+
+        ok, text = self._ask(audio, FINAL_TIMEOUT_S)
+        facts["recognise_s"] = clock() - written_from
+        if not ok:
+            facts["error"] = text
+            return self._problem(turn, facts, "stt_failed", STT_FAILED)
+        out = typed(text)
+        facts["chars"] = len(out)
+        if not out:
+            return self._problem(turn, facts, "nothing_heard", NOTHING_HEARD)
+
+        deadline = clock() + KEYS_WAIT_S
+        while self._keyboard.held():  # typing with Ctrl or Alt down would be a shortcut
+            if clock() >= deadline or self._closed.is_set():
+                return self._problem(turn, facts, "keys_held", KEYS_HELD)
+            self._sleep(POLL_S)
+        try:
+            self._keyboard.type(out)
+        except Exception as exc:
+            facts["error"] = type(exc).__name__
+            return self._problem(turn, facts, "type_failed", NOT_WRITTEN)
+        facts["result"] = "typed"
+        facts["written_after_s"] = clock() - written_from
+        self._finish(turn, "done", text=out.rstrip(" "))
+
+    def _previews(self, turn, rec, stop, released, previews) -> None:
+        """Live words: the recording so far, again and again, one request at a time.
+
+        None starts after the release: its answer would be dropped. The audio is taken before
+        the release is checked, so a request never holds the tail after the release.
+        """
+        pv = Preview()
+        while not stop.is_set():
+            rec.fresh.wait(0.1)
+            rec.fresh.clear()
+            if stop.is_set():
+                return
+            samples, peak = rec.size()
+            if not pv.due(samples, peak, busy=False):
+                continue
+            audio = rec.audio()
+            if released.is_set():
+                return
+            began = self._clock()
+            ok, text = self._ask(audio, PREVIEW_TIMEOUT_S)
+            took = self._clock() - began
+            pv.took(took if ok else max(took, PREVIEW_TIMEOUT_S))
+            previews["count"] += 1
+            previews["took"].append(took)
+            if ok:
+                self._live(turn, text)
+
+    def _ask(self, audio, limit):
+        """(True, text) or (False, error name); gives up after `limit` seconds of the clock.
+
+        The request runs on its own thread, so a server that hangs cannot hold the turn; its
+        late answer is dropped.
+        """
+        deadline = self._clock() + limit
+        box = {}
+        done = threading.Event()
+
+        def call():
+            try:
+                result = self._recognise(audio)
+                box["text"] = result if isinstance(result, str) else ""
+            except Exception as exc:
+                box["error"] = type(exc).__name__
+            finally:
+                done.set()
+        threading.Thread(target=call, name="dictation-recognise", daemon=True).start()
+        while not done.wait(POLL_S):
+            if self._clock() >= deadline or self._closed.is_set():
+                return False, "timeout"
+        if "text" in box:
+            return True, box["text"]
+        return False, box.get("error", "error")
+
+    def _clear_later(self, turn) -> None:
+        """The result and any problem message go after CLEAR_S; a new turn keeps its own."""
+        deadline = self._clock() + CLEAR_S
+        while self._clock() < deadline:
+            if self._closed.is_set():
+                return
+            with self._lock:
+                if turn != self._turn:
+                    return
+            self._sleep(POLL_S)
+        with self._lock:
+            if turn == self._turn and not self._active:
+                self._change(state="idle", text="", message="")
+
+
+def _log_turn(facts) -> None:
+    """One line per turn: result code, times, lengths and counts. Never text."""
+    parts = [f"result={facts.get('result')}"]
+    for key in ("mic_ready_s", "spoke_s", "previews", "preview_median_s", "recognise_s",
+                "written_after_s", "chars", "limit", "error"):
+        if key in facts:
+            value = facts[key]
+            parts.append(f"{key}={value:.2f}" if isinstance(value, float) else f"{key}={value}")
+    log.info("dictation turn: %s", " ".join(parts))
+
+
+# -- the local speech server -------------------------------------------------------------------
+
+def _loopback(url: str) -> bool:
+    try:
+        host = urllib.parse.urlsplit(url.strip()).hostname
+    except ValueError:
+        return False
+    return host in LOOPBACK_HOSTS
+
+
+def speech_url(home=None):
+    """The first entry of VOICEMODE_STT_BASE_URLS on this computer (127.0.0.1, ::1 or
+    localhost), else None. Never a cloud server."""
+    try:
+        from . import voice_pill_state as st
+    except ImportError:
+        import voice_pill_state as st
+    raw = st.setting("VOICEMODE_STT_BASE_URLS", "", home) or ""
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if entry and _loopback(entry):
+            return entry
+    return None
+
+
+def _wav(audio) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(RATE)
+        f.writeframes(np.asarray(audio, dtype=np.int16).reshape(-1).tobytes())
+    return buf.getvalue()
+
+
+def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
+    """recognise(audio) -> str against an OpenAI-style server on this computer, proxies off."""
+    if not _loopback(url):
+        raise ValueError("speech server must be on this computer")
+    base = url.strip().rstrip("/")
+    if not base.endswith("/v1"):
+        base += "/v1"
+    endpoint = base + "/audio/transcriptions"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def recognise(audio) -> str:
+        b = uuid.uuid4().hex
+        head = (f'--{b}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n'
+                f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n'
+                f'Content-Type: audio/wav\r\n\r\n').encode()
+        body = head + _wav(audio) + f"\r\n--{b}--\r\n".encode()
+        req = urllib.request.Request(endpoint, body,
+                                     {"Content-Type": f"multipart/form-data; boundary={b}"})
+        with opener.open(req, timeout=timeout) as r:
+            return " ".join(str(json.loads(r.read().decode("utf-8")).get("text", "")).split())
+    return recognise

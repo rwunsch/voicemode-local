@@ -56,6 +56,7 @@
     {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},
     {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},
     {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},
+    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},
     {"copy": "tts_chunks.py", "to": "tts_chunks.py", "why": "a long reply is spoken in parts, one TTS request each (VOICEMODE_TTS_CHUNK_CHARS, default 300)"},
     {"patch": "patch_tts_chunks.py", "targets": ["simple_failover.py"], "why": "simple_tts_failover speaks a long reply in parts; needs tts_chunks.py"},
     {"patch": "patch_tts_no_double_synthesis.py", "targets": ["core.py", "streaming.py"], "why": "a timed-out local TTS request is not sent again buffered, so the server never generates the same speech twice"},

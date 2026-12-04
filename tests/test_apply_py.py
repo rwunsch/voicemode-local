@@ -141,6 +141,8 @@ INTENDED_COPIES_SINCE_BASELINE: list = [
     "hotkeys.py",
     # dictation (2026-12-04): recording rules and live words
     "dictation_core.py",
+    # dictation (2026-12-04): the dictation turn
+    "dictation.py",
 ]
 
 
