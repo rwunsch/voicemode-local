@@ -143,6 +143,43 @@
       nowMs - lastSeenMs <= 500 && Number.isFinite(level) && level >= 0 && level <= 1 ? level : null;
   }
 
+  // Whether the Orb animates (app.js render; pure so node tests it, review 2026-12-04).
+  // The surface counts as shown when the backend says visible, the native window or the
+  // page is not hidden, and the page has not been dismissed.
+  function orbSurfaceVisible(visible, surfaceVisible, hidden) {
+    return !!(visible && surfaceVisible && !hidden);
+  }
+  // o: {orbEnabled, visible, surfaceVisible, hidden, mode, tone}.
+  function orbMotion(o) {
+    return !!(o.orbEnabled && orbSurfaceVisible(o.visible, o.surfaceVisible, o.hidden) &&
+      o.mode !== "dot" && o.mode !== "tab" && (o.tone === "speaking" || o.tone === "listening"));
+  }
+  // The approved still shows until this reply has produced audio, then the FELIX frames
+  // (felixFrames); a pause keeps them, anything else but speaking resets.
+  function felixStep(prev, orbEnabled, phase, playbackId, level) {
+    var playback = prev.playback, hasSignal = prev.hasSignal;
+    if (orbEnabled && phase === "speaking") {
+      if (playback !== playbackId) hasSignal = false;
+      playback = playbackId;
+      if (level > 0) hasSignal = true;
+    } else if (!orbEnabled || phase !== "paused") {
+      playback = null;
+      hasSignal = false;
+    }
+    return { playback: playback, hasSignal: hasSignal };
+  }
+  // The --level CSS value for an orbLevel result, and when the timer zeroes it (501 ms
+  // after the snapshot came, as orbLevel stops trusting it after 500).
+  function orbLevelCss(level) { return level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8); }
+  function levelResetMs(nowMs, lastSeenMs) { return Math.max(0, 501 - (nowMs - lastSeenMs)); }
+  // The surface after a signal: {native: v} from the wrapper's pillSurfaceVisible, or
+  // {documentHidden: h} from visibilitychange. The last signal wins either way.
+  function surfaceVisibleAfter(current, signal) {
+    if (signal && "native" in signal) return signal.native;
+    if (signal && "documentHidden" in signal) return !signal.documentHidden;
+    return current;
+  }
+
   function viewModel(snapshot, lastSeenMs, nowMs, extra) {
     var connected = !!snapshot && lastSeenMs != null && nowMs - lastSeenMs <= STALE_MS;
     var off = { enabled: false };
@@ -402,6 +439,7 @@
 
   var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
+    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelCss: orbLevelCss, levelResetMs: levelResetMs, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

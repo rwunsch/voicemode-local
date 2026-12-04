@@ -8,7 +8,7 @@
   var lastVisible = false, surfaceVisible = true, levelTimer = null;
   var orbPress = null, orbMoved = false;
   var orbPalette = null;
-  var felixPlayback = null, felixHasSignal = false;
+  var felix = { playback: null, hasSignal: false };   // model.js felixStep
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
@@ -98,8 +98,8 @@
     if (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening") orbPalette = vm.indicator.tone;
     else if (vm.phase !== "paused") orbPalette = null;
     document.body.dataset.orbPalette = orbPalette || "";
-    document.body.dataset.orbMotion = String(orbEnabled && lastVisible && surfaceVisible && !hidden &&
-      vm.mode !== "dot" && vm.mode !== "tab" && (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening"));
+    document.body.dataset.orbMotion = String(M.orbMotion({ orbEnabled: orbEnabled, visible: lastVisible,
+      surfaceVisible: surfaceVisible, hidden: hidden, mode: vm.mode, tone: vm.indicator.tone }));
     var interruptible = vm.phase === "speaking" && snapshot && snapshot.playback_id;
     var orbText = interruptible ? (snapshot.mic_muted ? "Interrupt speech" : "Interrupt speech and listen") : "Toggle voice controls";
     var orbState = [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": ");
@@ -118,20 +118,13 @@
     var level = orbEnabled && document.body.dataset.orbMotion === "true" ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
     // Keep the approved still until this reply has actually produced audio.
-    if (orbEnabled && vm.phase === "speaking") {
-      if (felixPlayback !== snapshot.playback_id) felixHasSignal = false;
-      felixPlayback = snapshot.playback_id;
-      if (level > 0) felixHasSignal = true;
-    } else if (!orbEnabled || vm.phase !== "paused") {
-      felixPlayback = null;
-      felixHasSignal = false;
-    }
-    document.body.dataset.felixFrames = String(felixHasSignal);
-    orbBubble.style.setProperty("--level", level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8));
+    felix = M.felixStep(felix, orbEnabled, vm.phase, vm.phase === "speaking" ? snapshot.playback_id : null, level);
+    document.body.dataset.felixFrames = String(felix.hasSignal);
+    orbBubble.style.setProperty("--level", M.orbLevelCss(level));
     if (level !== null) levelTimer = setTimeout(function () {
       orbBubble.style.setProperty("--level", 0);
       levelTimer = null;
-    }, Math.max(0, 501 - (Date.now() - lastSeen)));
+    }, M.levelResetMs(Date.now(), lastSeen));
     $("orb").setAttribute("aria-label", [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": "));
     $("label").textContent = hoverHint() || vm.stateText;
     $("classicUnmute").hidden = orbEnabled || !vm.connected || !(snapshot && snapshot.mic_muted);
@@ -197,7 +190,7 @@
     }
     $("keys").replaceChildren.apply($("keys"), vm.keys.map(keysNode));
     if (vm.phase !== lastPhase) { lastPhase = vm.phase; send({ window: { phase: vm.phase } }); } // tray colour
-    orbPill.update(vm, snapshot, ui, orbEnabled && vm.mode !== "dot" && !hidden, lastVisible && surfaceVisible && !hidden);
+    orbPill.update(vm, snapshot, ui, orbEnabled && vm.mode !== "dot" && !hidden, M.orbSurfaceVisible(lastVisible, surfaceVisible, hidden));
     if (orbPill.active) lastMode = null;
     else if (vm.mode !== lastMode) {
       lastMode = vm.mode; window.pillHover(-1, -1);
@@ -374,9 +367,9 @@
   card.addEventListener("pointerleave", function () { orbPill.point(null); });
   card.addEventListener("focusin", function () { orbPill.reveal(); });
   card.addEventListener("focusout", function () { setTimeout(function () { orbPill.reveal(); }, 0); });
-  window.pillSurfaceVisible = function (visible) { surfaceVisible = visible; render(); };
+  window.pillSurfaceVisible = function (visible) { surfaceVisible = M.surfaceVisibleAfter(surfaceVisible, { native: visible }); render(); };
   document.addEventListener("visibilitychange", function () {
-    surfaceVisible = !document.hidden;
+    surfaceVisible = M.surfaceVisibleAfter(surfaceVisible, { documentHidden: document.hidden });
     render();
   });
   document.addEventListener("mouseover", function (e) {
