@@ -100,6 +100,8 @@ INTENDED_STEP_LINES = [
     b'needs hold, barge and pill"},\n',
 ]
 INTENDED_PATCHES = [("patch_ptt_instant.py", ["control_channel.py", "control_socket.py", "tools/converse.py"])]
+INTENDED_STEP_LINES.append(b'    {"patch": "patch_streaming_live_playback.py", "targets": ["streaming.py"], "why": "report speaking on the first audio write so voice barge-in can warm during generation"},\n')
+INTENDED_PATCHES.append(("patch_streaming_live_playback.py", ["streaming.py"]))
 # 2026-11-07: session_wake.py, copied in after voice_pill_state.py.
 INTENDED_STEP_LINES.append(
     b'    {"copy": "session_wake.py", "to": "session_wake.py", "why": "wake an idle Claude Code '

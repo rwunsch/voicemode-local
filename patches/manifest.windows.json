@@ -55,6 +55,7 @@
     {"copy": "../ui/pill/spectrum.NOTICES.txt", "to": "ui/pill/spectrum.NOTICES.txt"},
     {"copy": "voice_pill.py", "to": "voice_pill.py", "why": "modules go in before the pill patch makes converse import them"},
     {"patch": "patch_voice_pill.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py"], "why": "pill state, session registration, Pause and Stop; needs voice barge first"},
+    {"patch": "patch_streaming_live_playback.py", "targets": ["streaming.py"], "why": "report speaking on the first audio write so voice barge-in can warm during generation"},
     {"patch": "patch_ptt_instant.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py"], "why": "push-to-talk cuts TTS generation, records at once, a stop clears the hold; needs hold, barge and pill"},
     {"patch": "patch_control_transport.py", "targets": ["control_socket.py"], "why": "named-pipe control channel where AF_UNIX is missing; needs control_transport.py"},
     {"copy": "voice_barge_tool.py", "to": "tools/voice_barge_tool.py", "why": "MCP tool for switching voice barge-in"},

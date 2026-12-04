@@ -99,6 +99,7 @@ def current_modules(old):
 # baseline's output so everything else must still match to the byte. Extend this list,
 # never loosen the comparison.
 INTENDED_SINCE_BASELINE = [
+    ("patch_streaming_live_playback.py", ["streaming.py"]),
     ("patch_ptt_instant.py", ["control_channel.py", "control_socket.py", "tools/converse.py"]),
     ("patch_conch_wakers.py", ["tools/converse.py", "conch_notify.py", "conch_queue.py", "conch.py"]),   # 2026-11-11
     ("patch_session_name.py", ["tools/converse.py"]),   # 2026-11-11: adds the Copilot chat title step
@@ -162,7 +163,7 @@ def without_intended_log(out: str) -> str:
     return "".join(line for line in out.splitlines(keepends=True)
                    if "(ptt instant)" not in line and "(tts timeout knob)" not in line
                    and "(tts chunks)" not in line and "(tts no double synthesis)" not in line
-                   and "(voice orb)" not in line
+                   and "(voice orb)" not in line and "(live stream playback)" not in line
                    and "(voice fallback)" not in line and "(echo labels)" not in line and "(stt language)" not in line and "(vad override)" not in line and "(audio recover)" not in line and not line.strip().startswith(copied))
 
 
