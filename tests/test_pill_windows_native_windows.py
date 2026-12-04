@@ -251,13 +251,32 @@ def window_owner(hwnd):
     return owner.value, image, title.value
 
 
+NO_FOREGROUND = ("no window has the foreground, not even this test's helper (a locked screen or no "
+                 "interactive desktop): the pill has no focus to keep")
+
+
+def _any_foreground():
+    """True when some window has the foreground, or this test's helper window can take it."""
+    if user32.GetForegroundWindow():
+        return True
+    helper = ForegroundHelper()
+    try:
+        time.sleep(0.3)
+        return bool(user32.GetForegroundWindow())
+    finally:
+        helper.close()
+
+
 def test_shows_without_taking_focus_when_started_hidden(pills):
     """At least 3 measured starts: a start counts only when a real window had the
     foreground before it. With none, the helper window is made foreground first; if even
     that fails, the start is not measured. A start where the foreground moved to some
     other program (the user at work) is not measured either; a move to the pill, its
-    WebView2 or its backend fails."""
-    measured, attempts = 0, 0
+    WebView2 or its backend fails. With no foreground window at all, not even the helper's
+    (a locked screen: LogonUI), there is nothing to keep: skip, never pass."""
+    if not _any_foreground():
+        pytest.skip(NO_FOREGROUND)
+    measured, attempts, with_foreground = 0, 0, 0
     while measured < 3 and attempts < 8:
         n, attempts = attempts, attempts + 1
         helper = None
@@ -266,6 +285,7 @@ def test_shows_without_taking_focus_when_started_hidden(pills):
             helper = ForegroundHelper()
             time.sleep(0.3)
             before = user32.GetForegroundWindow()
+        with_foreground += bool(before)
         try:
             t0 = time.monotonic()
             pill = pills(f"focus{n}").start()
@@ -290,7 +310,33 @@ def test_shows_without_taking_focus_when_started_hidden(pills):
         finally:
             if helper:
                 helper.close()
+    if not with_foreground:   # the screen locked after the first check
+        pytest.skip(NO_FOREGROUND)
     assert measured >= 3, f"only {measured} of {attempts} starts had a foreground window to keep"
+
+
+def test_the_focus_check_skips_when_no_window_can_have_the_foreground(monkeypatch):
+    """A locked screen (LogonUI) leaves no foreground window, not even the helper's: the focus
+    check then has nothing to keep and skips, without starting a pill (VM, 2026-12-04: "only 0
+    of 8 starts had a foreground window to keep")."""
+    class NoForeground:
+        def GetForegroundWindow(self):
+            return None
+
+    class Helper:
+        def close(self):
+            pass
+
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "user32", NoForeground())
+    monkeypatch.setattr(module, "ForegroundHelper", Helper)
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+
+    def no_pills(*a, **k):
+        raise AssertionError("a pill was started with no foreground window to keep")
+
+    with pytest.raises(pytest.skip.Exception, match="no window has the foreground"):
+        test_shows_without_taking_focus_when_started_hidden(no_pills)
 
 
 def test_files_land_in_the_data_dir_and_not_in_the_wsl_folder(pills, tmp_path):
