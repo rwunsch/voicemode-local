@@ -173,7 +173,7 @@ body[data-orb-layout] .orb-pigment:not(.orb-blue) {
   background: url(orb-felix.png) center / 100% 100% no-repeat;
   animation: none;
 }
-/* An idle Orb still shows FELIX. Only real speech can start the motion frames. */
+/* Idle and between turns use the warm FELIX palette. */
 body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=idle], [data-phase=working]) .orb-pigment:not(.orb-blue) {
   opacity: 1;
 }
@@ -181,7 +181,7 @@ body[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
   content: ""; position: absolute; inset: 0; background-image: url(orb-felix-motion.webp);
   opacity: 0; transition: opacity 180ms ease;
 }
-body[data-orb-layout][data-felix-frames=true] .orb-pigment:not(.orb-blue)::after { opacity: 1; }
+body[data-orb-layout][data-orb-motion=true] .orb-pigment:not(.orb-blue)::after { opacity: 1; }
 .orb-blue, .orb-shade { display: none; }
 body[data-orb-layout][data-orb=animated] .orb-blue {
   display: block;

@@ -8,7 +8,6 @@
   var lastVisible = false, surfaceVisible = null, levelTimer = null, miniPointer = null;
   var orbPress = null, orbMoved = false;
   var orbPalette = null, lastOrbOnly = null;
-  var felixPlayback = null, felixHasSignal = false;
   var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = 0;
   var bargePending = null, bargeLastShown = null;
@@ -116,8 +115,8 @@
     else if (vm.phase !== "paused") orbPalette = null;
     document.body.dataset.orbPalette = orbPalette || "";
     var visible = surfaceVisible === null ? !document.hidden : surfaceVisible;
-    var motion = orbEnabled && lastVisible && visible && !hidden && !reducedMotion.matches &&
-      vm.mode !== "dot" && vm.mode !== "tab" && (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening");
+    var motion = orbEnabled && vm.connected && lastVisible && visible && !hidden && !reducedMotion.matches &&
+      vm.mode !== "dot" && vm.mode !== "tab";
     document.body.dataset.orbMotion = String(motion);
     var interruptible = vm.phase === "speaking" && snapshot && snapshot.playback_id;
     var orbText = interruptible ? (snapshot.mic_muted ? "Interrupt speech" : "Interrupt speech and listen") : "Toggle voice controls";
@@ -133,18 +132,8 @@
     if (levelTimer !== null) clearTimeout(levelTimer);
     var level = motion ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
-    // Keep the approved still until this reply has actually produced audio.
-    if (orbEnabled && vm.phase === "speaking") {
-      if (felixPlayback !== snapshot.playback_id) felixHasSignal = false;
-      felixPlayback = snapshot.playback_id;
-      if (level > 0) felixHasSignal = true;
-    } else if (!orbEnabled || vm.phase !== "paused") {
-      felixPlayback = null;
-      felixHasSignal = false;
-    }
-    document.body.dataset.felixFrames = String(felixHasSignal);
-    // Sample both axes from the same clock. Snapshot ticks and pauses keep the frame.
-    setOrbAnimation(motion && (vm.phase === "listening" || felixHasSignal));
+    // The material moves while the Orb is visible. Only the halo follows audio levels.
+    setOrbAnimation(motion);
     orbBubble.style.setProperty("--level", level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8));
     if (level !== null) levelTimer = setTimeout(function () {
       orbBubble.style.setProperty("--level", 0);
