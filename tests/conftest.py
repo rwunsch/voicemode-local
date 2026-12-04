@@ -20,7 +20,8 @@ fixture below then gives each test its own empty dir inside that tree.
 tests/test_test_isolation.py guards it (2026-11-19).
 
 The user's home the same way (2026-12-04): HOME and USERPROFILE (Windows' Path.home() reads
-USERPROFILE, not HOME) point at <isolation root>/home, and VOICEMODE_BASE_DIR is dropped, so
+USERPROFILE, not HOME), and on Windows HOMEDRIVE + HOMEPATH (its fallback without USERPROFILE;
+dropped elsewhere), point at <isolation root>/home, and VOICEMODE_BASE_DIR is dropped, so
 the pill's state (VOICEMODE_BASE_DIR, else Path.home()/.voicemode) and anything else under
 ~ lands inside the tree. A Windows VM run had found blocked.json in the real
 %USERPROFILE%\\.voicemode\\pill. The real home stays readable for read-only lookups as
@@ -41,9 +42,27 @@ os.environ["CLAUDE_CONFIG_DIR"] = str(_ISOLATION_ROOT / "claude")
 REAL_HOME_VAR = "VML_TEST_REAL_HOME"
 os.environ.setdefault(REAL_HOME_VAR, str(Path.home()))
 _HOME_VARS = ("HOME", "USERPROFILE")
+
+
+def _home_env(home) -> dict:
+    """The home variables for a test home. HOMEDRIVE + HOMEPATH too: Windows' expanduser falls
+    back to them when an environment has no USERPROFILE (on Windows they name the test home;
+    elsewhere they mean nothing and are dropped, None)."""
+    env = dict.fromkeys(_HOME_VARS, str(home))
+    if os.name == "nt":
+        drive, rest = os.path.splitdrive(str(home))
+        env.update(HOMEDRIVE=drive, HOMEPATH=rest)
+    else:
+        env.update(HOMEDRIVE=None, HOMEPATH=None)
+    return env
+
+
 (_ISOLATION_ROOT / "home").mkdir()
-for _name in _HOME_VARS:
-    os.environ[_name] = str(_ISOLATION_ROOT / "home")
+for _name, _value in _home_env(_ISOLATION_ROOT / "home").items():
+    if _value is None:
+        os.environ.pop(_name, None)
+    else:
+        os.environ[_name] = _value
 os.environ.pop("VOICEMODE_BASE_DIR", None)
 
 # No test's powershell.exe (Windows PowerShell 5.1) may inherit PowerShell 7's PSModulePath: a run
@@ -123,6 +142,9 @@ def _no_real_home(monkeypatch):
     """Each test its own empty HOME / USERPROFILE inside the isolation tree, and no
     VOICEMODE_BASE_DIR; teardown restores the session-wide ones, also inside the tree."""
     home = tempfile.mkdtemp(prefix="home-", dir=_ISOLATION_ROOT)
-    for name in _HOME_VARS:
-        monkeypatch.setenv(name, home)
+    for name, value in _home_env(home).items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
     monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)

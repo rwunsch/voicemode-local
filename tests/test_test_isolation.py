@@ -138,3 +138,54 @@ def test_a_child_process_resolves_the_pill_base_inside_the_tree():
                          capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     assert _inside(out.stdout.strip(), root), out.stdout
+
+
+# -- what a run inherits from the shell (conftest alone, in a scratch folder) -------------------
+
+PROBE = '''
+import ntpath, os
+from pathlib import Path
+
+ROOT = Path(os.environ["VML_TEST_ISOLATION_ROOT"]).resolve()
+AT_IMPORT = dict(os.environ)
+
+
+def _inside(path):
+    path = Path(path).resolve()
+    return path == ROOT or ROOT in path.parents
+
+
+def _check(env):
+    names = [n for n in NAMES if env.get(n)]
+    bad = [n for n in names if n not in ("HOMEDRIVE", "HOMEPATH")]
+    assert not bad, {n: env[n] for n in bad}
+    drive, path = env.get("HOMEDRIVE"), env.get("HOMEPATH")
+    if drive or path:   # where Windows' expanduser falls back to without USERPROFILE
+        assert drive and path and _inside(drive + path), (drive, path)
+
+
+def test_at_import():
+    _check(AT_IMPORT)
+
+
+def test_inside_a_test():
+    _check(os.environ)
+'''
+
+
+def _run_probe(tmp_path, names, **env):
+    import shutil
+    shutil.copy(REPO / "tests" / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_probe.py").write_text(f"NAMES = {names!r}\n" + PROBE, encoding="utf-8")
+    run_env = {**os.environ, **env}
+    run_env.pop(ROOT_VAR, None)   # the probe's own conftest makes its own tree
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           f"--rootdir={tmp_path}", str(tmp_path)],
+                          capture_output=True, text=True, env=run_env, cwd=tmp_path, timeout=120)
+
+
+def test_a_windows_home_drive_and_path_cannot_lead_to_the_real_profile(tmp_path):
+    # Windows' expanduser uses HOMEDRIVE + HOMEPATH when USERPROFILE is missing: a child given an
+    # environment without USERPROFILE would otherwise land in the real profile.
+    done = _run_probe(tmp_path, ["HOMEDRIVE", "HOMEPATH"], HOMEDRIVE="C:", HOMEPATH="\\Users\\real")
+    assert done.returncode == 0, done.stdout + done.stderr
