@@ -744,8 +744,9 @@ Not checked on a real Mac or Windows run yet; the tests use fake state folders.
 Two looks over the same backend and the same controls: the **Orb** (a quiet orb at the screen
 edge whose controls appear on hover) and the **classic** pill.
 
-**Behaviour change (2026-11-29):** the Orb is the default; before PR #8 it was the classic pill.
-Old behaviour via `VOICEMODE_PILL_APPEARANCE=classic`.
+The classic pill is the default. The Orb is available as an option: turn it on with
+**Appearance: Orb** in the classic pill's settings, or pin it with
+`VOICEMODE_PILL_APPEARANCE=orb` in `~/.voicemode/voicemode.env`.
 
 Which look shows, first match wins:
 
@@ -756,7 +757,7 @@ Which look shows, first match wins:
 2. The person's choice: **Appearance: Orb / Classic**, in the Orb's Voice settings (behind the
    gear) and in the expanded classic pill beside Interrupt by voice and Beeps. It switches at
    once, with no restart, and is kept with the pill's other UI state (`ui.json`, `save_ui`).
-3. Otherwise the Orb.
+3. Otherwise the classic pill.
 
 Switching resizes the native window to the new look's frame: on Windows the classic pill gets
 its rounded region back and the Orb loses it (see Windows below); on the Mac the window frame

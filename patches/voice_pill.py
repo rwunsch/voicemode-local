@@ -411,20 +411,21 @@ def _stuck(status) -> bool:
 STILL_LISTENING_DEFAULT = 30.0
 
 
-# The pill's two looks (Robert, 2026-11-29): the Orb by default, the classic pill on request.
+# The pill's two looks (Robert, 2026-11-29): the classic pill by default, the Orb on request
+# (owner's decision, review 2026-12-04: the Orb is opt-in).
 APPEARANCES = ("orb", "classic")
-APPEARANCE_DEFAULT = {"value": "orb", "locked": False}
+APPEARANCE_DEFAULT = {"value": "classic", "locked": False}
 
 
 def appearance(setting, ui) -> dict:
     """Which look the pill shows. A valid VOICEMODE_PILL_APPEARANCE ("orb" or "classic") wins
     and locks the switch in the pill's settings; anything else counts as unset. Then the
-    choice saved with the pill's UI state (save_ui's "appearance"), then the Orb."""
+    choice saved with the pill's UI state (save_ui's "appearance"), then the classic pill."""
     pinned = (setting or "").strip().lower()
     if pinned in APPEARANCES:
         return {"value": pinned, "locked": True}
     chosen = ui.get("appearance") if isinstance(ui, dict) else None
-    return {"value": chosen if chosen in APPEARANCES else "orb", "locked": False}
+    return {"value": chosen if chosen in APPEARANCES else APPEARANCE_DEFAULT["value"], "locked": False}
 
 
 def pill_appearance(ctx) -> dict:

@@ -1934,19 +1934,20 @@ def test_still_listening_setting(monkeypatch, tmp_path):
     assert vp.still_after(tmp_path) == 0.0
 
 
-# Robert, 2026-11-29: both appearances stay; the Orb is the default; a switch in each UI's
+# Robert, 2026-11-29: both appearances stay; the classic pill is the default and the Orb is
+# opt-in (owner's decision, review 2026-12-04); a switch in each UI's
 # settings changes it live and is kept with the pill's other UI state (save_ui). A valid
 # VOICEMODE_PILL_APPEARANCE wins over that choice and locks the switch (FELIX pins classic).
 @pytest.mark.parametrize("setting,ui,expected", [
-    (None, {}, ("orb", False)),
-    ("", {}, ("orb", False)),
+    (None, {}, ("classic", False)),
+    ("", {}, ("classic", False)),
     ("", {"appearance": "classic"}, ("classic", False)),
     ("", {"appearance": "orb"}, ("orb", False)),
-    ("", {"appearance": "rainbow"}, ("orb", False)),
+    ("", {"appearance": "rainbow"}, ("classic", False)),
     ("classic", {"appearance": "orb"}, ("classic", True)),
     (" ORB ", {"appearance": "classic"}, ("orb", True)),
     ("rainbow", {"appearance": "classic"}, ("classic", False)),   # not a value: as if unset
-    ("", None, ("orb", False)),
+    ("", None, ("classic", False)),
 ])
 def test_appearance_precedence(setting, ui, expected):
     value, locked = expected
@@ -1955,9 +1956,11 @@ def test_appearance_precedence(setting, ui, expected):
 
 def test_snapshot_carries_the_appearance_and_the_orb_flag():
     s = vp.build_snapshot({}, [], {})
-    assert s["appearance"] == {"value": "orb", "locked": False} and s["orb"] is True
+    assert s["appearance"] == {"value": "classic", "locked": False} and s["orb"] is False
     s = vp.build_snapshot({}, [], {}, appearance={"value": "classic", "locked": True})
     assert s["appearance"] == {"value": "classic", "locked": True} and s["orb"] is False
+    s = vp.build_snapshot({}, [], {}, appearance={"value": "orb", "locked": False})
+    assert s["appearance"] == {"value": "orb", "locked": False} and s["orb"] is True
 
 
 def test_gather_reads_the_setting_and_the_saved_choice(ctx, monkeypatch):

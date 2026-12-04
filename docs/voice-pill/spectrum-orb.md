@@ -10,8 +10,8 @@ the system tray (Windows), Keyboard controls and Quit pill; a click outside dism
 menu. After undocking, drag the Orb itself to move it; a click still acts on the
 conversation. Dock restores the last dock position. To choose a new one, drag the
 floating Orb to the left or right edge of any display and drop it at the desired height.
-The Orb is the default look; Appearance: Orb / Classic in either look's settings switches
-it, and `VOICEMODE_PILL_APPEARANCE` pins it (README, "The Orb and the classic pill").
+The classic pill is the default look; the Orb is opt-in. Appearance: Orb / Classic in either
+look's settings switches it, and `VOICEMODE_PILL_APPEARANCE` pins it (README, "The Orb and the classic pill").
 
 The Orb uses the approved 18 November FELIX exports: the still and the recorded
 motion frames. The asset preparation crops the Orb itself to transparent
