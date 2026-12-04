@@ -440,6 +440,16 @@ test("app.js aims set_voice and set_language at the session the menu showed", as
   assert.match(voice, /M\.aimedAt\(\{ cmd: "set_voice", voice: this\.value \}, floorPid\)/);
 });
 
+// Review 2026-11-30: Voice off and Done name the session they showed too, so a late Voice off
+// or Done never hits the next chat. The buttons go through commandFor (from the Orb), which adds
+// the floor pid to stop and done and the asked-for state to Mute.
+test("app.js aims the button clicks at the session the page showed", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const app = await readFile(new URL("../ui/pill/app.js", import.meta.url), "utf8");
+  const press = app.split("function press(which) {", 2)[1].split("\n  }\n", 1)[0];
+  assert.match(press, /send\(M\.commandFor\(b\.cmd, snapshot, b\)\)/, press);
+});
+
 // -- 2026-11-17, a tester's feedback (n=1): controls easy to find, a coloured indicator of who
 // is speaking and when an interruption took effect, a voice preview.
 
@@ -681,4 +691,10 @@ test("still listening: the status line points at Done", () => {
   assert.notEqual(plain.stateText, model.STILL_LISTENING_TEXT);
   const speaking = model.viewModel(snap({ phase: "speaking", still_listening: true }), 0, 0);
   assert.notEqual(speaking.stateText, model.STILL_LISTENING_TEXT);
+});
+
+test("Quit is asked again until a snapshot shows the close was written", () => {
+  assert.deepEqual(model.quitStep(false, true), { quitting: false, resend: false });
+  assert.deepEqual(model.quitStep(true, true), { quitting: true, resend: true });
+  assert.deepEqual(model.quitStep(true, false), { quitting: false, resend: false });
 });

@@ -12,7 +12,7 @@
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
-  var hidden = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
+  var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
   var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
 
   function send(obj) {
@@ -220,7 +220,10 @@
     var count = s.barge && typeof s.barge.count === "number" ? s.barge.count : null;
     interruptedUntil = M.interruptFlash(wasStale ? null : lastBargeCount, count, lastSeen, interruptedUntil);
     lastBargeCount = count;
-    var h = M.nextHidden(hidden, prevVisible, s.visible, wasStale);
+    var q = M.quitStep(quitting, s.visible);
+    quitting = q.quitting;
+    if (q.resend) send({ cmd: "dismiss" });
+    var h = quitting || M.nextHidden(hidden, prevVisible, s.visible, wasStale);
     if (hidden && !h) lastMode = null; // resend the mode so the wrapper shows the window again
     hidden = h;
     if (ui === null) ui = Object.assign({}, s.ui); // restore once; afterwards the page owns it
@@ -233,7 +236,8 @@
 
   function cmd(c, extra) { return function () { send(Object.assign({ cmd: c }, extra)); }; }
   // A click lands on what the button showed when it was aimed at: a button whose meaning
-  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click.
+  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click. The
+  // click names the session the page showed, so a late Voice off or Done never hits the next chat.
   function press(which) {
     return function () {
       var b = M.viewModel(snapshot, lastSeen, Date.now())[which];
@@ -249,14 +253,16 @@
     if (!this.hidden && snapshot && snapshot.mic_muted) send({ cmd: "set_mic_muted", on: false });
   };
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
-  // icon's menu, whose wrapper sends {"cmd":"quit"}: hidden until voice restarts or the pill is asked for.
+  // icon's menu, whose wrapper sends {"cmd":"quit"}: the backend writes the close and
+  // ends the pill's process (hides it where nothing could start it again), and the pill stays away
+  // until voice restarts from scratch or it is asked for.
   // If quitting from the tray, the next voice session would come back as a tray icon only
   // if ui.minimized stayed true (code review of 33d87cb). Un-minimize first,
   // without showing the window now: lastMode is set so render does not send the mode.
   function quitPill() {
     ui = Object.assign({}, ui, { minimized: false });
     send({ cmd: "save_ui", ui: ui });
-    send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
+    quitting = true; send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
     lastMode = M.appearanceOf(snapshot, ui).orb ? "pill" : M.presentation(ui);
     render();
   }

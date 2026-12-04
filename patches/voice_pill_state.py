@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import importlib.util
 import json
 import logging
@@ -45,6 +46,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 _MAX_INTERRUPTION_BYTES = 64 * 1024
@@ -1127,6 +1129,212 @@ def set_pill_closed(closed: bool, base=None) -> None:
         _write_atomic(_closed_path(base), str(time.time()))
     else:
         _unlink(_closed_path(base))
+
+
+# -- a new pill replaces an unused old one (2026-12-03, Robert) ------------------
+# Only one pill window runs per user (a lock held by the window). The window that finds the lock
+# taken asks its own backend (`voice_pill.py --may-replace`), which judges the running pill here.
+# The running pill is in use when a voice turn of one of ITS chats is on, or when the user has not
+# hidden it and such a turn happened in the last USED_WINDOW_S. "Not known" is never "unused".
+#   <base>/backend.json   pid, start, and since this feature: code, code_at, turn_at
+#   <base>/takeover.json  the running backend (same base, older code) the server judged unused
+#   <base>/blocked.json   why the last start opened no window; removed when a backend starts
+USED_WINDOW_S = 600.0
+CLOCK_SKEW_S = 5.0   # a turn time further in the future is wrong (the clock was set back)
+TAKEOVER_FRESH_S = 60.0
+UNREADABLE = "its state files could not be read"
+
+
+def _expired(iso) -> bool:
+    """True if the ISO time has passed; unparseable or missing counts as not expired."""
+    try:
+        t = datetime.fromisoformat(iso)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(t.tzinfo) > t
+
+
+def turn_here(status, paused, holder, pids, ignore=None, shared=False) -> bool:
+    """A voice turn of one of these chats (pids) is on: the pill is paused, one of them holds the
+    floor, or their server says so. ignore is the chat whose own turn is asking. shared: the status
+    comes from a socket the asking install uses too, so it tells only about the floor's holder."""
+    if paused or (holder in pids and holder != ignore):
+        return True
+    if not any(status.get(k) for k in ("speaking", "listening", "holding")):
+        return False
+    return not (shared and holder is not None and (holder == ignore or holder not in pids))
+
+
+def _known_status(path: Path):
+    """The server's status; {} when no server is there (no turn); None when one may be there but
+    did not answer."""
+    if not _use_pipe():
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            return None
+    try:
+        reply = _exchange(path, {"command": "status"}, want_reply=True)
+    except FileNotFoundError:
+        return {}
+    except ConnectionRefusedError:
+        # Linux: nobody listens (a crashed server's file). macOS refuses a full backlog too.
+        return {} if sys.platform.startswith("linux") else None
+    except (OSError, ValueError):
+        return None
+    return reply if isinstance(reply, dict) and reply else None
+
+
+def pill_turn(base, home, sock, ignore=None):
+    """(True, why) when a voice turn of that pill is on, (False, "") when none is, (None, why) when
+    that is not known. Reads only: base may belong to another install."""
+    base, home = Path(base), Path(home)
+    conch, conch_status = _read_json_state(home / "conch")
+    pause, pause_status = _read_json_state(base / "paused.json")
+    if not {conch_status, pause_status} <= {"ok", "missing"}:
+        return None, UNREADABLE
+    try:
+        pids = {int(n[:-5]) for n in os.listdir(base / "sessions") if n.endswith(".json") and n[:-5].isdigit()}
+    except OSError:
+        return None, UNREADABLE
+    holder = conch.get("pid")
+    if not pid_exists(holder) or (conch.get("held") and _expired(conch.get("expires"))):
+        holder = None
+    owner = pause.get("owner")
+    paused = isinstance(owner, int) and _alive_same(owner, pause.get("start"), pause.get("start_unknown") is True)
+    status = _known_status(Path(sock))
+    if status is None:
+        return None, "its voice server does not answer, so a voice turn may be going on there"
+    shared = os.path.realpath(sock) == os.path.realpath(control_socket_path())
+    if turn_here(status, paused, holder, pids, ignore, shared):
+        return True, "a voice turn is going on there now"
+    return False, ""
+
+
+def pill_in_use(base, home, sock, ignore=None):
+    """(True, why), (False, why) or (None, why it is not known)."""
+    base = Path(base)
+    turn, why = pill_turn(base, home, sock, ignore)
+    if turn is not False:
+        return turn, why
+    info, status = _read_json_state(base / "backend.json")
+    try:
+        os.stat(base / "closed")
+        closed = True
+    except FileNotFoundError:
+        closed = False
+    except OSError:
+        return None, UNREADABLE
+    if status != "ok":
+        return None, UNREADABLE
+    if closed:
+        return False, "the user hid it"
+    at = info.get("turn_at")
+    if isinstance(at, bool) or not isinstance(at, (int, float)):
+        return None, "it is an older version, which does not record when it was last used"
+    if at - time.time() > CLOCK_SKEW_S:
+        return None, "the time of its last use is in the future"
+    minutes = (time.time() - at) / 60
+    if minutes * 60 < USED_WINDOW_S:
+        return True, f"it was used {max(0, int(minutes))} min ago"
+    return False, f"it was last used {int(minutes)} min ago"
+
+
+_PILL_FILES = ("voice_pill.py", "voice_pill_state.py", "voice_pill_mac.py", "pill-windows.ps1",
+               "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css")
+_CODE = None
+
+
+def pill_code() -> dict:
+    """{"code": fingerprint, "code_at": newest change} of the pill's files beside this one (the
+    installed package; patches/ and the repo above it in a checkout). Read once per process."""
+    global _CODE
+    if _CODE is None:
+        here, sha, newest = Path(__file__).resolve().parent, hashlib.sha256(), 0.0
+        for name in _PILL_FILES:
+            for path in (here / name, here.parent / name):
+                try:
+                    data, at = path.read_bytes(), path.stat().st_mtime
+                except OSError:
+                    continue
+                sha.update(name.encode() + b"\0" + data.replace(b"\r\n", b"\n") + b"\0")
+                newest = max(newest, at)
+                break
+        _CODE = {"code": sha.hexdigest()[:16], "code_at": newest}
+    return dict(_CODE)
+
+
+def runs_older_code(info: dict) -> bool:
+    """This running backend (its backend.json) is an older pill than ours. No fingerprint: from
+    before this feature. Otherwise the code differs and ours was installed later, so two installs
+    on one base never take turns replacing each other."""
+    if "code" not in info:
+        return True
+    mine, at = pill_code(), info.get("code_at")
+    return info["code"] != mine["code"] and isinstance(at, (int, float)) and mine["code_at"] > at
+
+
+_STARTED_RE = re.compile(r"voice_pill: started pid=(\d+) base=(.*?) home=(.*?) sock=(.*?)(?: TZ=.*)?$")
+_WINDOW_RE = re.compile(r"pill window starting: (?:distro=(\S+) )?")
+
+
+def running_pill(log_lines, distro=None):
+    """({"pid", "base", "home", "sock"}, "") of the backend of the window that holds the lock, from
+    the window log every version since v1.1.0 writes; (None, why) when that is not certain. The
+    log alone is not trusted: the backend it names must still be alive and be the one its own
+    base names."""
+    found, where = None, None
+    for line in log_lines:
+        m = _WINDOW_RE.search(line)
+        if m:
+            found, where = None, m.group(1)
+            continue
+        if "pill window stopped" in line:
+            found = None
+            continue
+        m = _STARTED_RE.search(line.rstrip("\r\n"))
+        if m:
+            found = dict(zip(("pid", "base", "home", "sock"), m.groups()), distro=where)
+    if found is None:
+        return None, "its log does not say which install it belongs to"
+    if (found["distro"] or None) != (distro or None):
+        return None, "it runs in another Linux distro or outside WSL"
+    pid = found["pid"] = int(found["pid"])
+    info = _read_json(Path(found["base"]) / "backend.json")
+    if info.get("pid") != pid or not _alive_same(pid, info.get("start"), info.get("start_unknown") is True):
+        return None, "its helper process is not running, so nothing records whether it is used"
+    return found, ""
+
+
+def set_blocked(reason, base=None, pending=False) -> None:
+    """pending: the start is still under way; the reason holds only if no backend comes up. A
+    reason that cannot be written never stops a start."""
+    path = _base(base) / "blocked.json"
+    if reason:
+        with contextlib.suppress(OSError):
+            _write_json(path, {"reason": reason, "at": time.time(), "pending": pending})
+    # This base's own pill is up with this code: no start is blocked. Checked after the write: a
+    # backend that comes up later removes the reason itself.
+    info = _read_json(_base(base) / "backend.json")
+    if not reason or (info.get("code") == pill_code()["code"] and isinstance(info.get("pid"), int)
+                      and _alive_same(info["pid"], info.get("start"), info.get("start_unknown") is True)):
+        _unlink(path)
+
+
+def approved(base) -> int | None:
+    """The backend pid the server judged unused in this base within TAKEOVER_FRESH_S, else None."""
+    info = _read_json(Path(base) / "takeover.json")
+    pid, at = info.get("pid"), info.get("at")
+    fresh = isinstance(at, (int, float)) and 0 <= time.time() - at < TAKEOVER_FRESH_S
+    return pid if fresh and isinstance(pid, int) else None
+
+
+def blocked(base=None) -> dict:
+    """{"reason", "at", "pending"}, or {}."""
+    info = _read_json(_base(base) / "blocked.json")
+    return info if isinstance(info.get("reason"), str) and isinstance(info.get("at"), (int, float)) else {}
 
 
 # Set by the server (pill_autostart): called with the base after a session has entered a

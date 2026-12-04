@@ -153,14 +153,26 @@ HEARD_LINES = [
     b'    {"patch": "patch_heard_text_setting.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log read as conversation_text reads it: the environment, then voicemode.env, quotes ignored; needs patch_heard_text_switch"},\n',
 ]
 HEARD_PATCHES = [("patch_heard_text_setting.py", ["heard.py"])]
+# Windows VM 2026-11-30: voicemode.env written as UTF-8 and read in any encoding; right after
+# patch_git_timeout in both lists.
+ENV_ENCODING_LINES = [
+    b'    {"patch": "patch_env_file_encoding.py", "targets": ["config.py"], "why": "voicemode.env is written as UTF-8 and read in whatever encoding wrote it: a cp1252 template (multiplication sign) crashed every UTF-8-mode voice server at import on Windows"},\n',
+]
+ENV_ENCODING_PATCHES = [("patch_env_file_encoding.py", ["config.py"])]
+# Robert 2026-12-03: 1.2 s of silence ends a turn by default; right after the line above.
+SILENCE_LINES = [
+    b'    {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},\n',
+]
+SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES,
-                      "patches": ORB_PATCHES + PER_CHAT_PATCHES + HEARD_PATCHES, "copies": ORB_COPIES,
-                      "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES,
-                              "patches": ORB_PATCHES + PER_CHAT_PATCHES + HEARD_PATCHES, "copies": ORB_COPIES,
-                              "edits": ORB_EDITS},
+    # patches in the order the manifests apply them
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES,
+                      "copies": ORB_COPIES, "edits": ORB_EDITS},
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES,
+                              "copies": ORB_COPIES, "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

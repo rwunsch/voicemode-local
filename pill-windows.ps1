@@ -39,6 +39,10 @@
     Print the mutex and stop-event names this start would use, then exit.
 .PARAMETER CompileOnly
     Compile the real native window helper with warnings treated as errors, then exit.
+.PARAMETER Takeover
+    When another pill window runs, replace it if its backend says nobody uses it. Passed by
+    voice-mode only (a voice turn, or "show the pill"), never by a login start, so two installs
+    cannot close each other's pills in a loop.
 .PARAMETER Force
     Run even if VOICEMODE_PILL is not true.
 .PARAMETER InstallAutostart
@@ -61,6 +65,7 @@ param(
     [string]$DataDir = "",
     [switch]$PrintNames,
     [switch]$CompileOnly,
+    [switch]$Takeover,
     [switch]$Force,
     [switch]$InstallAutostart,
     [switch]$RemoveAutostart,
@@ -173,7 +178,7 @@ if ($InstallAutostart -or $RemoveAutostart) {
         # The start this was asked from, again at login: every argument passed, except the
         # ones about autostart itself. -DataDir as resolved here, so a relative one still works.
         $pass = foreach ($k in $PSBoundParameters.Keys) {
-            if (@("InstallAutostart", "RemoveAutostart", "StartupDir", "PrintNames") -contains $k) { continue }
+            if (@("InstallAutostart", "RemoveAutostart", "StartupDir", "PrintNames", "Takeover") -contains $k) { continue }
             $v = $PSBoundParameters[$k]
             if ($v -is [Management.Automation.SwitchParameter]) { if ($v.IsPresent) { "-$k" } }
             elseif ($k -eq "DataDir") { "-$k"; Format-Argument $Local }
@@ -224,13 +229,85 @@ function Get-WebView2 {
     return $dir
 }
 
+# True when this process now holds the mutex. A holder that died without releasing it counts.
+function Wait-Mutex {
+    param($Mutex, [int]$Ms)
+    try { return $Mutex.WaitOne($Ms) }
+    catch {
+        if ($_.Exception.GetBaseException() -is [Threading.AbandonedMutexException]) { return $true }
+        throw
+    }
+}
+# Ask this install's backend whether the pill window now running may be replaced
+# (voice_pill.py --may-replace): its answer, or $null when it gave none in time. It reads, from
+# stdin, the lines of the window log that name the running backend. Everything that waits for the
+# child, the write included, has the one limit; then the child is ended with what it started.
+# Killing wsl.exe leaves the Linux process, so `timeout` ends that one.
+function Get-Verdict {
+    param([int]$Ms = 20000)
+    $seconds = [int][Math]::Ceiling($Ms / 1000)
+    if ($Native) { $exe = $BackendExe; $line = $BackendArgs } else { $exe = "wsl.exe"; $line = "-d $Distro --exec timeout -k 1 $seconds $BackendCommand" }
+    if ($line -notmatch '--stdio\s*$') { return $null }
+    $line = $line -replace '--stdio\s*$', '--may-replace'
+    $known = @()
+    try {
+        $known = @([IO.File]::ReadAllLines($LogFile) | Where-Object { $_ -match 'pill window (starting|stopped)|voice_pill: started pid=' } | Select-Object -Last 40)
+    } catch { Log "the window log could not be read; nothing is known about the running pill" }
+    $psi = New-Object Diagnostics.ProcessStartInfo($exe, $line)
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
+    $psi.WorkingDirectory = $Local
+    $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+    if ($Native) { $psi.EnvironmentVariables["PYTHONUTF8"] = "1" }
+    $p = $null
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $p = [Diagnostics.Process]::Start($psi)
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($known -join "`n") + "`n")
+        $read = $p.StandardOutput.ReadToEndAsync()
+        # Bytes: the text writer uses the console's code page, which can lose characters of a path.
+        $write = $p.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+        if (-not $write.Wait([Math]::Max(0, $Ms - [int]$clock.ElapsedMilliseconds))) { return $null }
+        $p.StandardInput.Close()
+        if (-not $p.WaitForExit([Math]::Max(0, $Ms - [int]$clock.ElapsedMilliseconds))) { return $null }
+        if (-not $read.Wait(2000)) { return $null }
+        return ($read.Result.Trim() | ConvertFrom-Json)
+    } catch { Log ("could not ask about the running pill: " + $_.Exception.Message); return $null }
+    finally {
+        if ($p -and -not $p.HasExited) {
+            Log "no answer in time; ending the question"
+            try { & (Join-Path $env:SystemRoot "System32\taskkill.exe") /T /F /PID $p.Id 2>&1 | Out-Null } catch { }
+            try { $p.Kill() } catch { }
+        }
+    }
+}
+# Replace the running pill window if it is not in use. True when this process holds the mutex.
+function Invoke-Takeover {
+    # A pill that was just hidden or quit is still closing: that needs no question.
+    if (Wait-Mutex $mutex 3000) { return $true }
+    # One takeover at a time: a second one must not stop the window the first is opening.
+    $turn = New-Object Threading.Mutex($false, "$MutexName-takeover")
+    if (-not (Wait-Mutex $turn 0)) { Log "another start is replacing the running pill"; $turn.Dispose(); return $false }
+    try {
+        $verdict = Get-Verdict
+        if (-not $verdict) { Log "no answer about the running pill; leaving it"; return $false }
+        if ($verdict.replace -ne $true) { Log $verdict.reason; return $false }
+        if (Wait-Mutex $mutex 0) { return $true }   # it ended meanwhile
+        $stop = $null
+        if (-not [Threading.EventWaitHandle]::TryOpenExisting($StopName, [ref]$stop)) { Log "the running pill has no stop event; leaving it"; return $false }
+        Log "replacing the unused pill (backend pid $($verdict.pid))"
+        [void]$stop.Set()
+        $stop.Dispose()   # before our own window makes the event again
+        if (Wait-Mutex $mutex 10000) { return $true }
+        Log "the running pill did not close in 10 s"
+        return $false
+    } finally { $turn.ReleaseMutex(); $turn.Dispose() }
+}
+
 $mutex = $null
+$owned = $false
 try {
     if ([Threading.Thread]::CurrentThread.ApartmentState -ne "STA") { throw "needs an STA thread: run with powershell.exe" }
-    $created = $false
-    $mutex = New-Object Threading.Mutex($true, $MutexName, [ref]$created)
-    if (-not $created) { Log "another pill window is running; exiting"; $mutex = $null; exit 0 }
-
     if (-not $Native -and -not $CompileOnly) {
         if ($ScriptDir -match '^\\\\wsl(?:\.localhost|\$)\\([^\\]+)(\\.*)$') {
             if (-not $Distro) { $Distro = $Matches[1] }
@@ -239,6 +316,11 @@ try {
         if (-not $Distro -or (-not $Repo -and -not $BackendCommand)) { throw "pass -Distro and -Repo when not run from a \\wsl.localhost path" }
         if (-not $BackendCommand) { $BackendCommand = "`"$Repo/.venv/bin/python`" `"$Repo/patches/voice_pill.py`" --stdio" }
     }
+
+    $mutex = New-Object Threading.Mutex($false, $MutexName)
+    $owned = Wait-Mutex $mutex 0
+    if (-not $owned -and $Takeover) { $owned = Invoke-Takeover }
+    if (-not $owned) { Log "another pill window is running; exiting"; exit 0 }
 
     # A local copy: the page must keep working while the distro is down.
     $ui = Join-Path $Local "ui"
@@ -309,7 +391,7 @@ document.addEventListener('DOMContentLoaded',function(){
     Window win; IntPtr hwnd; CoreWebView2Controller ctl; Dispatcher ui;
     StreamWriter stdin; Process proc; DateTime startedAt;
     JavaScriptSerializer json = new JavaScriptSerializer();
-    double backoff = 1; bool closing, started, hadOutput; int exitCode;
+    double backoff = 1; bool closing, started, hadOutput, refused; int exitCode;
     bool snapshotVisible, dismissed; string mode = "pill", side = "right"; int cssHeight = DEFAULT_H;
     string orbSurface = "compact"; bool orbAbove;
     IntPtr keyboardPrevious;
@@ -525,6 +607,7 @@ document.addEventListener('DOMContentLoaded',function(){
                 exitCode = 1; Shutdown(); return;
             }
             Log("backend refused to start (exit 1); not restarting");  // the page goes Disconnected
+            refused = true;
             return;
         }
         if ((DateTime.UtcNow - startedAt).TotalSeconds >= 30) backoff = 1;
@@ -572,6 +655,8 @@ document.addEventListener('DOMContentLoaded',function(){
             } else {
                 Log("command not delivered, no backend: " + v);
                 if (!closing && ctl != null) ctl.CoreWebView2.PostWebMessageAsString(Dropped(Convert.ToString(v)));
+                // Quit, and no backend to write the close: at least let the window go.
+                if (refused && Convert.ToString(v) == "dismiss") Post(Shutdown);
             }
         }
     }
@@ -639,7 +724,7 @@ document.addEventListener('DOMContentLoaded',function(){
                     ctl.CoreWebView2.PostWebMessageAsString("{\"cmd\":\"restore\"}");
             };
             // Right-click (Robert 2026-11-27): the pill's close button only shrinks it here, so
-            // quitting lives in this menu. Quit = the old close: hidden until voice restarts from scratch or the pill is asked for.
+            // quitting lives in this menu. Quit: the backend writes the close, then exits with code 3, which ends this process; the pill stays away until voice restarts from scratch or it is asked for.
             var menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add("Show pill", null, (s, e) => ctl.CoreWebView2.PostWebMessageAsString("{\"cmd\":\"restore\"}"));
             menu.Items.Add("Quit pill (say 'show the pill' to get it back)", null,
@@ -980,5 +1065,5 @@ document.addEventListener('DOMContentLoaded',function(){
     Log ("FATAL: " + $_.Exception.Message)
     exit 1
 } finally {
-    if ($mutex) { $mutex.ReleaseMutex(); $mutex.Dispose() }
+    if ($mutex) { if ($owned) { $mutex.ReleaseMutex() }; $mutex.Dispose() }
 }

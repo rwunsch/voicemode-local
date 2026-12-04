@@ -17,6 +17,7 @@ Installed into voice_mode/tools/voice_barge_tool.py by patches/apply.sh.
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 from voice_mode import pill_autostart, voice_pill_state
@@ -88,9 +89,10 @@ def _pill_show() -> str:
     if not voice_pill_state.pill_enabled():
         return ("The voice pill is switched off (VOICEMODE_PILL is not true), so it was not started. "
                 "Switching it on is part of this install's voice setup.")
-    voice_pill_state.set_pill_closed(False)
+    asked = time.time()
     try:
-        outcome, why = pill_autostart.start()
+        before = pill_autostart.backend_pid()   # in a replacement, the old pill's
+        outcome, why = pill_autostart.start(show=True)   # undoes an earlier close first
         up = pill_autostart.backend_alive()
     except Exception as e:  # the tool answers in words, never with a traceback
         return f"Could not start the pill window ({type(e).__name__}: {e}); see {_pill_log()}."
@@ -98,10 +100,45 @@ def _pill_show() -> str:
         return f"Could not start the pill window: {why}"
     started = outcome == "started"
     if started:
-        return "The pill window is starting; it shows while a voice session is live."
+        return _pill_refused(asked, before) or "The pill window is starting; it shows while a voice session is live."
+    if up and why:
+        return f"The pill is already showing. It runs an older version and was not replaced: {why}."
+    found = voice_pill_state.blocked()
+    if found and 0 <= time.time() - found["at"] < pill_autostart.LAUNCH_SPACING_S:
+        return _refusal(found)
     if up:
-        return "The pill is already showing (its window is running); any earlier close is undone."
+        kept = pill_autostart.older_kept()
+        return ("The pill is already showing (its window is running); any earlier close is undone."
+                + (f" It runs an older version and was not replaced: {kept}." if kept else ""))
     return _pill_why_not()
+
+
+SHOW_WAIT_S = 15.0   # a start says within this long that another pill is in use (WSL is slowest)
+OPENING_S = 60.0     # a start this recent may still open its window (worst case: 3 s + 22 s + 10 s + 10 s)
+
+
+def _refusal(found: dict) -> str:
+    """What blocked.json says now: pending, it holds only once the start had time to finish."""
+    if found.get("pending") and 0 <= time.time() - found["at"] < OPENING_S:
+        return "The pill is still opening; it is not known yet whether it comes up. Ask again in a minute."
+    return found["reason"]
+
+
+def _pill_refused(asked: float, before) -> str:
+    """Wait for the start just made: why it opened no pill, or "" (the new backend is up, or
+    nothing is known yet). before: the backend that was up when it was made."""
+    deadline = time.monotonic() + SHOW_WAIT_S
+    while True:
+        found = voice_pill_state.blocked()
+        told = found if found and found["at"] >= asked else {}
+        if told and not told.get("pending"):
+            return told["reason"]
+        now = pill_autostart.backend_pid()
+        if now is not None and now != before:
+            return ""
+        if time.monotonic() >= deadline:
+            return _refusal(told) if told else ""
+        time.sleep(0.25)
 
 
 def _pill_why_not() -> str:
@@ -118,7 +155,8 @@ def _pill_why_not() -> str:
         return ("The Mac pill is not set up yet: its window environment is missing. "
                 "Setting it up is part of this install's voice setup.")
     return (f"A pill start was already tried in the last {int(pill_autostart.LAUNCH_SPACING_S)} s; "
-            f"it is probably still starting. If it does not appear, see {_pill_log()}.")
+            f"and no pill is running yet. If none appears, ask again in {int(pill_autostart.LAUNCH_SPACING_S)} s; "
+            f"see {_pill_log()}.")
 
 
 def _pill_hide() -> str:
@@ -133,9 +171,13 @@ def _pill_status() -> str:
         up = pill_autostart.backend_alive()
     except Exception:
         up = False
+    found = voice_pill_state.blocked()
+    refused = (f" The last start, at {time.strftime('%H:%M', time.localtime(found['at']))}, opened no "
+               f"window yet: {_refusal(found)}" if found else "")
     return ("Pill is " + ("enabled" if enabled else "turned off (VOICEMODE_PILL is not true)")
             + "; " + ("its window is running" if up else "no window is running")
-            + "; " + ("closed by the user (say 'show the pill' to bring it back)." if closed else "not closed."))
+            + "; " + ("closed by the user (say 'show the pill' to bring it back)." if closed else "not closed.")
+            + refused)
 
 
 @mcp.tool()

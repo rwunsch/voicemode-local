@@ -93,6 +93,11 @@ class Context:
         self.base, self.home, self.sock = base, home, sock
         self.switch = switch              # barge command: None = the setting, else voicemode-switch
         self.alive = False                # the last gather saw a session or a recent push-to-talk
+        self.turn_at = time.time()        # the last voice turn of this pill's chats (its start counts)
+        self.turn_written = 0.0           # when backend.json last got turn_at
+        self.quit = False                 # the user quit the pill: run_stdio ends
+        self.launch = None                # autostart.json when this backend started
+        self.on_turn = None               # main sets it: writes backend.json
         self.barge_thread = barge_thread
         self.barge_wanted = None          # the last barge state asked for: "on" or "off"
         self.barge_running = False        # a worker is applying it (set and cleared under the lock)
@@ -120,13 +125,7 @@ def pid_alive(pid) -> bool:
     return st.pid_exists(pid)  # never os.kill(pid, 0) on Windows: it terminates
 
 
-def _expired(iso) -> bool:
-    """True if the ISO time has passed; unparseable or missing counts as not expired."""
-    try:
-        t = datetime.fromisoformat(iso)
-    except (TypeError, ValueError):
-        return False
-    return datetime.now(t.tzinfo) > t
+_expired = st._expired
 
 
 def _label(entry: dict) -> str:
@@ -619,8 +618,10 @@ def gather(ctx) -> dict:
     barge = {"enabled": _barge_enabled(ctx.home), "available": st.barge_available(),
              "count": st.interruptions_since(_midnight(), ctx.base)}
     platform = detect_platform()
+    status, paused = st._status(ctx.sock), st.is_paused(ctx.base)
+    note_turn(ctx, status, paused, conch, sessions)
     return build_snapshot(
-        st._status(ctx.sock), sessions, conch, paused=st.is_paused(ctx.base),
+        status, sessions, conch, paused=paused,
         ptt=ptt, closed=st.pill_closed(ctx.base), mic_muted=st.mic_muted(ctx.base),
         last_floor=_remember_floor(ctx, conch),
         # The choice in force, as the voice and the recognition language resolve it: without
@@ -634,6 +635,27 @@ def gather(ctx) -> dict:
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
+
+
+TURN_WRITE_S = 10.0
+OLD_BACKEND_WAIT_S = 10.0
+
+
+def note_turn(ctx, status, paused, conch, sessions) -> None:
+    """Record that this pill is in use: turn_at in backend.json, at most every TURN_WRITE_S.
+    A newer pill reads it to tell whether this one may be replaced."""
+    holder = (conch.get("holder") or {}).get("pid")
+    now = time.time()
+    future = ctx.turn_at - now > st.CLOCK_SKEW_S   # the clock was set back: start again from now
+    if not future and not st.turn_here(status, paused, holder, {s["pid"] for s in sessions}):
+        return
+    ctx.turn_at = now
+    if ctx.on_turn is not None and (future or not 0 <= now - ctx.turn_written < TURN_WRITE_S):
+        ctx.turn_written = ctx.turn_at
+        try:
+            ctx.on_turn()
+        except OSError as e:
+            print(f"voice_pill: could not record the turn: {e}", file=sys.stderr, flush=True)
 
 
 STILL_LISTENING_SETTING = "VOICEMODE_PILL_STILL_LISTENING_S"
@@ -891,8 +913,8 @@ def _set_barge(ctx, on: bool) -> None:
 
 
 def _aimed_elsewhere(msg, ctx) -> bool:
-    """A click names the floor pid the page saw ("pid"). True when it names another session
-    than the one holding the floor now: the click was aimed before the floor moved. A message
+    """A pick or click names the floor pid the page saw ("pid"). True when it names another
+    session than the one holding the floor now: it was aimed before the floor moved. A message
     without "pid" (an older page, FELIX's own) is never refused."""
     if "pid" not in msg:
         return False
@@ -948,7 +970,13 @@ def handle_command(msg, ctx=None):
             if not (is_holder and st.send_control(ctx.sock, "stop")):
                 st.request_stop(floor["pid"], ctx.base)
     elif cmd == "dismiss":
-        st.set_pill_closed(True, ctx.base)  # sticks until voice restarts from scratch
+        # Quit in the tray menu. Sticks until voice restarts from scratch. The close is written
+        # first; then the process ends, unless "show the pill" could not start a new one.
+        st.set_pill_closed(True, ctx.base)
+        ctx.quit = str(st.setting("VOICEMODE_PILL_AUTOSTART", "") or "").strip().strip('"').lower() != "off"
+        # The launch this pill came from is over: "show the pill" may start at once.
+        if ctx.quit and st._read_json(ctx.base / "autostart.json") == ctx.launch:
+            st._unlink(ctx.base / "autostart.json")
     elif cmd == "set_barge" and isinstance(msg.get("on"), bool):
         _set_barge(ctx, msg["on"])
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
@@ -1088,17 +1116,19 @@ def _input_source(fd):
     return ThreadInput(fd) if st._on_windows() else SelectInput(fd)
 
 
-def _quit(ctx, out) -> int:
-    """No voice session left: close the window for good and lift a user's close with it."""
-    st.set_pill_closed(False, ctx.base)
+def _quit(ctx, out, lift_close=True) -> int:
+    """Close the window for good. No voice session left: lift a user's close with it. Quit
+    (lift_close False): the close stays until voice restarts from scratch."""
+    if lift_close:
+        st.set_pill_closed(False, ctx.base)
     out.write(json.dumps({"quit": True}) + "\n")
     out.flush()
     return EXIT_DONE
 
 
 def run_stdio(ctx, stdin_fd=0, out=None):
-    """Returns None when stdin closes (the window is gone), EXIT_DONE when the last
-    voice session has left."""
+    """Returns None when stdin closes (the window is gone), EXIT_DONE when the last voice
+    session has left or the user quit the pill."""
     out = out or sys.stdout
     source = _input_source(stdin_fd)
     started = time.monotonic()
@@ -1107,6 +1137,8 @@ def run_stdio(ctx, stdin_fd=0, out=None):
     next_at = time.monotonic() + interval
     while True:
         now = time.monotonic()
+        if ctx.quit:
+            return _quit(ctx, out, lift_close=False)
         if ctx.alive:
             last_alive = now
         elif now - started >= START_GRACE_S and now - last_alive >= QUIT_GRACE_S:
@@ -1149,21 +1181,63 @@ def _log_prune(msg: str) -> None:
     print(f"voice_pill: {msg}", file=sys.stderr, flush=True)
 
 
+def may_replace(log_lines, base=None) -> dict:
+    """The window found another pill's window running (log_lines: its log). {"replace": True,
+    "pid": its backend} or {"replace": False, "reason"}; a refusal goes to blocked.json. So does
+    "did not close" (pending) before the try, which the new backend's start removes."""
+    base = Path(base) if base is not None else st.default_base()
+    distro = os.environ.get("WSL_DISTRO_NAME") if sys.platform.startswith("linux") else None
+    found, why = st.running_pill(log_lines, distro)
+    if found is None:
+        reason = (f"Another voice pill is open and it is not known whether it is in use ({why}), "
+                  "so it was left running and no new one was opened. Hide or quit it where it is used, "
+                  "or end its window, then show the pill here.")
+    else:
+        # The server that started this window judged its own base before this turn began.
+        # That excuses the hidden and 10 minute rules, never a turn going on now.
+        agreed = Path(found["base"]) == base and st.approved(base) == found["pid"]
+        launcher = st._read_json(base / "autostart.json").get("pid")
+        judge = st.pill_turn if agreed else st.pill_in_use
+        used, why = judge(found["base"], found["home"], found["sock"], ignore=launcher)
+        if used is False:
+            st.set_blocked("Another voice pill is open and not in use, but it did not close, so no "
+                           "new one was opened.", base, pending=True)
+            return {"replace": True, "pid": found["pid"]}
+        state = "is in use" if used else "may be in use"
+        reason = (f"Another voice pill is open and {state} ({why}), so it was left running and no new "
+                  f"one was opened. It belongs to {found['base']}. Hide or quit it there, or end its "
+                  "window, then show the pill here.")
+    st.set_blocked(reason, base)
+    return {"replace": False, "reason": reason}
+
+
 def main(argv=None) -> int:
     if argv and argv[0] == "--play-wav":   # the preview's child: play stdin, then exit
         return play_wav_bytes(sys.stdin.buffer.read())
+    if argv and argv[0] == "--may-replace":   # stdin: the running window's log
+        text = sys.stdin.buffer.read().decode("utf-8", "replace")
+        print(json.dumps(may_replace(text.splitlines())), flush=True)
+        return 0
     ctx = Context()
     print(f"voice_pill: started pid={os.getpid()} base={ctx.base} home={ctx.home} sock={ctx.sock} "
           f"TZ={os.environ.get('TZ', '')}", file=sys.stderr, flush=True)
     st.prune_log = _log_prune
     lock = acquire_lock(ctx.base)
+    deadline = time.monotonic() + OLD_BACKEND_WAIT_S
+    while lock is None and st.approved(ctx.base) and time.monotonic() < deadline:
+        time.sleep(0.1)   # the backend this one replaces is on its way out
+        lock = acquire_lock(ctx.base)
     if lock is None:
         print("voice_pill: another backend is running", file=sys.stderr)
         return 1
     st.enable_backend_mode()  # this process may sleep on a busy file; the server may not
     _install_stop_signals()
     alive_file = ctx.base / "backend.json"  # pill_autostart: a window is already up
-    st._write_json(alive_file, {"pid": os.getpid(), **st._identity(os.getpid())})  # start_unknown if ps failed
+    me = {"pid": os.getpid(), **st._identity(os.getpid()), **st.pill_code()}  # start_unknown if ps failed
+    ctx.on_turn = lambda: st._write_json(alive_file, {**me, "turn_at": ctx.turn_at})
+    ctx.on_turn()
+    ctx.launch = st._read_json(ctx.base / "autostart.json")
+    st.set_blocked(None, ctx.base)
     code = 0
     try:
         code = run_stdio(ctx) or 0

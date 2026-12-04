@@ -125,6 +125,14 @@ def current_modules(old):
 # (script, targets, the "(...)" tag its log lines carry). Extend this list, never loosen
 # the comparison. Empty at the baseline.
 INTENDED_SINCE_BASELINE: list = [
+    # In the order the manifests apply them.
+    # Windows VM 2026-11-30: voicemode.env written as UTF-8 and read in any encoding
+    ("patch_env_file_encoding.py", ["config.py"], "(env file encoding)"),
+    # Robert 2026-12-03: 1.2 s of silence ends a turn by default
+    ("patch_silence_default.py", ["config.py"], "(silence default)"),
+    # review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as
+    # conversation_text does (environment, then voicemode.env, quotes ignored)
+    ("patch_heard_text_setting.py", ["heard.py"], "(heard text setting)"),
     # 2026-11-29: the Voice Orb (PR #8), re-anchored on 9.2.0: measured levels, a
     # playback-scoped click-to-interrupt, and the persistent input-only mute.
     ("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
@@ -133,9 +141,6 @@ INTENDED_SINCE_BASELINE: list = [
     # per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29)
     ("patch_session_label_override.py", ["tools/converse.py"], "(session label override)"),
     ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
-    # review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as
-    # conversation_text does (environment, then voicemode.env, quotes ignored)
-    ("patch_heard_text_setting.py", ["heard.py"], "(heard text setting)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = [
