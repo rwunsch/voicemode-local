@@ -9,6 +9,7 @@
   var orbPress = null, orbMoved = false;
   var orbPalette = null, lastOrbOnly = null;
   var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  var ORB_ROTATION_MS = 12000;
   var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = 0;
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
@@ -81,8 +82,7 @@
     if (orbFrameTime !== null) orbElapsed += Math.min(now - orbFrameTime, 160);
     orbFrameTime = now;
     var frame = Math.floor(orbElapsed / 80) % 60;
-    // Give the changing material an obvious direction of travel inside the fixed face.
-    orbFace.style.setProperty("--orb-flow-turn", (22 * Math.sin(orbElapsed * Math.PI / 1800)) + "deg");
+    orbFace.style.setProperty("--orb-flow-turn", (orbElapsed % ORB_ROTATION_MS * 360 / ORB_ROTATION_MS) + "deg");
     if (frame !== orbFrame) {
       orbFrame = frame;
       orbFace.style.setProperty("--orb-frame-x", (frame % 10 * 100 / 9) + "%");
@@ -115,7 +115,8 @@
     else if (vm.phase !== "paused") orbPalette = null;
     document.body.dataset.orbPalette = orbPalette || "";
     var visible = surfaceVisible === null ? !document.hidden : surfaceVisible;
-    var motion = orbEnabled && vm.connected && lastVisible && visible && !hidden && !reducedMotion.matches &&
+    var voiceActive = vm.phase === "working" || (vm.inTurn && vm.phase !== "paused");
+    var motion = orbEnabled && voiceActive && lastVisible && visible && !hidden && !reducedMotion.matches &&
       vm.mode !== "dot" && vm.mode !== "tab";
     document.body.dataset.orbMotion = String(motion);
     var interruptible = vm.phase === "speaking" && snapshot && snapshot.playback_id;
@@ -132,7 +133,7 @@
     if (levelTimer !== null) clearTimeout(levelTimer);
     var level = motion ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
-    // The material moves while the Orb is visible. Only the halo follows audio levels.
+    // Turn boundaries keep the same clock. Only the halo follows audio levels.
     setOrbAnimation(motion);
     orbBubble.style.setProperty("--level", level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8));
     if (level !== null) levelTimer = setTimeout(function () {

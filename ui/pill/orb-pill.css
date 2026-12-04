@@ -181,7 +181,7 @@ body[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
   content: ""; position: absolute; inset: 0; background-image: url(orb-felix-motion.webp);
   opacity: 0; transition: opacity 180ms ease;
 }
-body[data-orb-layout][data-orb-motion=true] .orb-pigment:not(.orb-blue)::after { opacity: 1; }
+body[data-orb-layout]:is([data-orb-motion=true], [data-phase=paused]) .orb-pigment:not(.orb-blue)::after { opacity: 1; }
 .orb-blue, .orb-shade { display: none; }
 body[data-orb-layout][data-orb=animated] .orb-blue {
   display: block;
