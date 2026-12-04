@@ -672,3 +672,9 @@ test("still listening: the status line points at Done", () => {
   const speaking = model.viewModel(snap({ phase: "speaking", still_listening: true }), 0, 0);
   assert.notEqual(speaking.stateText, model.STILL_LISTENING_TEXT);
 });
+
+test("Quit is asked again until a snapshot shows the close was written", () => {
+  assert.deepEqual(model.quitStep(false, true), { quitting: false, resend: false });
+  assert.deepEqual(model.quitStep(true, true), { quitting: true, resend: true });
+  assert.deepEqual(model.quitStep(true, false), { quitting: false, resend: false });
+});

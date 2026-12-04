@@ -145,11 +145,16 @@ ENV_ENCODING_LINES = [
     b'    {"patch": "patch_env_file_encoding.py", "targets": ["config.py"], "why": "voicemode.env is written as UTF-8 and read in whatever encoding wrote it: a cp1252 template (multiplication sign) crashed every UTF-8-mode voice server at import on Windows"},\n',
 ]
 ENV_ENCODING_PATCHES = [("patch_env_file_encoding.py", ["config.py"])]
+# Robert 2026-12-03: 1.2 s of silence ends a turn by default; right after the line above.
+SILENCE_LINES = [
+    b'    {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},\n',
+]
+SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
 INTENDED = {
-    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES,
+    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
                       "copies": [], "edits": []},
-    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES, "copies": [], "edits": []},
+    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": [], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

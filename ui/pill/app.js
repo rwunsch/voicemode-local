@@ -7,7 +7,7 @@
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
-  var hidden = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
+  var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
 
   function send(obj) {
     try { if (window.pillTransport) window.pillTransport.send(JSON.stringify(obj)); } catch (e) { /* no transport */ }
@@ -164,7 +164,10 @@
     var count = s.barge && typeof s.barge.count === "number" ? s.barge.count : null;
     interruptedUntil = M.interruptFlash(wasStale ? null : lastBargeCount, count, lastSeen, interruptedUntil);
     lastBargeCount = count;
-    var h = M.nextHidden(hidden, prevVisible, s.visible, wasStale);
+    var q = M.quitStep(quitting, s.visible);
+    quitting = q.quitting;
+    if (q.resend) send({ cmd: "dismiss" });
+    var h = quitting || M.nextHidden(hidden, prevVisible, s.visible, wasStale);
     if (hidden && !h) lastMode = null; // resend the mode so the wrapper shows the window again
     hidden = h;
     if (ui === null) ui = Object.assign({}, s.ui); // restore once; afterwards the page owns it
@@ -187,14 +190,16 @@
   $("pause").onclick = press("end"); $("ctlMain").onclick = press("end");
   $("ctlMic").onclick = press("mic");
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
-  // icon's menu, whose wrapper sends {"cmd":"quit"}: hidden until voice restarts or the pill is asked for.
+  // icon's menu, whose wrapper sends {"cmd":"quit"}: the backend writes the close and
+  // ends the pill's process (hides it where nothing could start it again), and the pill stays away
+  // until voice restarts from scratch or it is asked for.
   // Quit is only reachable from the tray, so ui.minimized is true then; left so, the next voice
   // session would come back as a tray icon only (code review of 33d87cb). Un-minimize first,
   // without showing the window now: lastMode is set so render does not send the mode.
   function quitPill() {
     ui = Object.assign({}, ui, { minimized: false });
     send({ cmd: "save_ui", ui: ui });
-    send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
+    quitting = true; send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
     lastMode = modeOf(ui);
     render();
   }

@@ -132,6 +132,8 @@ INTENDED_SINCE_BASELINE: list = [
     ("patch_heard_text_setting.py", ["heard.py"], "(heard text setting)"),
     # Windows VM 2026-11-30: voicemode.env written as UTF-8 and read in any encoding
     ("patch_env_file_encoding.py", ["config.py"], "(env file encoding)"),
+    # Robert 2026-12-03: 1.2 s of silence ends a turn by default
+    ("patch_silence_default.py", ["config.py"], "(silence default)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = []

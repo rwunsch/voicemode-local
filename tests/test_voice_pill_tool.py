@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -13,6 +14,7 @@ PATCHES = Path(__file__).resolve().parent.parent / "patches"
 @pytest.fixture()
 def tool(monkeypatch, tmp_path):
     """(module, state, fake autostart, registered tools), the state under a throwaway HOME."""
+    before = set(threading.enumerate())
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)
     monkeypatch.setenv("VOICEMODE_PILL", "true")
@@ -32,13 +34,18 @@ def tool(monkeypatch, tmp_path):
     pa.ensure = ensure
     pa.start_result = None   # set to ("failed", why) to fake a start that did not happen
 
-    def start(base=None):
+    def start(base=None, show=False):
+        if show:
+            st.set_pill_closed(False)
         if pa.start_result is not None:
             pa.calls.append(base)
             return pa.start_result
         return ("started", "") if ensure(base) else ("not_due", "")
     pa.start = start
     pa.backend_alive = lambda base=None: pa.alive
+    pa.pid, pa.kept = None, ""
+    pa.older_kept = lambda base=None: pa.kept
+    pa.backend_pid = lambda base=None: pa.pid if pa.pid else (1 if pa.alive else None)
     pa.kind, pa.autostart, pa.mac_venv = "windows", True, tmp_path / "pill-venv-python"
     pa.platform_kind = lambda: pa.kind
     pa.autostart_on = lambda: pa.autostart
@@ -59,7 +66,15 @@ def tool(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("vbt_tool", PATCHES / "voice_barge_tool.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod, st, pa, tools
+    mod.SHOW_WAIT_S = 0.0
+    yield mod, st, pa, tools
+    # A test's timers (st.set_blocked with no base) must end here, before the monkeypatches are
+    # undone: one that ran on afterwards resolved the real ~/.voicemode/pill (2026-12-04).
+    started = [t for t in threading.enumerate() if t not in before]
+    for t in started:
+        t.join(10)
+    left = [t for t in started if t.is_alive()]
+    assert not left, f"threads still running at teardown: {left}"
 
 
 def run(mod, action="status"):
@@ -104,7 +119,7 @@ def test_show_names_why_the_window_was_not_started(tool):
     assert "not set up" in out and "voicemode-switch" not in out
     pa.kind = "windows"
     out = run(mod, "show")
-    assert "already" in out and "starting" in out and "could not" not in out.lower()
+    assert "already tried" in out and "could not" not in out.lower()
 
 
 def test_show_with_the_pill_off_does_not_start_it(tool, monkeypatch):
@@ -185,6 +200,121 @@ def test_show_says_a_failed_start_failed_and_why(tool):
     pa.start_result = ("failed", "the middle process exited with 1: not executable")
     out = run(mod, "show")
     assert "could not start" in out.lower() and "not executable" in out and "starting" not in out.lower()
+
+
+def test_show_and_status_say_why_another_pill_kept_this_one_from_opening(tool):
+    mod, st, pa, _ = tool
+    real = pa.start
+
+    def start(base=None, show=False):
+        out = real(base, show)
+        st.set_blocked("Another voice pill is open and is in use (x).")
+        return out
+    pa.start = start
+    assert run(mod, "show") == "Another voice pill is open and is in use (x)."
+    assert "in use (x)" in run(mod, "status")
+    pa.start = lambda base=None, show=False: ("not_due", "")   # asked again within the spacing
+    assert "in use (x)" in run(mod, "show")
+    pa.alive = True      # an older pill of this same base is the one in the way
+    assert "in use (x)" in run(mod, "status") and "in use (x)" in run(mod, "show")
+
+
+def test_show_waits_past_the_old_backend_for_the_answer(tool):
+    mod, st, pa, _ = tool
+    mod.SHOW_WAIT_S = 5.0
+    pa.alive, pa.pid = True, 111            # the old pill of this base is up
+
+    def start(base=None, show=False):
+        import threading
+        threading.Timer(0.6, lambda: st.set_blocked("It is in use (late).")).start()
+        return ("started", "")
+    pa.start = start
+    assert run(mod, "show") == "It is in use (late)."
+
+
+def test_show_ends_the_wait_when_the_new_backend_is_up(tool):
+    import threading
+    import time
+    mod, st, pa, _ = tool
+    mod.SHOW_WAIT_S = 5.0
+    pa.alive, pa.pid = True, 111
+    st.set_blocked("not closed", pending=True)
+
+    def start(base=None, show=False):
+        def up():
+            st.set_blocked(None)
+            pa.pid = 222
+        threading.Timer(0.4, up).start()
+        return ("started", "")
+    pa.start = start
+    began = time.monotonic()
+    assert "starting" in run(mod, "show") and time.monotonic() - began < 4
+
+
+def test_a_start_still_pending_is_said_to_be_still_opening(tool):
+    mod, st, pa, _ = tool
+
+    def start(base=None, show=False):
+        st.set_blocked("It was asked to close but did not.", pending=True)
+        return ("started", "")
+    pa.start = start
+    for out in (run(mod, "show"), run(mod, "status")):
+        assert "still opening" in out and "did not" not in out
+    st._write_json(st._base(None) / "blocked.json",
+                   {"reason": "It was asked to close but did not.", "at": 1.0, "pending": True})
+    assert "did not" in run(mod, "status")
+
+
+def test_a_start_that_never_answers_is_still_opening_then_has_a_reason(tool):
+    import time
+    mod, st, pa, _ = tool
+
+    def start(base=None, show=False):
+        st.set_blocked("gave no answer", pending=True)
+        return ("started", "")
+    pa.start = start
+    assert mod.OPENING_S >= 60.0            # Windows: 3 s + 22 s + 10 s, and the starts around them
+    out = run(mod, "show")
+    assert "still opening" in out and "older pill was asked" not in out
+    for at in (time.time() - mod.OPENING_S - 1, time.time() + 9e6):
+        st._write_json(st._base(None) / "blocked.json", {"reason": "gave no answer", "at": at, "pending": True})
+        assert "gave no answer" in run(mod, "status")
+
+
+def test_show_says_that_an_older_pill_of_this_install_was_kept(tool):
+    mod, _, pa, _ = tool
+    pa.alive, pa.result, pa.kept = True, False, "it was used 1 min ago"
+    out = run(mod, "show")
+    assert "already" in out and "older version" in out and "it was used 1 min ago" in out
+
+
+def test_show_names_the_start_limit_before_any_recorded_reason(tool):
+    mod, st, pa, _ = tool
+    pa.alive, pa.kept, pa.start_result = True, "it was used 2 min ago", ("not_due", "the 20 s limit")
+    st.set_blocked("It is in use (x).")
+    out = run(mod, "show")
+    assert "older version" in out and "the 20 s limit" in out and "used" not in out and "in use" not in out
+
+
+def test_show_ignores_a_reason_dated_in_the_future(tool):
+    import time
+    mod, st, pa, _ = tool
+    pa.alive, pa.result = True, False
+    st._write_json(st._base(None) / "blocked.json", {"reason": "It is in use (x).", "at": time.time() + 9e6})
+    assert "already showing" in run(mod, "show")
+
+
+def test_show_never_guesses_that_a_start_is_under_way(tool):
+    mod, _, pa, _ = tool
+    pa.result = False                       # within the launch spacing, nothing else known
+    out = run(mod, "show")
+    assert "probably" not in out and "ask again" in out and "20 s" in out
+
+
+def test_show_does_not_report_a_refusal_from_an_earlier_start(tool):
+    mod, st, _, _ = tool
+    st._write_json(st._base(None) / "blocked.json", {"reason": "old news", "at": 1.0})
+    assert "old news" not in run(mod, "show")
 
 
 # -- voice_barge status shows the recorded interruption latency ----------------

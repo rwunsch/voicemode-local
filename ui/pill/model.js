@@ -211,6 +211,13 @@
     return !(snapshotVisible === true && (wasStale || prevVisible === false));
   }
 
+  // Quit: asked again on each snapshot that still shows the pill, until one shows the close was
+  // written (or the window ended). A backend that is restarting or was killed cannot lose it.
+  function quitStep(quitting, snapshotVisible) {
+    var on = quitting && snapshotVisible === true;
+    return { quitting: on, resend: on };
+  }
+
   // A barge click: the switch shows the wanted state at once, marked pending, until a snapshot
   // agrees or PENDING_MS passes (Mac, 2026-11-13: the label waited 1-2 s for the next tick, and
   // a click with no visible change read as "I can't click it"). keep is what the page holds on to.
@@ -278,7 +285,7 @@
   }
 
   var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
-    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, aimedAt: aimedAt, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
+    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, aimedAt: aimedAt, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;
 })();
