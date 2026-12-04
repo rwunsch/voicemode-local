@@ -7,7 +7,7 @@
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
-  var hidden = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
+  var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
 
   function send(obj) {
     try { if (window.pillTransport) window.pillTransport.send(JSON.stringify(obj)); } catch (e) { /* no transport */ }
@@ -164,7 +164,10 @@
     var count = s.barge && typeof s.barge.count === "number" ? s.barge.count : null;
     interruptedUntil = M.interruptFlash(wasStale ? null : lastBargeCount, count, lastSeen, interruptedUntil);
     lastBargeCount = count;
-    var h = M.nextHidden(hidden, prevVisible, s.visible, wasStale);
+    var q = M.quitStep(quitting, s.visible);
+    quitting = q.quitting;
+    if (q.resend) send({ cmd: "dismiss" });
+    var h = quitting || M.nextHidden(hidden, prevVisible, s.visible, wasStale);
     if (hidden && !h) lastMode = null; // resend the mode so the wrapper shows the window again
     hidden = h;
     if (ui === null) ui = Object.assign({}, s.ui); // restore once; afterwards the page owns it
@@ -173,27 +176,30 @@
 
   function cmd(c, extra) { return function () { send(Object.assign({ cmd: c }, extra)); }; }
   // A click lands on what the button showed when it was aimed at: a button whose meaning
-  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click.
+  // changed in the last GUARD_MS (a reply ending turns Pause into Done) ignores the click. The
+  // click names the session the page showed, so a late Voice off or Done never hits the next chat.
   function press(which) {
     return function () {
       var b = M.viewModel(snapshot, lastSeen, Date.now())[which];
       if (!b.visible || !b.enabled || !b.cmd) return;
       if (Date.now() - (changedAt[which] || 0) < M.GUARD_MS) return;
-      send({ cmd: b.cmd });
+      send(M.aimedAt({ cmd: b.cmd }, floorPid));
     };
   }
   $("main").onclick = press("primary"); $("ctlPause").onclick = press("primary");
   $("pause").onclick = press("end"); $("ctlMain").onclick = press("end");
   $("ctlMic").onclick = press("mic");
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
-  // icon's menu, whose wrapper sends {"cmd":"quit"}: hidden until voice restarts or the pill is asked for.
+  // icon's menu, whose wrapper sends {"cmd":"quit"}: the backend writes the close and
+  // ends the pill's process (hides it where nothing could start it again), and the pill stays away
+  // until voice restarts from scratch or it is asked for.
   // Quit is only reachable from the tray, so ui.minimized is true then; left so, the next voice
   // session would come back as a tray icon only (code review of 33d87cb). Un-minimize first,
   // without showing the window now: lastMode is set so render does not send the mode.
   function quitPill() {
     ui = Object.assign({}, ui, { minimized: false });
     send({ cmd: "save_ui", ui: ui });
-    send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
+    quitting = true; send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
     lastMode = modeOf(ui);
     render();
   }
@@ -204,13 +210,14 @@
     send({ cmd: "preview_voice", voice: $("voice").value });
     render();
   };
-  $("voice").onchange = function () { send({ cmd: "set_voice", voice: this.value }); this.blur(); };
+  // floorPid: the session the menus showed at the last render (a late pick is then dropped).
+  $("voice").onchange = function () { send(M.aimedAt({ cmd: "set_voice", voice: this.value }, floorPid)); this.blur(); };
   $("language").onchange = function () {
     // A voice speaks its own language: switch to that language's voice first (the current one if
     // it is listed there, else the first), then the language. Nothing listed: the language alone.
     var voice = M.voiceForLanguage(snapshot && snapshot.voices_by_language, this.value, snapshot && snapshot.voice);
-    if (voice && voice !== (snapshot && snapshot.voice)) send({ cmd: "set_voice", voice: voice });
-    send({ cmd: "set_language", language: this.value });
+    if (voice && voice !== (snapshot && snapshot.voice)) send(M.aimedAt({ cmd: "set_voice", voice: voice }, floorPid));
+    send(M.aimedAt({ cmd: "set_language", language: this.value }, floorPid));
     this.blur();
   };
   $("barge").onclick = function () {

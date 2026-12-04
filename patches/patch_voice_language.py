@@ -17,11 +17,14 @@ anywhere, Copilot CLI, VS Code).
 
 The fix
 =======
-Append a short LANGUAGE-LOCKED VOICES note right after upstream's persona
-convention bullet in the converse docstring. That bullet appears twice in
-converse.py (two registrations of the tool), and both get the note.
+voice-mode 9.2.0 (VM-2442) cut the converse tool description: each parameter's text
+lives once in ``_PARAM_DESCRIPTIONS`` and both signatures (the MCP wrapper and
+``_converse_core``) take it through ``_param(name)``. A short LANGUAGE-LOCKED VOICES note is
+appended to the "voice" entry (``tools/converse.py:3151-3152``), so both registrations
+carry it, on the parameter the agent is choosing when it matters.
 
-Anchors verified against voice-mode 8.12.0 (2026-10-19).
+Anchors verified against voice-mode 9.2.0 (2026-11-29). On 8.12.0 (the note sat after the
+persona bullet of the docstring) it reports drift: this branch is for 9.2.0.
 Idempotent; fails loudly on drift.
 
 Usage: patch_voice_language.py [<path-to-converse.py>]
@@ -32,15 +35,18 @@ from pathlib import Path
 MARKER = "LANGUAGE-LOCKED VOICES"
 
 ANCHOR = (
-    "     speaking in-character (index: PERSONAS.md). MCP-resource version planned: VM-1222.\n"
+    "    \"voice\": (\"TTS voice (lowercase, with its prefix: bm_daniel, af_sky) or an absolute \"\n"
+    "              \".wav path to clone. Omit for the default; voice://voices lists them.\"),\n"
 )
 NOTE = (
-    "   - LANGUAGE-LOCKED VOICES (voicemode-local): a voice speaks only its own language.\n"
-    "     dm_martin and p_de_* are German: write EVERY message for them in German, even\n"
-    "     if the user speaks English. af_*/am_*/bf_*/bm_* are English. If the conversation\n"
-    "     changes language, change the voice too. Never send text in another language.\n"
+    "    \"voice\": (\"TTS voice (lowercase, with its prefix: bm_daniel, af_sky) or an absolute \"\n"
+    "              \".wav path to clone. Omit for the default; voice://voices lists them.\"\n"
+    "              \" LANGUAGE-LOCKED VOICES: a voice speaks only its own language. dm_martin \"\n"
+    "              \"and p_de_* are German: write EVERY message for them in German, even if the \"\n"
+    "              \"user speaks English. af_*/am_*/bf_*/bm_* are English. If the conversation \"\n"
+    "              \"changes language, change the voice too.\"),\n"
 )
-EXPECTED = 2
+EXPECTED = 1
 
 
 def _read(target: Path):
@@ -62,12 +68,12 @@ def apply(target: Path) -> int:
     count = src.count(ANCHOR)
     if count != EXPECTED:
         print(
-            f"ANCHOR DRIFT: persona bullet matched {count} times (expected {EXPECTED}) in "
+            f"ANCHOR DRIFT: the \"voice\" parameter description matched {count} times (expected {EXPECTED}) in "
             f"{target}. Upstream converse.py changed — update patches/patch_voice_language.py.",
             file=sys.stderr,
         )
         return 1
-    out = src.replace(ANCHOR, ANCHOR + NOTE)
+    out = src.replace(ANCHOR, NOTE)
     compile(out, str(target), "exec")  # syntax safety net before writing
     _write(target, out, crlf)
     print(f"  patched (voice language): {target}")

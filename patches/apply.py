@@ -78,7 +78,7 @@ def unshare(path: Path, out) -> None:
 STAMP_NAME = "voicemode_local_patches.json"
 STALE_EXIT = 3
 MARKER = "voicemode-local"
-UPSTREAM_PIN = "voice-mode==8.12.0"
+UPSTREAM_PIN = "voice-mode==9.2.0"
 
 
 def patch_set_id(manifest: dict, patches: Path = HERE) -> str:

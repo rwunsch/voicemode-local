@@ -17,6 +17,13 @@ never the fallback (no silent cloud substitution). Any other failure, or nothing
 to, returns today's result unchanged. A success records "Voice X is not installed here; spoke
 with Y." in the converse call's notes (notes_scope), which converse adds to its result.
 
+voice-mode 9.x resolves the voice before any endpoint is tried and refuses a name no endpoint
+claims (voice_profiles.Unresolvable), so with_fallback never sees those. resolution_fallback is
+the same choice made at that point: patch_voice_fallback.py wraps resolve_voice so a refused
+bare voice id that names its language (dm_martin, p_de_eva, bf_x) resolves to the installed
+voice choose() picks, with the same note. A name that names no language (a typo like
+xx_nonexistent), a path, a group walk or an index stays refused.
+
 Stdlib only; copied into voice_mode (manifest "copy" step), loaded on its own by the tests.
 """
 import asyncio
@@ -110,6 +117,13 @@ def note(requested, used):
     return f"Voice {requested} is not installed here; spoke with {used}."
 
 
+def _record(said):
+    """Add said to the converse call's notes, once: the resolver runs several times a turn."""
+    notes = NOTES.get()
+    if notes is not None and said not in notes:
+        notes.append(said)
+
+
 @contextlib.contextmanager
 def notes_scope():
     """Collects the notes of one converse call (tasks it starts share the list)."""
@@ -150,11 +164,34 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
         return second
     said = note(voice, fallback)
     logger.warning(f"voice fallback: {said}")
-    notes = NOTES.get()
-    if notes is not None:
-        notes.append(said)
+    _record(said)
     config = second[-1]
     if isinstance(config, dict):
         config["requested_voice"] = voice
         config["voice_fallback_note"] = said
     return second
+
+
+def resolution_fallback(voice, *, base_urls, configured, is_local, installed=None):
+    """For a voice the resolver refused: the installed local voice to speak instead, or None.
+
+    Only a bare voice id whose language its name tells (language_from_id) qualifies; choose()
+    picks among the voices the local servers list (installed_voices, never a cloud endpoint).
+    Records the note like with_fallback. Synchronous, as the resolver is. Never raises."""
+    if not isinstance(voice, str) or not language_from_id(voice):
+        return None
+    if voice.startswith(("/", "./", "../", "~")) or "/" in voice or "[" in voice:
+        return None
+    try:
+        pairs = installed() if installed is not None else installed_voices(base_urls, is_local)
+        fallback = choose(voice, pairs, configured)
+    except Exception:  # noqa: BLE001 - the fallback must never make a refusal worse
+        logger.warning("voice fallback: could not choose a voice", exc_info=True)
+        return None
+    if not fallback:
+        logger.warning(f"voice fallback: voice {voice} is not installed and no installed voice can stand in")
+        return None
+    said = note(voice, fallback)
+    logger.warning(f"voice fallback: {said}")
+    _record(said)
+    return fallback

@@ -2,7 +2,7 @@
 client's folder, which the native launcher passes as VOICEMODE_CLIENT_FOLDER, because
 voice-mode itself now runs in the runtime folder.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 converse.py>
+Run with: VM_SRC=<dir holding pristine voice-mode converse.py>
 """
 import importlib.util
 import os
@@ -24,9 +24,9 @@ def _load(name):
 
 
 def _converse(tmp_path, crlf=False):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set")
+        pytest.skip("VM_SRC not set")
     target = tmp_path / "converse.py"
     data = (Path(raw) / "converse.py").read_bytes()
     target.write_bytes(data.replace(b"\n", b"\r\n") if crlf else data)

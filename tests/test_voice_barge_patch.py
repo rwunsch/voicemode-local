@@ -1,6 +1,6 @@
 """Behaviour of patch_voice_barge on pristine 8.12.0 sources.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_voice_barge_patch.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_voice_barge_patch.py
 """
 import ast
 import importlib.util
@@ -25,9 +25,9 @@ def _patch(script, target):
 
 @pytest.fixture(scope="module")
 def work(tmp_path_factory):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     d = tmp_path_factory.mktemp("barge")
     for f in FILES:
         shutil.copy(Path(raw) / f, d / f)

@@ -1,11 +1,11 @@
 """Tests for patches/patch_listen_overrun.py (surgical converse.py patcher).
 
-Sources come from VM812_SRC rather than a vendored fixture: converse.py is
+Sources come from VM_SRC rather than a vendored fixture: converse.py is
 4,620 lines / ~229KB in 8.12.0, and a blob that size goes stale silently. The
-pristine copy is fetched into VM812_SRC by the audit tooling instead.
+pristine copy is fetched into VM_SRC by the audit tooling instead.
 
 Run:
-    VM812_SRC=<dir with pristine 8.12.0 converse.py> pytest tests/test_listen_overrun_patch.py
+    VM_SRC=<dir with pristine voice-mode converse.py> pytest tests/test_listen_overrun_patch.py
 """
 import os
 import shutil
@@ -22,12 +22,12 @@ HOLD_PATCHER = REPO / "patches" / "patch_converse_hold.py"
 
 @pytest.fixture(scope="module")
 def src_dir() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     p = Path(raw)
     if not (p / "converse.py").exists():
-        pytest.fail(f"VM812_SRC={p} has no converse.py")
+        pytest.fail(f"VM_SRC={p} has no converse.py")
     return p
 
 

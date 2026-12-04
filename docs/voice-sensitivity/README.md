@@ -7,7 +7,9 @@ silence. Two numbers decide it:
 
 - **VAD aggressiveness**, 0-3. Higher means more background noise is counted as non-speech,
   so silence is detected sooner in a noisy room.
-- **Silence length** in milliseconds: how long a pause ends the turn.
+- **Silence length** in milliseconds: how long a pause ends the turn. Default 1200 since
+  v1.3.0 (behaviour change: 1000 before, upstream's value; old behaviour via
+  `VOICEMODE_SILENCE_THRESHOLD_MS=1000`). A value you set still wins.
 
 Upstream reads both once, at start (`VOICEMODE_VAD_AGGRESSIVENESS`,
 `VOICEMODE_SILENCE_THRESHOLD_MS`, config.py:948-949 in 8.12.0). A running voice server never

@@ -30,7 +30,7 @@ header() { echo -e "\n${BOLD}=== $1 ===${NC}"; }
 
 # Pinned: our patch anchors (patches/*.py, see patches/apply.sh) target this exact
 # upstream version. Same pin as install.sh. Bump deliberately and re-verify the anchors.
-VOICE_MODE_VERSION="8.12.0"
+VOICE_MODE_VERSION="9.2.0"
 
 # --barge only: macOS echo cancellation for interrupt by voice on the built-in speakers
 # (AVAudioEngine voice processing, patches/voice_barge.py). Pinned; when the venv already

@@ -16,35 +16,37 @@ A second checkout lives at `C:\git\voicemode-local` (from WSL: `/mnt/c/git/voice
 
 ## Voice Selection on Startup
 
-When starting a voice conversation via `/voicemode:converse`, offer voice selection before the first message:
-
-> "Starting voice mode. Want me to pick a random voice for this session, or use the default (af_sky)? You can also name a specific voice."
-
-- **Random voice**: Pick from this pool of distinct-sounding voices (excludes current default):
-  `af_bella`, `af_heart`, `af_nova`, `am_adam`, `am_eric`, `am_puck`, `bf_emma`, `bm_daniel`, `bm_george`, `ff_siwis`, `if_sara`, `im_nicola`
-- **Named voice**: Use it directly as the `voice` parameter
+**Voice per chat (server-side, `VOICEMODE_VOICE_PER_CHAT`, default true; false/0/no/off = one voice for all, as before).** The server picks each chat's voice; do not offer a random pick at startup any more:
+- The first live voice session gets the default voice (or the pill's remembered last pick). Every **new** session gets a **random** local voice of its language that no other live session is using, kept as its own override. A language with one installed voice gets that voice. **Precedence** (Robert, 2026-11-29): (1) a voice or language the user picks in the pill for this session while it has the floor, or with `voice_session_voice`, wins even over the voice you pass, except that for one turn a voice you pass of **another** language is spoken (the voice follows the language of the text); (2) else a voice you pass other than the install's default (STACK `af_heart`, FORUM `am_echo` ...) is spoken, never replaced by the pill's remembered last pick, with no random voice and no question; (3) only no voice, or the default voice, gets the remembered pick (first session) or a random one. A pick in the pill changes only the chat it was made for, and the pill shows each session's actual voice.
+- On such a session's first turn the converse result asks you, once, to ask the user whether the voice is good or another random one should be picked. Do that in a few words.
+- **`voice_session_voice`** tool (`"status"`, `"random"` or a voice id, installed and of the session's language) changes this chat's voice. Do not pass a new `voice` to converse to switch it: a voice the user picked for this session replaces it (a voice of **another** language still gets through for that turn: the voice follows the language of the text)
+- **Spoken name**: the server says the session's name ("voicemode-local: ...") in its own voice before its first spoken turn and whenever another session spoke last. **`voice_session_name`** tool sets it (`""` clears it back to the title); change it when the topic calls for it, keep it short, it is spoken aloud. See `docs/voice-pill/README.md` "Per-chat voices and names"
+- **Named voice**: when the user names a voice, use `voice_session_voice` with it
 - **German**: Piper's `p_de_thorsten`, or `dm_martin` only where the German Kokoro model is installed (`kokoro-onnx-server.py --download-german`, a third-party Hugging Face model; not installed by default, and then dm_martin fails on every server). Stock English Kokoro voices mispronounce German
 - **German voices speak German only.** With `dm_martin` (or any `p_de_*` voice) write every `message` in German, even if the user speaks English. The model phonemizes everything as German, so English text comes out garbled. If the user wants English, switch to an English voice instead
-- **Default / "just start"**: Proceed without specifying a voice
-- **A voice that is not installed** is spoken with an installed local voice of the same language (else the first installed `VOICEMODE_VOICES` entry), never OpenAI; the converse result then says "Voice X is not installed here; spoke with Y." (`patches/voice_fallback.py`)
-- **Echo labels**: `VOICEMODE_ECHO_ASSISTANT_LABEL` / `VOICEMODE_ECHO_USER_LABEL` (default ASSISTANT / USER) set the names in converse's `> **X (voicemode):**` echo lines; read at voice-mode start
+- **Default / "just start"**: Proceed without specifying a voice (per chat on: the server's choice)
+- **A voice that is not installed** is spoken with an installed local voice of the same language (else the first installed `VOICEMODE_VOICES` entry), never OpenAI; the converse result then says "Voice X is not installed here; spoke with Y." (`patches/voice_fallback.py`). On voice-mode 9.x this also happens where the resolver refuses the voice before any request; a name that tells no language (`xx_nonexistent`) stays refused. A voice a configured local endpoint lists at `/v1/audio/voices` (Piper's `p_de_thorsten`) resolves without it (`patches/patch_local_voice_discovery.py`)
+- **Heard log**: `VOICEMODE_SAVE_CONVERSATION_TEXT=false` (or 0/no/off; default true) keeps heard and spoken text out of 9.x's `logs/conversations/heard_*.jsonl`: `heard.append` writes nothing and returns the record with seq 0. Read on every write, from the environment, then `~/.voicemode/voicemode.env`, quotes ignored (as the exchanges log reads it; `patches/patch_heard_text_setting.py`). `heard.py` also works without fcntl (native Windows: msvcrt locks). See `docs/heard-log/README.md`
 - **Speech recognition follows the pill's language**: with a language chosen in the pill, the session's STT request passes its ISO code (de, en, ...) so Whisper does not guess; unset, auto-detect / `VOICEMODE_WHISPER_LANGUAGE` as before
 
-Pass the selected voice as the `voice` parameter on every `mcp__voicemode__converse` call for that session.
+With voice per chat off, pass the selected voice as the `voice` parameter on every `mcp__voicemode__converse` call for that session.
 
-**Also set a session label** so concurrent voice sessions are distinguishable when they
-hand off the mic. At voice-mode start, derive a short 1–3 word label for what this session
-is about (e.g. `queue-naming`, `windows-port`); fall back to the repo name if nothing
-specific stands out. Write it once:
+**Also set a session label** so concurrent voice sessions are distinguishable. At voice-mode
+start, derive a short 1–3 word label for what this session is about (e.g. `queue-naming`,
+`windows-port`); fall back to the repo name if nothing specific stands out, and set it with
+the `voice_session_name` tool. It writes `~/.voicemode/session_names/<id>.txt` under
+`CLAUDE_CODE_SESSION_ID`, else `COPILOT_AGENT_SESSION_ID` (where it ranks above the Copilot
+chat title); a name set at launch (`VOICEMODE_SESSION_NAME`) or by the user for the Claude
+session ranks above it, and the tool says so. Without the tool, write the file:
 
 ```bash
 mkdir -p ~/.voicemode/session_names && \
   printf '%s' '<label>' > ~/.voicemode/session_names/"$CLAUDE_CODE_SESSION_ID".txt
 ```
 
-This label is what a session announces on handoff ("This is <label>, <voice> —") and is
-spoken only when another session is waiting. If the user later says "call this session X",
-rewrite the file with the new label — it takes effect on the next exchange, no restart.
+The server speaks this name before the session's first spoken turn and whenever another
+session spoke the previous turn (per chat on). If the user later says "call this session X",
+call `voice_session_name` with X; it applies from the next exchange, no restart.
 
 ## Switching Voices Mid-Conversation
 
@@ -64,24 +66,16 @@ Three things to know when using `mcp__voicemode__converse`:
    does not queue you at all. Pass `wait_for_conch=true` to join the FIFO
    waiter queue — you then appear in `voicemode conch status`. It fast-fails if
    the holder dies, so you cannot be stuck behind a corpse.
-2. **`conch_mode`** decides how you are served once queued. `"wait"` (the
-   default) blocks until the floor is granted to you; prefer it. `"callback"`
-   returns immediately — your message is **not** spoken at call time — and you
-   are woken when your turn comes, then take the floor by calling converse
-   again. Upstream can only wake through tmux, so `patches/conch_wakers.py`
-   (2026-11-11) wakes per harness: `VOICEMODE_CONCH_WAKE_COMMAND`, Claude Code's
-   session socket (`session_wake.py`, POSIX), or upstream's tmux. **Where none
-   can reach the session, callback is served as wait** (FELIX/Copilot today), so
-   an unwoken callback can no longer block the queue. A woken session that stays
-   away past 10 s may be passed and keeps its place; a busy one is skipped and
-   re-woken (max 5). Validated live on WSL with Claude Code, 2026-11-11 (n=1 per case). Never downgrade a queued
-   question to text, and never give up.
+2. **There is no `conch_mode`** in 9.x: upstream removed callback mode (VM-2078),
+   so a queued call always waits until the floor is granted to it. Never
+   downgrade a queued question to text, and never give up.
 3. **`hold_conch=true`** keeps the floor *across turns* — use it when your next
    converse call continues the same thread (asking a question you will answer,
    or speaking across several turns) so another agent cannot cut in mid-thought.
    It is a short, refreshed TTL (10s idle, re-stamped each turn); override per
    call with `conch_hold_timeout`. Release by simply not passing it next turn.
-   **While another session waits, a hold is limited** (`patches/conch_hold.py`,
+   Upstream releases a held turn that spoke nothing (VM-2045, 9.x).
+   **While another session waits, a hold is limited** (ours: `patches/conch_hold.py`,
    2026-11-11): a held turn that got no reply releases the mic, and at most 3 held
    turns in a row keep it (`VOICEMODE_CONCH_HOLD_MAX_TURNS`).
 
@@ -104,8 +98,10 @@ Inspect and drive the queue:
 
 Sessions are named by `patches/patch_session_name.py` — upstream hardcodes every
 holder as "converse", so without it `conch status` cannot tell your sessions
-apart. The label comes from `VOICEMODE_SESSION_NAME`, else
-`~/.voicemode/session_names/$CLAUDE_CODE_SESSION_ID.txt`, else the repo name.
+apart. The label comes from `VOICEMODE_SESSION_NAME`, else the Claude session's
+user-set name, else `~/.voicemode/session_names/<id>.txt` (Claude Code's id, then Copilot's,
+`patches/patch_session_label_override.py`; `voice_session_name` writes it), else the Copilot
+chat title, else the repo name.
 
 ## Voice Barge-In (stop talking when interrupted)
 
@@ -217,7 +213,8 @@ transcription hangs, that 60s **is** the whole cost: the retry then succeeds in
 about a second, so nothing errors — the turn just goes silent for ~61.5s.
 Measured 2026-09-06: 22% of calls that day, and zero in the 5,651 before it.
 
-`patches/patch_simple_failover.py` makes the timeout configurable. Defaults are
+Upstream makes the timeout configurable since 9.1.0 (our PR #552; our own
+`patch_simple_failover.py` edit for it was retired for 9.2.0). Defaults are
 unchanged, so it is a no-op until you opt in:
 
 | var | scope | default |
@@ -232,7 +229,7 @@ audio length**, and compute mode changes the answer: GPU whisper `small` here is
 median 1.1s / p95 3.6s / max 6.6s (n=67), which is what 15 was sized on. Takes effect on a fresh voice-mode process (`/mcp` → reconnect;
 no full Claude Code restart needed).
 
-The same patch makes upstream's hardcoded **30s TTS timeout** configurable
+`patches/patch_simple_failover.py` makes upstream's hardcoded **30s TTS timeout** configurable
 (`VOICEMODE_TTS_TIMEOUT`, `VOICEMODE_TTS_TIMEOUT_LOCAL`; defaults unchanged). A loaded
 local Kokoro can need longer for one long sentence (Windows 2026-11-13, n=1: 12.4s of
 audio in 40.9s), and with streaming off while barge-in may listen, the whole sentence

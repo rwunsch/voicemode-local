@@ -32,7 +32,7 @@ def test_no_model_provider_import(path):
 
 
 # The helper the patch injects must still recognise the SDK's timeout without importing it.
-# Runs by default (no VM812_SRC): the helper text is executed with the names core.py gives it.
+# Runs by default (no VM_SRC): the helper text is executed with the names core.py gives it.
 def _is_tts_timeout():
     import asyncio
     import importlib.util

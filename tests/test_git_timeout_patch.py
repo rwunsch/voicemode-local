@@ -3,7 +3,7 @@
 Windows 2026-11-13 (n=1, reported by a peer session): config.get_project_path ran
 `git rev-parse --show-toplevel` with no timeout and the MCP stdio pipe as stdin; it hung
 176 s on the event loop and the conch stayed held. Run with:
-VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_git_timeout_patch.py
+VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_git_timeout_patch.py
 """
 import importlib.util
 import os
@@ -20,9 +20,9 @@ SCRIPT = PATCHES / "patch_git_timeout.py"
 
 @pytest.fixture
 def config(tmp_path):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     shutil.copyfile(Path(raw) / "config.py", tmp_path / "config.py")
     return tmp_path / "config.py"
 

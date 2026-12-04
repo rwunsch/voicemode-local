@@ -331,6 +331,20 @@ def test_a_refused_host_start_is_a_result(tmp_path, monkeypatch):
     assert quoted.code == broken.code == "host_command_bad" and runs == []
 
 
+def test_the_host_start_asks_windows_powershell_without_pwsh_7s_module_path(tmp_path, monkeypatch):
+    """Invoke-CimMethod is a module command: a 5.1 that inherited PowerShell 7's PSModulePath
+    (a connector started from pwsh 7) loads 7's modules first (tests/test_powershell_env.py)."""
+    profile = make_profile(tmp_path / "voice")
+    runs = []
+    monkeypatch.setenv("PSModulePath", r"C:\Program Files\PowerShell\7\Modules")
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **kw: runs.append(kw) or SimpleNamespace(
+        stdout="0 5", stderr="", returncode=0))
+    monkeypatch.setattr(host, "background_options", lambda: {})
+    assert host.start_host(profile).code == "host_started"
+    env = runs[0]["env"]
+    assert not [k for k in env if k.upper() == "PSMODULEPATH"] and env.get("PATH") == os.environ.get("PATH")
+
+
 def test_a_word_ending_in_a_backslash_keeps_its_closing_quote(tmp_path, monkeypatch):
     """`"C:\\dir\\"` would read as an escaped quote; the trailing backslash is doubled."""
     profile = make_profile(tmp_path / "voice", host_command=[sys.executable, "voice.py host", "C:\\dir\\"])

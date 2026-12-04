@@ -67,16 +67,35 @@ def test_native_part_is_ascii_and_free_of_powershell_7_syntax():
         assert "-AsHashtable" not in line and "?." not in line, line
 
 
+# Declared edits to the frozen WSL modes (now, then), each must occur exactly once. Anything else
+# that differs from 223edb7 still fails. 2026-11-29: the upstream pin moved to 9.2.0 (the 9.2 port,
+# docs/upstream/9.2.0-batches.md; Robert approved re-anchoring on 9.2.0).
+WSL_EDITS = [
+    ('$pkgs = @("voice-mode==9.2.0")  # pinned: patch anchors target this version\n',
+     '$pkgs = @("voice-mode==8.12.0")  # pinned: patch anchors target this version\n'),
+]
+
+
+def _as_frozen(tail):
+    """The WSL modes' code with the declared edits undone, i.e. as it must be at 223edb7."""
+    assert tail.count(ADDED) == 1
+    tail = tail.replace(ADDED, "", 1)
+    for now, then in WSL_EDITS:
+        assert tail.count(now) == 1, f"declared edit not found exactly once: {now!r}"
+        tail = tail.replace(now, then, 1)
+    return tail
+
+
 def test_wsl_modes_are_unchanged():
     text = _text()
     tail = text[text.index(WSL_START):]
-    assert tail.count(ADDED) == 1
-    digest = hashlib.sha256(tail.replace(ADDED, "", 1).encode("utf-8")).hexdigest()
+    frozen = _as_frozen(tail)
+    digest = hashlib.sha256(frozen.encode("utf-8")).hexdigest()
     original = subprocess.run(["git", "-C", str(REPO), "show", "223edb7:install.ps1"],
                               capture_output=True, check=False)
     if original.returncode == 0:
         old = original.stdout.decode("utf-8")
-        assert tail.replace(ADDED, "", 1) == old[old.index(WSL_START):]
+        assert frozen == old[old.index(WSL_START):]
     assert digest == WSL_TAIL_SHA256
 
 
@@ -194,3 +213,18 @@ def test_native_mode_refuses_a_wsl_checkout_under_windows_powershell():
     assert done.returncode == 1, done.stdout + done.stderr
     assert "WSL path" in done.stdout and "-AllowWslCheckout" in done.stdout
     assert "Python:" not in done.stdout and "windows-native: setup" not in done.stdout
+
+
+def test_windows_powershell_started_by_the_native_install_gets_no_pwsh_7_module_path():
+    """install.ps1 also runs under PowerShell 7; the powershell.exe (5.1) it starts for uv's
+    installer must not inherit 7's PSModulePath, or it lacks Invoke-RestMethod
+    (tests/test_powershell_env.py). Each such start clears the variable and restores it after."""
+    native = _native()
+    starts = [m.start() for m in re.finditer(r"&\s*powershell\.exe\b", native)]
+    assert starts
+    for at in starts:
+        before = native[max(0, at - 600):at]
+        assert "$savedModulePath = $env:PSModulePath" in before, native[at - 200:at + 80]
+        assert "Remove-Item Env:PSModulePath" in before
+        after = native[at:at + 400]
+        assert "finally { $env:PSModulePath = $savedModulePath }" in after

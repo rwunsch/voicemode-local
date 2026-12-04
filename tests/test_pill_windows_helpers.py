@@ -165,10 +165,11 @@ def test_native_setting_uses_the_same_parser():
 
 @pytest.mark.skipif(not os.environ.get("WSL_DISTRO_NAME"), reason="needs to run inside WSL")
 def test_pill_enabled_agrees_with_python_on_this_distro(tmp_path):
-    # Read only: this distro's real ~/.voicemode/voicemode.env.
+    # Read only: this distro's real ~/.voicemode/voicemode.env (the window reads that one; conftest
+    # isolates HOME, so the real home comes from VML_TEST_REAL_HOME).
     sys.path.insert(0, str(REPO / "patches"))
     import voice_pill_state as st
-    home = Path.home() / ".voicemode"
+    home = Path(os.environ.get("VML_TEST_REAL_HOME") or Path.home()) / ".voicemode"
     path = next((p for p in (home / "voicemode.env", home / ".voicemode.env") if p.exists()), None)
     text = path.read_text(encoding="utf-8-sig") if path else ""
     want = 1 if st._parse_env(text).get("VOICEMODE_PILL", "").strip().lower() == "true" else 0

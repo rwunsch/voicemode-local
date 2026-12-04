@@ -204,9 +204,9 @@ def test_no_provider_key_text():
 # -- the real thing: pristine 8.12.0 and the whole manifest ---------------------------
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC is not set")
+        pytest.skip("VM_SRC is not set")
     return Path(raw)
 
 
@@ -273,7 +273,9 @@ def test_whole_manifest_applies_and_resolves_in_the_loop(tmp_path, native):
                "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
                "conch_queue.py": "conch_queue.py", "conch.py": "conch.py", "config.py": "config.py",
                "tools/configuration_management.py": "configuration_management.py",
-               "conversation_logger.py": "conversation_logger.py"}
+               "conversation_logger.py": "conversation_logger.py",
+               "provider_discovery.py": "provider_discovery.py", "voice_profiles.py": "voice_profiles.py",
+               "heard.py": "heard.py"}
     for rel, name in sources.items():
         shutil.copy(src / name, pkg / rel)
     args = [sys.executable, str(PATCHES / "apply.py"), "--package-dir", str(pkg)]

@@ -29,15 +29,23 @@ In order, `apply.py`:
 
 Checked byte-identical: on a scratch copy of pristine 8.12.0 (193 files), the new
 `apply.sh` and `apply.py` produced the same content, file modes and log as `apply.sh` at
-8055781, and the hard-linked file stayed pristine. `tests/test_apply_py.py` redoes this
-on every run, taking the old `patches/` from git.
+8055781, and the hard-linked file stayed pristine. `tests/test_baseline_812_history.py`
+redoes this, frozen as of v1.2.28 (8359c41), with everything taken from git.
+
+Since the 9.2.0 port the live baseline is the finished port, f8da2cc, on pristine 9.2.0:
+`tests/test_apply_py.py` (output, modes and log of the WSL/Mac list) and
+`tests/test_native_manifest.py` (both manifest files, and both lists' output) compare
+today's `apply.py` against `apply.py` at f8da2cc from git. A step added since is listed in the tests'
+`INTENDED` lists (empty at the baseline) and applied to the baseline's output; a changed
+output of an existing patch step fails. Copied modules are exempt, as before: today's are
+laid over the baseline.
 
 ## Order
 
 | # | Step | Targets | Depends on |
 |---|---|---|---|
 | 1 | patch_listen_overrun | converse | none |
-| 2 | patch_turns_playback_stop | converse | none |
+| 2 | ~~patch_turns_playback_stop~~ retired 2026-11-29: upstream 9.1.0 has #555 | | |
 | 3 | patch_simple_failover | simple_failover | none |
 | 4 | patch_session_name | converse | none |
 | 5 | patch_control_hold | control_channel | none |
@@ -53,7 +61,7 @@ on every run, taking the old `patches/` from git.
 | 15 | copy tts_chunks; patch_tts_chunks | simple_failover | 3 (patched file); tts_chunks first |
 | 16 | patch_tts_no_double_synthesis | core, streaming | none |
 | 17 | copy voice_languages, voice_fallback; patch_voice_fallback | simple_failover, converse | 15 if present; the copies first |
-| 18 | patch_echo_labels | converse | none |
+| 18 | ~~patch_echo_labels~~ deleted 2026-11-29: a no-op on 9.2.0, which has no echo lines (VM-2442) | | |
 | 19 | patch_stt_language | simple_failover | 10 (voice_pill_state), 17 (voice_languages) |
 
 Steps 15 and 16 (2026-11-14) run after the conch, allowlist and git-timeout steps, in both lists; on
@@ -65,10 +73,19 @@ Steps 17-19 (2026-11-17) follow 16 in both lists, Windows-only steps still last.
 `simple_tts_failover` / `simple_tts_synthesize` (whatever they are by then, tts_chunks' wrapper
 included) and `_converse_core` at the end of their files: when every local TTS server rejected the
 voice as unknown, the turn is spoken once more with an installed local voice of the same language,
-and converse's result says "Voice X is not installed here; spoke with Y." Step 18 relabels the echo
-lines of both converse docstrings from `VOICEMODE_ECHO_ASSISTANT_LABEL` / `VOICEMODE_ECHO_USER_LABEL`
-(a decorator applied before `@mcp.tool()`). Step 19 passes the pill's language for the session as
+and converse's result says "Voice X is not installed here; spoke with Y." Step 19 passes the pill's language for the session as
 the STT request's `language`.
+
+The table covers the steps up to 2026-11-17; `patches/manifest.json` is the full list.
+
+**On voice-mode 9.2.0 (2026-11-29).** Retired, because upstream now does it:
+turns_playback_stop (#555), load_scipy_early (VM-2254), conch_wakers and its copy
+(VM-2078, callback mode removed), simple_failover edits 1-2 (#538, #552), windows_tempfile
+(#587), echo_labels (VM-2442: no echo lines left). Ported onto 9.2.0's code: session_name,
+voice_language, audio_deadline (converse), control_transport, voice_fallback (also at
+resolution time), conch_fairness (on `release(spoke=)`, VM-2045). New: heard_text_switch
+and local_voice_discovery. Step by step, with the upstream evidence:
+`docs/upstream/9.2.0-batches.md`.
 
 Optional dependencies, so FELIX's tree (no hold or session-name patches) works:
 
@@ -116,13 +133,13 @@ The marker makes a patch idempotent, but it also means a patch whose text change
 needs pristine files again:
 
 ```bash
-uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==8.12.0"
+uv pip install --python .venv/bin/python3 --reinstall-package voice-mode "voice-mode==9.2.0"
 ./patches/apply.sh
 ```
 
-Since v1.1.2, `patch_conch_wakers.py` and `patch_conch_fairness.py` say so on stderr when
-a file carries their marker but not their current text ("carries an older version of
-this patch; it is kept"). They still exit 0 and change nothing.
+Since v1.1.2, `patch_conch_fairness.py` says so on stderr when
+a file carries its marker but not its current text ("carries an older version of
+this patch; it is kept"). It still exits 0 and changes nothing.
 
 Since 2026-11-29 this can no longer happen silently. `apply.py` writes the patch set it
 applied (a sha256 over the manifest and every file it lists) to
@@ -142,11 +159,15 @@ listed input changes, so it picks up new text by itself.
 ## Tests
 
 - `tests/test_patch_trees.py`: the four trees, CRLF, and a drift case per patch.
-- `tests/test_apply_py.py`: the byte-identical check against the old `apply.sh`, the
+- `tests/test_apply_py.py`: the byte-identical check against the 9.2.0 baseline, the
   hard-link break, and how the manifest is handled.
-- `tests/test_apply_windows.py`, through `VM812_SRC=... tests/run_windows_transport_tests.sh`:
+- `tests/test_native_manifest.py`: both manifest files and both lists' output against the
+  9.2.0 baseline; the native list's FELIX steps.
+- `tests/test_baseline_812_history.py`: the frozen 8.12.0 baselines (needs
+  `VM_HISTORY_SRC`, pristine 8.12.0 flat sources).
+- `tests/test_apply_windows.py`, through `VM_SRC=... tests/run_windows_transport_tests.sh`:
   `apply.py` under `py -3.14` on pristine copies in a temp folder (deleted afterwards).
   The output must match what Linux produced, byte for byte. LF and CRLF input are both
   tested, with and without `PYTHONUTF8`.
 
-`VM812_SRC` must also hold `server.py`, which FELIX's patches modify.
+`VM_SRC` must also hold `server.py`, which FELIX's patches modify.

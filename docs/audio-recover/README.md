@@ -85,7 +85,7 @@ retry; a second failure falls back; no loop; the next recording may retry again;
 upstream handles, a non-recoverable error, and the switch off behave exactly as unpatched
 (same calls, same log lines); the stop flag ends the fallback in both fallback paths; an
 earlier stream is never stopped; the cap; drift, idempotence, CRLF; pristine 8.12.0 and
-the whole manifest (default and native Windows), with `VM812_SRC`.
+the whole manifest (default and native Windows), with `VM_SRC`.
 
 ## Not tested
 

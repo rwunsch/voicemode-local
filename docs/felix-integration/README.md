@@ -211,10 +211,15 @@ Agreed with FELIX-voice on 2026-11-10. Robert's decisions are in
     come". A spent `conch give` becomes an ordinary grant.
   - Patch targets: `tools/converse.py`, `conch_notify.py`, `conch_queue.py`, `conch.py`.
     The manifests add `conch_notify.py`, `conch_queue.py` and `conch.py` to `unshare`.
+  - **Retired 2026-11-29** for voice-mode 9.2.0, which removed callback mode (VM-2078):
+    both files, the step and the three `unshare` entries are gone
+    (docs/upstream/9.2.0-batches.md, B1).
 - **Fair holds (`conch_hold.py`, `patch_conch_fairness.py`).** While another chat is
   blocked waiting (wait mode), a `hold_conch` turn with no reply releases the mic, and at
   most 3 held turns in a row keep it (`VOICEMODE_CONCH_HOLD_MAX_TURNS`). A speak-only
-  held turn counts toward the 3. A busy callback chat does not count as waiting.
+  held turn counts toward the 3. A busy callback chat does not count as waiting (8.12 only;
+  9.x has no callback mode, so every queued chat counts). On 9.x upstream itself releases a
+  held turn that spoke nothing (VM-2045); our limits take that as input.
   Validated on WSL with Claude Code (no-reply release n=3, the 3-turn cap n=1).
 - **MCP progress heartbeat (`mcp_progress.py`).** Copilot CLI cancels a tool call after
   180 s unless progress arrives (reported, CLI 1.0.107). converse now sends progress every
@@ -241,9 +246,10 @@ Agreed with FELIX-voice on 2026-11-10. Robert's decisions are in
 - `patches/manifest.json`: the list for WSL/Linux/macOS (21 steps at 7c81771). Its output is kept
   byte-identical release to release except for the copied modules, and tests pin that.
 - `patches/manifest.windows.json`: the native Windows list (26 steps): the same list plus FELIX's
-  `patch_no_ffmpeg_gate.py`, `patch_no_ffmpeg_warning.py`, `patch_load_scipy_early.py` (copied from
-  felix-framework aea841ffd, line endings kept), `patch_windows_tempfile.py` (WinError 32 on the buffered
-  TTS path) and `patch_native_client_folder.py`.
+  `patch_no_ffmpeg_gate.py`, `patch_no_ffmpeg_warning.py` (copied from
+  felix-framework aea841ffd, line endings kept; FELIX's third, `patch_load_scipy_early.py`, was
+  retired for voice-mode 9.2.0, which imports scipy early itself, VM-2254, so FELIX can drop it) and `patch_native_client_folder.py`. (`patch_windows_tempfile.py`, for WinError 32 on the
+  buffered TTS path, was retired for 9.2.0: upstream #587 closes first.)
 - Apply with `python patches/apply.py [--native-windows] <site-packages/voice_mode>`. Every patch is
   idempotent, CRLF-safe and stops on a missing anchor. Anchored on pristine voice-mode 8.12.0.
 - Order matters: `patch_control_transport.py` (the named-pipe control channel on Windows) must be applied before

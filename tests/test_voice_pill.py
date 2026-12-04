@@ -226,7 +226,7 @@ def test_floor_follows_conch_holder_and_sessions_get_states():
     s = snap(sessions=[sess(10, "a"), sess(11, "b"), sess(12, "c")],
              conch={"holder": {"pid": 10, "label": "x", "voice": None},
                     "waiters": [{"pid": 11, "label": "b", "seq": 3}]})
-    assert s["floor"] == {"pid": 10, "label": "a"}
+    assert {k: s["floor"][k] for k in ("pid", "label")} == {"pid": 10, "label": "a"}  # + voice, language (per chat)
     assert {x["pid"]: (x["state"], x["position"]) for x in s["sessions"]} == {
         10: ("talking", None), 11: ("waiting", 1), 12: ("working", None)}
 
@@ -234,7 +234,7 @@ def test_floor_follows_conch_holder_and_sessions_get_states():
 def test_floor_falls_back_to_last_holder():
     last = {"pid": 11, "label": "b"}
     s = snap(sessions=[sess(10, "a"), sess(11, "b")], last_floor=last)
-    assert s["floor"] == {"pid": 11, "label": "b"}
+    assert {k: s["floor"][k] for k in ("pid", "label")} == {"pid": 11, "label": "b"}  # + voice, language (per chat)
     assert {x["pid"]: x["state"] for x in s["sessions"]} == {10: "working", 11: "working"}
     # a holder that is gone is not resurrected
     assert snap(sessions=[sess(10, "a")], last_floor=last)["floor"] is None
@@ -302,7 +302,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert json.loads(json.dumps(s)) == s
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
-                      "voices_by_language", "still_listening"}
+                      "voices_by_language", "still_listening", "voice_per_chat", "voice_choices"}
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
     assert s["barge"] == {"enabled": True, "available": False, "count": 2}
@@ -354,9 +354,9 @@ def test_read_conch_corrupt_files_read_as_empty(ctx):
 def test_gather_remembers_last_holder(ctx, child):
     st.register_session(child.pid, "kid", None, ctx.base)
     write_conch(ctx, child.pid)
-    assert vp.gather(ctx)["floor"] == {"pid": child.pid, "label": "kid"}
+    assert {k: vp.gather(ctx)["floor"][k] for k in ("pid", "label")} == {"pid": child.pid, "label": "kid"}
     (ctx.home / "conch").unlink()
-    assert vp.gather(ctx)["floor"] == {"pid": child.pid, "label": "kid"}
+    assert {k: vp.gather(ctx)["floor"][k] for k in ("pid", "label")} == {"pid": child.pid, "label": "kid"}
 
 
 # -- commands ---------------------------------------------------------------
@@ -434,7 +434,9 @@ def test_set_voice_and_language_apply_to_floor_only(ctx, child):
     vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
     # German never keeps an English voice: the voice moves with the language
     assert st.get_override(child.pid, ctx.base) == {"voice": "dm_martin", "language": "German"}
-    assert st.get_override(os.getpid(), ctx.base) == {}
+    # The other session keeps the voice it spoke (per chat it is pinned, review 2026-11-29)
+    assert st.effective_voice(os.getpid(), None, ctx.base) == st._install_default()
+    assert st.language_note(os.getpid(), ctx.base) == ""
     s = vp.gather(ctx)
     assert (s["voice"], s["language"]) == ("dm_martin", "German")
     vp.handle_command({"cmd": "set_language", "language": ""}, ctx)
@@ -1840,3 +1842,43 @@ def test_still_listening_setting(monkeypatch, tmp_path):
         assert vp.still_after(tmp_path) == 30.0
     monkeypatch.setenv("VOICEMODE_PILL_STILL_LISTENING_S", "0")
     assert vp.still_after(tmp_path) == 0.0
+
+
+# Review 2026-11-30 (Robert: yes): a Voice off or Done carries the floor pid the classic page
+# showed; one landing after the floor moved to another chat is dropped. Without a pid (an older
+# page, FELIX's own) it acts as before.
+def _floor_session(ctx, monkeypatch):
+    p = os.getpid()
+    st.register_session(p, "current", None, ctx.base)
+    conch = {"holder": {"pid": p, "label": "current"}}
+    monkeypatch.setattr(vp, "read_conch", lambda home: conch)
+    sent = []
+    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append(cmd) or True)
+    return p, conch, sent
+
+
+def test_a_late_voice_off_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop", "pid": p + 1}, ctx)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    vp.handle_command({"cmd": "stop", "pid": "x"}, ctx)          # not a pid: dropped too
+    assert sent == []
+    vp.handle_command({"cmd": "stop", "pid": p}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_voice_off_without_a_pid_still_works(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop"}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_late_done_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    done = []
+    monkeypatch.setattr(st, "request_done", lambda sock: done.append(sock) or True)
+    vp.handle_command({"cmd": "done", "pid": p + 1}, ctx)
+    assert done == [] and sent == []
+    vp.handle_command({"cmd": "done", "pid": p}, ctx)
+    vp.handle_command({"cmd": "done"}, ctx)                       # older page: unchanged
+    assert len(done) == 2

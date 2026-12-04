@@ -9,7 +9,8 @@ core.py
 tools/converse.py
   - the cached-audio replay: the same call.
   - ``sd._terminate(); sd._initialize()`` at the start of every converse runs on a thread
-    with a deadline.
+    with a deadline. 9.2.0 wraps it in ``except Exception`` (VM-2597); a missed deadline is
+    re-raised past it, every other error is still skipped with upstream's debug line.
   - an outermost ``_converse_core`` wrapper starts the watchdog, returns the "audio device
     did not respond" message (and schedules the exit) when the process is wedged, and runs
     the turn under ``audio_deadline.guard``, which ends it as soon as a miss marks the
@@ -18,7 +19,8 @@ control_socket.py
   - the status reply carries ``loop_lag_s``; the pill shows "not responding" from it.
 
 Idempotent (marker per file). Exits 1 naming the anchor when voice-mode no longer matches.
-Verified against voice-mode 8.12.0 with the steps before it in manifest.json.
+Verified against voice-mode 9.2.0 with the steps before it in manifest.json (2026-11-29;
+the converse refresh anchor no longer matches 8.12.0).
 
 Usage: patch_audio_deadline.py <voice_mode/core.py> [<tools/converse.py>] [<control_socket.py>]
 (any order; the file name decides what is done to it)
@@ -64,18 +66,25 @@ CONVERSE = [
     ("cached-audio replay", "                                player.play(data, samplerate, blocking=True)\n",
      "                                from .. import audio_deadline as _vml_audio_deadline\n"
      f"                                await _vml_audio_deadline.play(player, data, samplerate)  # {MARKER}\n", 1),
+    # 9.2.0 (VM-2597): module-level sd, and the refresh inside ``except Exception`` that logs
+    # at debug level. That would swallow DeadlineMissed, so the miss is re-raised; every
+    # other error is skipped as upstream does.
     ("device refresh",
-     "    # This takes ~1ms and ensures we use the current default device\n"
-     "    import sounddevice as sd\n"
-     "    sd._terminate()\n"
-     "    sd._initialize()\n",
-     "    # This takes ~1ms and ensures we use the current default device\n"
-     "    import sounddevice as sd\n"
+     "    try:\n"
+     "        sd._terminate()\n"
+     "        sd._initialize()\n"
+     "    except Exception as exc:\n"
+     "        logger.debug(f\"Audio device refresh skipped: {exc}\")\n",
      f"    # {MARKER}: on a thread with a deadline; a miss raises DeadlineMissed, which the\n"
      "    # outermost _converse_core wrapper turns into the 'audio device did not respond' reply.\n"
      "    from .. import audio_deadline as _vml_audio_deadline\n"
-     "    await _vml_audio_deadline.call(lambda: (sd._terminate(), sd._initialize()),\n"
-     "                                   _vml_audio_deadline.deadline_slack(), \"refreshing the audio devices\")\n", 1),
+     "    try:\n"
+     "        await _vml_audio_deadline.call(lambda: (sd._terminate(), sd._initialize()),\n"
+     "                                       _vml_audio_deadline.deadline_slack(), \"refreshing the audio devices\")\n"
+     "    except _vml_audio_deadline.DeadlineMissed:\n"
+     "        raise\n"
+     "    except Exception as exc:\n"
+     "        logger.debug(f\"Audio device refresh skipped: {exc}\")\n", 1),
 ]
 
 SOCKET = [

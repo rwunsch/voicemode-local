@@ -4,8 +4,8 @@
 from a scratch copy — no venv, no voice_mode package import, no audio.
 
 Run:
-    VM812_SRC=<dir with pristine 8.12.0 sources> pytest tests/test_ptt_hold_patch.py
-`VM812_SRC` must contain pristine `control_channel.py` and `converse.py`.
+    VM_SRC=<dir with pristine voice-mode sources> pytest tests/test_ptt_hold_patch.py
+`VM_SRC` must contain pristine `control_channel.py` and `converse.py`.
 """
 import importlib.util
 import os
@@ -22,12 +22,12 @@ PATCHES = REPO / "patches"
 
 @pytest.fixture(scope="module")
 def src_dir() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     p = Path(raw)
     if not (p / "control_channel.py").exists():
-        pytest.fail(f"VM812_SRC={p} has no control_channel.py")
+        pytest.fail(f"VM_SRC={p} has no control_channel.py")
     return p
 
 

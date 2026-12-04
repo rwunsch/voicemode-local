@@ -1,6 +1,6 @@
 """patches/patch_voice_fallback.py: the wrappers it appends to simple_failover.py and
 tools/converse.py, run in a small stand-in package (any package name: the wrappers import
-relatively), and its application to pristine voice-mode 8.12.0 (VM812_SRC)."""
+relatively), and its application to pristine voice-mode sources (VM_SRC)."""
 import asyncio
 import importlib
 import json
@@ -174,13 +174,14 @@ def test_crlf_is_kept(tmp_path):
     assert b"\n" not in data.replace(b"\r\n", b"")
 
 
-@pytest.mark.skipif(not os.environ.get("VM812_SRC"), reason="VM812_SRC is not set")
+@pytest.mark.skipif(not os.environ.get("VM_SRC"), reason="VM_SRC is not set")
 def test_applies_to_pristine_8_12_0_through_apply_py(tmp_path):
-    src = Path(os.environ["VM812_SRC"])
+    src = Path(os.environ["VM_SRC"])
     pkg = tmp_path / "voice_mode"
     (pkg / "tools").mkdir(parents=True)
     for name in ("control_channel.py", "control_socket.py", "core.py", "simple_failover.py", "streaming.py",
-                 "conch_notify.py", "conch_queue.py", "conch.py", "config.py", "conversation_logger.py"):
+                 "conch_notify.py", "conch_queue.py", "conch.py", "config.py", "conversation_logger.py",
+                 "provider_discovery.py", "voice_profiles.py", "heard.py"):
         shutil.copy(src / name, pkg / name)
     shutil.copy(src / "converse.py", pkg / "tools" / "converse.py")
     shutil.copy(src / "configuration_management.py", pkg / "tools" / "configuration_management.py")
@@ -194,3 +195,133 @@ def test_applies_to_pristine_8_12_0_through_apply_py(tmp_path):
     assert failover.index("from .tts_chunks import speak_in_chunks") < failover.index(
         "_vml_simple_tts_failover_one_voice = simple_tts_failover")
     assert (pkg / "voice_fallback.py").is_file() and (pkg / "voice_languages.py").is_file()
+    if (src / "voice_profiles.py").is_file():   # 9.x: also at resolution time
+        assert "VOICE FALLBACK (voicemode-local)" in (pkg / "voice_profiles.py").read_text(encoding="utf-8")
+
+
+# -- voice-mode 9.x: at resolution time (voice_profiles.py) ------------------------------------
+# 9.2.0 resolves the voice before any endpoint is tried (converse returns "Error: Unresolvable
+# voice" before the conch), so the wrappers above never see a voice no endpoint has.
+
+PROFILE_STUBS = {
+    "url_match.py": "def is_openai_url(url):\n    return 'api.openai.com' in (url or '')\n",
+}
+
+
+def _src920():
+    raw = os.environ.get("VM_SRC")
+    if not raw:
+        pytest.skip("VM_SRC not set (dir holding pristine 9.2.0 sources)")
+    src = Path(raw)
+    if not (src / "voice_profiles.py").is_file():
+        pytest.skip(f"{src} has no voice_profiles.py: not voice-mode 9.x")
+    return src
+
+
+@pytest.fixture
+def resolver(tmp_path, voices_server, monkeypatch):
+    """resolver(urls=None, patched=True, discovery=True) -> (voice_profiles, voice_fallback)."""
+    made = []
+    monkeypatch.setenv("VOICEMODE_VOICES_DIR", str(tmp_path / "no-voices"))
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    def make(urls=None, patched=True, discovery=True):
+        name = "vmfr_" + uuid.uuid4().hex[:8]
+        pkg = tmp_path / name
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        urls = [voices_server] if urls is None else urls
+        (pkg / "config.py").write_text(
+            f"TTS_BASE_URLS = {urls!r}\nSTT_BASE_URLS = []\nOPENAI_API_KEY = None\n"
+            "TTS_VOICES = ['bm_george', 'af_sky']\nTTS_MODEL_PROVIDER_DEFAULTS = {}\nTTS_MODEL_DEFAULT = 'tts-1'\n"
+            "CARTESIA_MODEL = CARTESIA_FALLBACK_MODEL = CARTESIA_VOICE_ID = CARTESIA_API_KEY = None\n")
+        for rel, text in PROFILE_STUBS.items():
+            (pkg / rel).write_text(text)
+        for rel in ("voice_profiles.py", "provider_discovery.py"):
+            shutil.copy(_src920() / rel, pkg / rel)
+        for module in ("voice_languages.py", "voice_fallback.py"):
+            shutil.copy(PATCHES / module, pkg / module)
+        if discovery:
+            for rel in ("provider_discovery.py", "voice_profiles.py"):
+                r = subprocess.run([sys.executable, str(PATCHES / "patch_local_voice_discovery.py"), str(pkg / rel)],
+                                   capture_output=True, text=True)
+                assert r.returncode == 0, r.stdout + r.stderr
+        if patched:
+            r = _run(pkg / "voice_profiles.py")
+            assert r.returncode == 0, r.stdout + r.stderr
+        made.append(name)
+        return (importlib.import_module(f"{name}.voice_profiles"),
+                importlib.import_module(f"{name}.voice_fallback"))
+
+    yield make
+    for name in made:
+        for key in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
+            del sys.modules[key]
+
+
+def test_pristine_9_2_0_refuses_an_uninstalled_voice(resolver):
+    vp, _ = resolver(patched=False)
+    with pytest.raises(vp.Unresolvable):
+        vp.resolve_voice("bf_nobody")
+
+
+@pytest.mark.parametrize("discovery", [True, False], ids=["with-discovery", "without-discovery"])
+def test_an_uninstalled_voice_resolves_to_an_installed_one_and_says_so(resolver, discovery):
+    vp, vf = resolver(discovery=discovery)
+    with vf.notes_scope() as notes:
+        r = vp.resolve_voice("bf_nobody")
+        again = vp.resolve_voice("bf_nobody")   # converse, then each TTS request
+    assert (r.requested, r.resolved, r.kind, r.via) == ("bf_nobody", "bm_george", "provider", "voice-fallback")
+    assert again.resolved == "bm_george"
+    assert notes == ["Voice bf_nobody is not installed here; spoke with bm_george."]
+
+
+def test_the_voice_of_the_same_language_is_preferred(resolver):
+    vp, vf = resolver()
+    with vf.notes_scope():
+        assert vp.resolve_voice("ef_nobody").resolved == "ef_dora"
+
+
+def test_a_name_without_a_language_is_still_refused(resolver):
+    vp, vf = resolver()
+    with vf.notes_scope() as notes:
+        with pytest.raises(vp.Unresolvable):
+            vp.resolve_voice("xx_nonexistent")
+    assert notes == []
+
+
+def test_an_installed_or_seeded_voice_is_unchanged(resolver):
+    vp, vf = resolver()
+    with vf.notes_scope() as notes:
+        r = vp.resolve_voice("af_sky")
+    assert (r.resolved, r.via) == ("af_sky", "provider-native") and notes == []
+
+
+def test_never_an_openai_voice(resolver):
+    vp, vf = resolver(urls=["https://api.openai.com/v1"])
+    with pytest.raises(vp.Unresolvable):
+        vp.resolve_voice("bf_nobody")
+
+
+def test_a_local_server_that_is_down_keeps_the_refusal(resolver):
+    vp, _ = resolver(urls=["http://127.0.0.1:1/v1"])
+    with pytest.raises(vp.Unresolvable):
+        vp.resolve_voice("bf_nobody")
+
+
+def test_the_other_resolver_errors_are_untouched(resolver):
+    vp, _ = resolver()
+    with pytest.raises(vp.VoiceResolutionError):
+        vp.resolve_voice("")
+    with pytest.raises(vp.Unresolvable):
+        vp.resolve_voice("bf_nobody/x")
+
+
+def test_voice_profiles_patch_is_idempotent_and_keeps_crlf(tmp_path):
+    target = tmp_path / "voice_profiles.py"
+    target.write_bytes((_src920() / "voice_profiles.py").read_bytes().replace(b"\n", b"\r\n"))
+    assert _run(target).returncode == 0
+    once = target.read_bytes()
+    r = _run(target)
+    assert r.returncode == 0 and "already patched (voice fallback)" in r.stdout
+    assert target.read_bytes() == once and b"\n" not in once.replace(b"\r\n", b"")

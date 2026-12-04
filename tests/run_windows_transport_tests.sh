@@ -18,6 +18,13 @@
 #   tests/test_supervisor_host_windows.py    vml_supervisor.host: a host started through
 #                                            Win32_Process.Create outlives the caller's job
 #                                            (the full host test needs psutil, else it skips)
+#   tests/test_heard_text_switch_patch.py    heard.py patched for 9.x: without fcntl it locks
+#                                            with the real msvcrt (needs VM_SRC, else skips)
+#   tests/test_pill_takeover.py              the pill takeover's judging on Windows: the control
+#                                            channel is a named pipe there (its WSL-driven
+#                                            window tests skip: no wslpath)
+#   tests/test_powershell_env.py             no PowerShell 7 PSModulePath reaches a 5.1 we start:
+#                                            the Windows form of each check (the key dropped)
 #
 # Copies the modules they load and the test files into a fresh folder under the
 # Windows temp dir (same patches/ + tests/ layout as the repo), runs pytest there
@@ -26,14 +33,18 @@
 #
 # Usage: tests/run_windows_transport_tests.sh [extra pytest args]
 #   VML_WIN_PY overrides the interpreter (default: "py -3.14"); it needs pytest.
-#   VM812_SRC, the pristine 8.12.0 sources, enables the apply.py check; without it
-#   that check skips (and fails when VOICEMODE_RELEASE_CHECK=1, see tests/conftest.py).
+#   VM_SRC (old name VM812_SRC, still accepted), the pristine voice-mode sources (9.2.0 on
+#   this branch), enables the apply.py
+#   check and the heard tests; without it they skip (and fail when VOICEMODE_RELEASE_CHECK=1,
+#   see tests/conftest.py). The files staged are test_apply_windows.py's SOURCES, read from
+#   that file, so the two lists cannot drift apart again (B2 added three to one of them only).
 #   VML_MODEL_SOURCE, a Windows folder of <sha256>\<file> (read only), seeds the
 #   native test's pinned model downloads.
 set -euo pipefail
 
 REPO="$(dirname "$(dirname "$(readlink -f "$0")")")"
 WIN_PY="${VML_WIN_PY:-py -3.14}"
+VM_SRC="${VM_SRC:-${VM812_SRC:-}}"
 
 WIN_TEMP="$(powershell.exe -NoProfile -Command '[IO.Path]::GetTempPath()' | tr -d '\r')"
 DIR="$(wslpath -u "$WIN_TEMP")vml-transport-tests-$$-$(date +%s)"
@@ -55,6 +66,8 @@ cp "$REPO/vml_supervisor/"*.py "$DIR/vml_supervisor/"
 cp "$REPO/vml_profiles/"*.py "$DIR/vml_profiles/"
 # The pill window and its page, for its native mode; install.ps1 for its native mode.
 cp "$REPO/pill-windows.ps1" "$REPO/install.ps1" "$REPO/ptt-listener-windows.ps1" "$DIR/"
+# Read (not run) by test_pill_takeover.py: nothing but the voice server asks for a takeover.
+cp "$REPO/voicemode-switch" "$DIR/"
 mkdir -p "$DIR/ui"
 cp -r "$REPO/ui/pill" "$DIR/ui/"
 cp "$REPO/tests/pill_fake_backend.py" "$DIR/tests/"
@@ -64,27 +77,28 @@ for v in VML_MODEL_SOURCE VOICEMODE_RELEASE_CHECK; do
     if [ -n "${!v:-}" ]; then PASS_ENV="$PASS_ENV\$env:$v='${!v}'; "; fi
 done
 APPLY_ENV=""
-if [ -n "${VM812_SRC:-}" ]; then
-    mkdir -p "$DIR/vm812" "$DIR/expected/voice_mode/tools"
-    # The same files as tests/test_apply_windows.py SOURCES (config.py and
-    # configuration_management.py since the env allowlist patch, conversation_logger.py since
-    # the conversation text switch).
-    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py converse.py conch_notify.py conch_queue.py conch.py config.py configuration_management.py conversation_logger.py; do
-        cp "$VM812_SRC/$f" "$DIR/vm812/$f"
-    done
-    for f in control_channel.py control_socket.py core.py simple_failover.py streaming.py conch_notify.py conch_queue.py conch.py config.py conversation_logger.py; do
-        cp "$DIR/vm812/$f" "$DIR/expected/voice_mode/$f"
-    done
-    cp "$DIR/vm812/converse.py" "$DIR/expected/voice_mode/tools/converse.py"
-    cp "$DIR/vm812/configuration_management.py" "$DIR/expected/voice_mode/tools/configuration_management.py"
+if [ -n "$VM_SRC" ]; then
+    mkdir -p "$DIR/vm812" "$DIR/expected/voice_mode"
+    # tests/test_apply_windows.py SOURCES, as "<path in voice_mode> <flat name>" lines.
+    SOURCES="$(python3 -c 'import ast, sys
+for n in ast.parse(open(sys.argv[1], encoding="utf-8").read()).body:
+    if isinstance(n, ast.Assign) and any(getattr(t, "id", None) == "SOURCES" for t in n.targets):
+        for rel, name in ast.literal_eval(n.value).items(): print(rel, name)' "$REPO/tests/test_apply_windows.py")"
+    [ -n "$SOURCES" ] || { echo "[windows-transport] no SOURCES in tests/test_apply_windows.py" >&2; exit 1; }
+    while read -r rel name; do
+        cp "$VM_SRC/$name" "$DIR/vm812/$name"
+        mkdir -p "$(dirname "$DIR/expected/voice_mode/$rel")"
+        cp "$DIR/vm812/$name" "$DIR/expected/voice_mode/$rel"
+    done <<< "$SOURCES"
     python3 "$REPO/patches/apply.py" --package-dir "$DIR/expected/voice_mode" >/dev/null
-    APPLY_ENV="\$env:VML_APPLY_SRC='$(wslpath -w "$DIR/vm812")'; \$env:VML_APPLY_EXPECTED='$(wslpath -w "$DIR/expected/voice_mode")'; "
+    APPLY_ENV="\$env:VML_APPLY_SRC='$(wslpath -w "$DIR/vm812")'; \$env:VML_APPLY_EXPECTED='$(wslpath -w "$DIR/expected/voice_mode")'; \$env:VM_SRC='$(wslpath -w "$DIR/vm812")'; "
 fi
 TESTS_WIN=""
 for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply_windows.py \
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
-         test_supervisor_host_windows.py; do
+         test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py \
+         test_powershell_env.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done

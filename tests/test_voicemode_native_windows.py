@@ -153,7 +153,7 @@ def test_setup_installs_and_selects_a_patched_runtime(install, monkeypatch):
         assert (package / name).is_file(), name
     assert (runtime / "services" / "whisper" / "whisper-server.exe").is_file()
     converse = (package / "tools" / "converse.py").read_text(encoding="utf-8")
-    assert "FELIX: NO FFMPEG" in converse and "FELIX: LOAD SCIPY EARLY" in converse
+    assert "FELIX: NO FFMPEG" in converse
     assert "FELIX: NO FFMPEG WARNING" in (package / "server.py").read_text(encoding="utf-8")
     assert (runtime / "services" / "kokoro-onnx-server.py").is_file()
     # The whisper build this machine's choice gives (auto: CUDA with an NVIDIA GPU), recorded, and
@@ -812,8 +812,10 @@ def test_install_ps1_native_end_to_end_under_windows_powershell(install):
     done = _install_ps1(install, profile, "-Uninstall", "-RemoveData")
     assert done.returncode == 0 and not root.exists(), done.stdout
     assert (Path(os.environ["LOCALAPPDATA"]) / "voicemode-local").exists() == WSL_PILL_EXISTED
-    real = Path(os.environ["USERPROFILE"]) / ".claude.json"
-    assert str(root).lower() not in real.read_text(encoding="utf-8", errors="replace").lower()
+    # The user's real profile (conftest isolates USERPROFILE; VML_TEST_REAL_HOME is the real one).
+    real = Path(os.environ.get("VML_TEST_REAL_HOME") or os.environ["USERPROFILE"]) / ".claude.json"
+    if real.exists():
+        assert str(root).lower() not in real.read_text(encoding="utf-8", errors="replace").lower()
 
 
 WSL_PILL_EXISTED = sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "voicemode-local").exists()

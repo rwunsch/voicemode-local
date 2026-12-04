@@ -18,6 +18,8 @@
 #   patch_shutdown_abort   -> replaced 2026-10-01 by patch_turns_playback_stop
 #                             (force-exit after mcp.run() could not reach a
 #                             wait that happens inside mcp.run(); see #554)
+#   patch_turns_playback_stop -> fixed upstream in 9.1.0 (our PR #555;
+#                             9.2.0 tools/converse.py:831); retired 2026-11-29
 #   voice_queue + patch_converse_queue -> superseded by upstream's conch queue
 #                             (8.8.0 epic VM-1610). Upstream's is better: order
 #                             is allocated under an flock'd counter rather than

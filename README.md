@@ -47,7 +47,7 @@ kokoro-fastapi via `uv`, and manages both through systemd units or launchd plist
 > That was true when this project started and has been false since at least 8.8. Local voice is
 > not what VoiceMode Local adds — the differences are narrower and more specific, below.
 
-| Feature | VoiceMode (upstream 8.12) | VoiceMode Local |
+| Feature | VoiceMode (upstream 9.2) | VoiceMode Local |
 |---------|---------------------------|-----------------|
 | Local STT / TTS | Yes — whisper.cpp + Kokoro, built from source, systemd/launchd | Yes — same engines as **prebuilt Docker containers** |
 | Install path | Compile whisper.cpp (cmake, CUDA toolkit for GPU) | `docker compose up` — no build toolchain |
@@ -244,7 +244,7 @@ starts it on :2022 when `WHISPER_CPP_MODEL` is set in `~/.voicemode-local/config
 brew install whisper-cpp ffmpeg portaudio
 cd ~/git/voicemode-local
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python "voice-mode==8.12.0" kokoro-onnx soundfile numpy piper-tts pynput
+uv pip install --python .venv/bin/python "voice-mode==9.2.0" kokoro-onnx soundfile numpy piper-tts pynput
 ./patches/apply.sh
 
 mkdir -p ~/.voicemode/models/whisper ~/.voicemode-local models/kokoro models/piper ~/.local/bin
@@ -539,11 +539,11 @@ Patches are applied by `./patches/apply.sh` (run automatically during install) a
 | `piper-proxy.py` | OpenAI `/v1/audio/speech` → piper-tts CLI wrapper |
 | `voicemode-switch` | CLI for mode switching and service management |
 | `voices/piper-voices.json` | Curated Piper voice catalog with model metadata |
-| `patches/patch_simple_failover.py` | Removes upstream's silent OpenAI voice swap |
+| `patches/patch_simple_failover.py` | Makes the TTS timeout configurable (upstream 9.1.0+ has the no-swap and STT-timeout fixes it used to carry) |
 | `patches/apply.sh` | Applies the patches into the installed voice_mode package |
 | `tests/` | Test suite (118 tests: queue, routing patchers, sysaudio) |
 
-Pinned to upstream `voice-mode==8.12.0`; mode switching, voicemode.env config, and voice discovery are now native upstream, so those patches were retired.
+Pinned to upstream `voice-mode==9.2.0`; mode switching, voicemode.env config, and voice discovery are now native upstream, so those patches were retired.
 
 ## System Files Modified
 

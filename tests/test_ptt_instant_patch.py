@@ -9,7 +9,7 @@ The patched pieces run here against fakes: the ControlState from a fully patched
 lifted out of the patched converse.py with stand-ins for audio, chimes and STT.
 No sound, no devices, no voice_mode import.
 
-Run: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_ptt_instant_patch.py
+Run: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_ptt_instant_patch.py
 """
 import ast
 import asyncio
@@ -35,13 +35,15 @@ SOURCES = {"control_channel.py": "control_channel.py", "control_socket.py": "con
            "streaming.py": "streaming.py", "server.py": "server.py", "tools/converse.py": "converse.py",
            "conch_notify.py": "conch_notify.py", "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
            "config.py": "config.py", "tools/configuration_management.py": "configuration_management.py",
-           "conversation_logger.py": "conversation_logger.py"}
+           "conversation_logger.py": "conversation_logger.py",
+           "provider_discovery.py": "provider_discovery.py", "voice_profiles.py": "voice_profiles.py",
+           "heard.py": "heard.py"}
 
 
 def _src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     return Path(raw)
 
 

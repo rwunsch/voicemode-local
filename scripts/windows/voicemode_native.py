@@ -1545,7 +1545,7 @@ def forwarded_signals(get_child, stopping):
 
 
 TOOL_SETTINGS = ("VOICEMODE_TOOLS_ENABLED", "VOICEMODE_TOOLS_DISABLED", "VOICEMODE_TOOLS")
-# Upstream 8.12's default when none of TOOL_SETTINGS is set (tools/__init__.py), plus ours.
+# Upstream's default (8.12 and 9.2) when none of TOOL_SETTINGS is set (tools/__init__.py), plus ours.
 DEFAULT_TOOLS = "converse,service,voice_barge_tool"
 
 

@@ -1,10 +1,11 @@
 """Tests for patch_session_name.py — distinguishable conch names per session.
 
-Upstream hardcodes agent_name="converse", so concurrent sessions are
-indistinguishable in `voicemode conch status`. This patch resolves a real label.
+voice-mode 9.2.0 names a session by ``_conch_agent_name`` (#556): VOICEMODE_SESSION_NAME,
+else the project folder. This patch folds our sources into it: the Claude session's
+user-set name, the session-label file and the Copilot chat title, between the two.
 
 Run:
-    VM812_SRC=<dir with pristine 8.12.0 converse.py> pytest tests/test_session_name.py
+    VM_SRC=<dir with pristine 9.2.0 converse.py> pytest tests/test_session_name.py
 """
 import os
 import re
@@ -21,12 +22,12 @@ PATCHES = REPO / "patches"
 
 @pytest.fixture(scope="module")
 def src_dir() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     p = Path(raw)
     if not (p / "converse.py").exists():
-        pytest.fail(f"VM812_SRC={p} has no converse.py")
+        pytest.fail(f"VM_SRC={p} has no converse.py")
     return p
 
 
@@ -65,14 +66,57 @@ def clean_env(monkeypatch):
 
 # --- the patch itself -------------------------------------------------------
 
-def test_hardcoded_name_is_replaced(patched):
-    """The Conch construction line must no longer hardcode the name.
+def _conch_agent_name(patched, resolver):
+    """Upstream's _conch_agent_name as patched, run with the helper beside it."""
+    m = re.search(r"\ndef _conch_agent_name\(project_path: Optional\[str\]\) -> str:\n.*?\n(?=\S)",
+                  patched, re.S)
+    assert m, "_conch_agent_name not found in patched source"
+    ns = {"Optional": __import__("typing").Optional, "os": os, "_vml_session_name": resolver}
+    exec(m.group(0), ns)
+    return ns["_conch_agent_name"]
 
-    Matched with its indentation so the patch's own docstring -- which quotes
-    the old line as prose -- doesn't produce a false failure.
-    """
-    assert '\n        agent_name="converse",\n' not in patched
-    assert "agent_name=_vml_session_name()" in patched
+
+def test_conch_agent_name_delegates_to_our_helper(patched):
+    """9.2.0 (#556): the Conch and the queue both take resolved_agent_name, which
+    _conch_agent_name gives. Its body now asks our helper; upstream's folder step is gone."""
+    body = patched[patched.index("\ndef _conch_agent_name("):]
+    body = body[:body.index("\n\n\n") + 1]
+    assert "    return _vml_session_name()  # voicemode-local session name\n" in body
+    assert "os.path.basename(os.path.normpath(project_path))" not in body
+    # The two sites #556 changed, untouched: both use the resolved name.
+    assert "agent_name=resolved_agent_name," in patched
+    assert "agent=resolved_agent_name," in patched
+    assert "resolved_agent_name = _conch_agent_name(resolved_project_path)" in patched
+
+
+def test_conch_agent_name_follows_our_order(patched, resolver, monkeypatch, clean_env, tmp_path):
+    name = _conch_agent_name(patched, resolver)
+    home = tmp_path / "home"
+    d = home / ".voicemode" / "session_names"
+    d.mkdir(parents=True)
+    (d / "SID9.txt").write_text("label-file\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "SID9")
+    work = tmp_path / "some-repo"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    assert name(str(work)) == "label-file"          # upstream would say "some-repo"
+    monkeypatch.setenv("VOICEMODE_SESSION_NAME", "explicit")
+    assert name(str(work)) == "explicit"
+    monkeypatch.delenv("VOICEMODE_SESSION_NAME")
+    (d / "SID9.txt").unlink()
+    assert name(str(work)) == "some-repo"
+    assert name(None) == "some-repo"                # the caller passes os.getcwd() or None
+
+
+def test_drift_names_the_anchor(tmp_path):
+    target = tmp_path / "converse.py"
+    target.write_text("def _conch_agent_name(project_path):\n    return 'x'\n")
+    r = subprocess.run([sys.executable, str(PATCHES / "patch_session_name.py"), str(target)],
+                       capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "ANCHOR DRIFT" in r.stderr and "_conch_agent_name" in r.stderr
+    assert target.read_text() == "def _conch_agent_name(project_path):\n    return 'x'\n"
 
 
 def test_helper_is_module_level(patched):
@@ -82,7 +126,8 @@ def test_helper_is_module_level(patched):
 
 
 def test_helper_defined_before_use(patched):
-    assert patched.index("def _vml_session_name") < patched.index("agent_name=_vml_session_name")
+    assert patched.index("def _vml_session_name") < patched.index("return _vml_session_name()")
+    assert patched.count("\ndef _vml_session_name() -> str:") == 1
 
 
 # --- resolution order -------------------------------------------------------
@@ -146,33 +191,6 @@ def test_never_raises_when_cwd_is_gone(resolver, monkeypatch, clean_env, tmp_pat
     monkeypatch.chdir(gone)
     gone.rmdir()
     assert resolver() == "converse"  # final fallback, no exception
-
-
-# --- queued-waiter site (added 2026-10-01; upstream PR #556) -----------------
-
-def test_queue_waiter_site_uses_the_resolved_name(patched):
-    assert 'agent="converse"' not in patched
-    assert "agent=_vml_session_name(),  # voicemode-local queue name" in patched
-
-
-def test_venv_patched_before_the_queue_site_existed_gets_it(tmp_path, src_dir):
-    """A venv patched by the old single-site version must pick up the queue site."""
-    target = tmp_path / "converse.py"
-    old = (src_dir / "converse.py").read_text()
-    # Simulate the old patch: only the holder site carries the marker.
-    old = old.replace(
-        '        agent_name="converse",\n',
-        "        agent_name=_vml_session_name(),  # voicemode-local session name\n", 1)
-    target.write_text(old)
-    r = subprocess.run(
-        [sys.executable, str(PATCHES / "patch_session_name.py"), str(target)],
-        capture_output=True, text=True,
-    )
-    assert r.returncode == 0, r.stderr
-    out = target.read_text()
-    assert "# voicemode-local queue name" in out
-    assert 'agent="converse"' not in out
-    assert out.count("\ndef _vml_session_name() -> str:") == 0  # helper not re-added
 
 
 # --- the name the user gave the Claude session (Robert, 2026-11-05) ----------

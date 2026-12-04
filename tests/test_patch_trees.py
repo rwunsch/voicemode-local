@@ -11,7 +11,7 @@ Each is applied twice: the second pass must change nothing. Then every file must
 compile, carry its markers, and name no global the pristine file does not define
 (a patch that compiles can still call a helper only another patch supplies).
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources, server.py included> pytest tests/test_patch_trees.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources, server.py included> pytest tests/test_patch_trees.py
 
 FELIX's scripts are copied verbatim into tests/fixtures/felix_patches/ from
 felix-framework aea841ffd (feat/voice-opt-in, plugins/voicemode/patches/); its
@@ -32,7 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
 FELIX = Path(__file__).resolve().parent / "fixtures" / "felix_patches"
 
-# relative path in the package -> file name in VM812_SRC
+# relative path in the package -> file name in VM_SRC
 SOURCES = {
     "control_channel.py": "control_channel.py",
     "control_socket.py": "control_socket.py",
@@ -47,12 +47,16 @@ SOURCES = {
     "config.py": "config.py",
     "tools/configuration_management.py": "configuration_management.py",
     "conversation_logger.py": "conversation_logger.py",
+    "provider_discovery.py": "provider_discovery.py",
+    "voice_profiles.py": "voice_profiles.py",
+    "heard.py": "heard.py",
 }
 
-# felix-framework aea841ffd, plugins/voicemode/dependencies.json "patches", in order.
+# felix-framework aea841ffd, plugins/voicemode/dependencies.json "patches", in order,
+# less the voicemode-local steps retired for 9.2.0 (docs/upstream/9.2.0-batches.md, B1):
+# patch_turns_playback_stop.py (#555 upstream). FELIX's list must drop them too.
 FELIX_ORDER = [
     (PATCHES / "patch_listen_overrun.py", "tools/converse.py"),
-    (PATCHES / "patch_turns_playback_stop.py", "tools/converse.py"),
     (PATCHES / "patch_simple_failover.py", "simple_failover.py"),
     (FELIX / "patch_no_ffmpeg_gate.py", "tools/converse.py"),
     (FELIX / "patch_no_ffmpeg_warning.py", "server.py"),
@@ -78,9 +82,9 @@ OURS_MARKERS = {
     "streaming.py": [PILL],
 }
 FELIX_MARKERS = {
-    "tools/converse.py": ["voicemode-local listen overrun", "voicemode-local turns playback stop",
+    "tools/converse.py": ["voicemode-local listen overrun",
                           "FELIX: NO FFMPEG", "FELIX: LOAD SCIPY EARLY"],
-    "simple_failover.py": ["NO SILENT SWAP (voicemode-local)"],
+    "simple_failover.py": ["TTS TIMEOUT KNOB (voicemode-local)"],
     "server.py": ["FELIX: NO FFMPEG WARNING"],
 }
 HOLD = "voicemode-local ptt hold"
@@ -89,13 +93,13 @@ NO_DOUBLE = "TTS NO DOUBLE SYNTHESIS (voicemode-local)"   # 2026-11-14
 
 
 def _src():
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     src = Path(raw)
     for name in SOURCES.values():
         if not (src / name).is_file():
-            pytest.fail(f"VM812_SRC={src} has no {name}")
+            pytest.fail(f"VM_SRC={src} has no {name}")
     return src
 
 
@@ -185,10 +189,10 @@ EXPECTED_MARKERS = {
         "control_socket.py": [BARGE, PILL, TRANSPORT, INSTANT],
         "core.py": ["voicemode-local hold barge-in", BARGE, NO_DOUBLE],
         "streaming.py": ["voicemode-local hold barge-in", PILL, NO_DOUBLE],
-        "simple_failover.py": ["NO SILENT SWAP (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
-        "tools/converse.py": ["voicemode-local listen overrun", "voicemode-local turns playback stop",
+        "simple_failover.py": ["TTS TIMEOUT KNOB (voicemode-local)", "TTS CHUNKS (voicemode-local)"],
+        "tools/converse.py": ["voicemode-local listen overrun",
                               "voicemode-local session name", HOLD, "LANGUAGE-LOCKED VOICES",
-                              BARGE, PILL, INSTANT, "VML: CONCH WAKERS", "VML: CONCH FAIRNESS",
+                              BARGE, PILL, INSTANT, "VML: CONCH FAIRNESS",
                               "voicemode-local vad override"],
         "config.py": ["VML: ENV ALLOWLIST", "VML: ENV PROVIDER KEYS"],
         "tools/configuration_management.py": ["VML: ENV ALLOWLIST"],

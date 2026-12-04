@@ -83,10 +83,10 @@ MAX_PARENT_HOPS = 4
 LOG_MAX_BYTES = 256 * 1024
 EVENTS_TAIL_BYTES = 256 * 1024
 
-# Each names a message: voice-mode 8.12's converse refuses a call with neither
+# Each names a message: voice-mode's converse (8.12 and 9.2) refuses a call with neither
 # `message` nor `turns` ("converse needs either `message` ..."), seen live on a Mac
 # 2026-11-07. With skip_tts=true the message is not spoken and converse listens at
-# once (8.12 converse.py: should_skip_tts makes TTS a no-op).
+# once (converse.py: should_skip_tts makes TTS a no-op).
 MESSAGES = {
     # The woken session SPEAKS a short cue first: a silent wake was measured on the Mac
     # 2026-11-07 (n=1, beeps on), so the user could not tell when to talk.
@@ -96,11 +96,6 @@ MESSAGES = {
     "wake": ('Voice pill Wake: the user wants to talk. Call the voicemode converse tool now '
              'with message="Listening." and wait_for_response=true, then keep the voice '
              'conversation going.'),
-    # conch_wakers: a session that queued with conch_mode="callback" has been granted the
-    # floor. Its queued message was not spoken; the model still has it in context.
-    "conch": ('Voice queue: your turn on the voice channel has come. If you still have something '
-              'to say, call the voicemode converse tool now (your queued message was not spoken). '
-              'If not, do nothing: you keep your place.'),
 }
 REASON_ALIASES = {"play": "wake"}   # the pill's old Play command
 

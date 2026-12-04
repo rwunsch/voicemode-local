@@ -6,7 +6,7 @@ voicemode.env and load_voicemode_env copies every key into os.environ, which eve
 process inherits. BASH_ENV=$(cmd) then runs cmd when the server starts voicemode-switch
 (bash). Refusing named settings cannot close that; an allowlist does.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_env_allowlist.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_env_allowlist.py
 """
 import ast
 import os
@@ -23,9 +23,9 @@ SCRIPT = PATCHES / "patch_env_allowlist.py"
 
 @pytest.fixture
 def pristine(tmp_path):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     out = {}
     for name in ("config.py", "configuration_management.py"):
         shutil.copyfile(Path(raw) / name, tmp_path / name)

@@ -36,8 +36,8 @@ logger = logging.getLogger("voicemode")
 FILE_NAME = "sensitivity.json"
 VAD_MIN, VAD_MAX = 0, 3
 SILENCE_MIN_MS, SILENCE_MAX_MS = 300, 5000
-# Upstream's defaults when its config cannot be read (config.py:948-949, 8.12.0).
-UPSTREAM_VAD, UPSTREAM_SILENCE_MS = 3, 1000
+# The defaults when config cannot be read: upstream's, and patch_silence_default.py's.
+UPSTREAM_VAD, DEFAULT_SILENCE_MS = 3, 1200
 
 # name -> (vad aggressiveness, silence ms, what it is for)
 PRESETS = {
@@ -207,7 +207,7 @@ def configured_values(config=None):
         vad = UPSTREAM_VAD if vad is None else vad
     if silence is None:
         silence = _as_int(os.environ.get("VOICEMODE_SILENCE_THRESHOLD_MS", ""))
-        silence = UPSTREAM_SILENCE_MS if silence is None else silence
+        silence = DEFAULT_SILENCE_MS if silence is None else silence
     return int(vad), int(silence)
 
 

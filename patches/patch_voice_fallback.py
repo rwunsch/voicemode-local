@@ -10,12 +10,20 @@ tools/converse.py: _converse_core is wrapped at the end of the file so the conve
 says "Voice X is not installed here; spoke with Y." when that happened. converse() looks
 _converse_core up when it runs, so every return path gets the note.
 
+voice_profiles.py (voice-mode 9.x): resolve_voice is wrapped at the end of the file. 9.x
+resolves the voice before any endpoint is tried, and converse returns "Error: Unresolvable
+voice" before the conch, so the wrapper above never saw a voice no endpoint has. Now a refused
+bare voice id that names its language resolves to an installed local voice of that language
+(via "voice-fallback"), with the same note; anything else is refused as before. Every caller
+looks resolve_voice up at call time or imports it from this module, so all get the wrapper.
+
 Why, and the rules for choosing the voice (local only, never OpenAI): voice_fallback.py.
 Needs voice_languages.py and voice_fallback.py copied into the package first (manifest steps
 before this one). Idempotent; on drift prints ANCHOR DRIFT, exits 1 and leaves the file
-untouched. Verified against voice-mode 8.12.0.
+untouched. simple_failover.py and converse.py verified against voice-mode 8.12.0 and 9.2.0,
+voice_profiles.py against 9.2.0.
 
-Usage: patch_voice_fallback.py <path-to-simple_failover.py | path-to-tools/converse.py>
+Usage: patch_voice_fallback.py <simple_failover.py | tools/converse.py | voice_profiles.py>
 """
 import sys
 from pathlib import Path
@@ -87,8 +95,48 @@ async def _converse_core(*args, **kwargs):
     return result + suffix(notes) if isinstance(result, str) else result
 '''
 
+PROFILES_ANCHORS = ("def resolve_voice(expr: str) -> VoiceResolution:\n",
+                    "class Unresolvable(VoiceResolutionError):\n")
+PROFILES_WRAPPER = '''
+
+# VOICE FALLBACK (voicemode-local): a voice id that names its language (dm_martin: German) but
+# that no configured endpoint has resolves to an installed local voice of that language, never
+# an OpenAI voice, and the converse result says so. Anything else is refused as before. See
+# voice_mode/voice_fallback.py.
+_vml_resolve_voice_without_fallback = resolve_voice
+
+
+def _vml_voice_fallback_resolution(expr: str) -> Optional[VoiceResolution]:
+    try:
+        from .config import TTS_BASE_URLS, TTS_VOICES
+        from .provider_discovery import is_local_provider
+        from .voice_fallback import resolution_fallback
+        used = resolution_fallback(expr, base_urls=list(TTS_BASE_URLS or []),
+                                   configured=list(TTS_VOICES or []), is_local=is_local_provider)
+    except Exception:  # never let the fallback turn a refusal into a crash
+        logger.warning("voice fallback: could not choose a voice", exc_info=True)
+        return None
+    if not used:
+        return None
+    return VoiceResolution(requested=expr, resolved=used, kind="provider", via="voice-fallback", profile=None)
+
+
+def resolve_voice(expr: str) -> VoiceResolution:
+    try:
+        return _vml_resolve_voice_without_fallback(expr)
+    except Unresolvable:
+        stand_in = _vml_voice_fallback_resolution(expr)
+        if stand_in is None:
+            raise
+        return stand_in
+
+
+resolve_voice.__doc__ = _vml_resolve_voice_without_fallback.__doc__
+'''
+
 TARGETS = {"simple_failover.py": (FAILOVER_ANCHORS, FAILOVER_WRAPPER),
-           "converse.py": (CONVERSE_ANCHORS, CONVERSE_WRAPPER)}
+           "converse.py": (CONVERSE_ANCHORS, CONVERSE_WRAPPER),
+           "voice_profiles.py": (PROFILES_ANCHORS, PROFILES_WRAPPER)}
 
 
 def _read(target: Path):
@@ -125,8 +173,8 @@ def main(argv) -> int:
         return 2
     target = Path(argv[1])
     if target.name not in TARGETS:
-        print(f"ERROR: patch_voice_fallback.py patches simple_failover.py and converse.py, "
-              f"not {target.name}", file=sys.stderr)
+        print(f"ERROR: patch_voice_fallback.py patches simple_failover.py, converse.py and "
+              f"voice_profiles.py, not {target.name}", file=sys.stderr)
         return 2
     return apply(target)
 

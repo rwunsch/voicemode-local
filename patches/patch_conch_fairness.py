@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Fair holds, an MCP progress heartbeat, and a logged cancelled wait in tools/converse.py.
 
-1. At the end of a turn, hold_conch goes through conch_hold.effective_hold: while someone
+1. At the end of a turn, the hold goes through conch_hold.effective_hold: while someone
    else waits, a held turn without a reply releases, and at most 3 held turns in a row
-   (VOICEMODE_CONCH_HOLD_MAX_TURNS) keep the mic.
+   (VOICEMODE_CONCH_HOLD_MAX_TURNS) keep the mic. On 9.2.0 the input is upstream's own
+   decision, `hold_conch and spoke_this_turn` (VM-2045: a held turn that spoke nothing is a
+   full release, waiter or not), and the result goes to `conch.release(hold=..., spoke=...)`.
 2. The converse tool runs inside mcp_progress.heartbeat, so a client with a 180 s tool
    timeout (Copilot CLI) sees progress every 30 s while converse waits or listens.
 3. A wait in the conch queue that is cancelled logs CONCH_WAIT_END result=cancelled;
@@ -11,44 +13,41 @@
 4. The tool description says how to share the mic without leaving: call converse again
    with wait_for_conch=true; only the user ends a voice conversation.
 
-Idempotent (marker). Stops setup if an anchor is not found exactly once. Verified against
-pristine voice-mode 8.12.0 and the fully patched tree. Every new branch fails safe to
-upstream behaviour.
+Idempotent (marker). Stops setup if an anchor is not found the expected number of times.
+Verified against pristine voice-mode 9.2.0 and the fully patched tree (8.12.0 anchors are
+gone: one docstring since VM-2442, release(spoke=) since VM-2045). Every new branch fails
+safe to upstream behaviour. The 8.12.0 edit that named a mic reserved for a queued turn
+went with conch_wakers (VM-2078, deleted in B1).
 """
 import sys
 from pathlib import Path
 
 MARKER = "VML: CONCH FAIRNESS"
 
-_TURN_TAKING = ("Multi-agent turn-taking: if your next converse call will continue this thread "
-                "(asking a question you'll answer, or speaking across several turns), pass "
-                "hold_conch=true so other agents wait instead of cutting in at the turn boundary.\n")
-
 PAIRS = [
     # 4. The tool description: sharing the mic is queueing again, never leaving (Windows
     #    2026-11-13: a chat "released the voice channel" for another session, then stopped).
-    (_TURN_TAKING,
-     _TURN_TAKING + "\n"
-     "Sharing the mic: the floor is handed on at the end of every turn unless you hold it. "
-     "To let another session speak, do NOT stop calling converse and do NOT announce a "
-     "release: call converse again with wait_for_conch=true. You queue behind the other "
-     "session and get the floor back automatically. Only the user ends a voice conversation.\n",
-     2),  # converse.py defines the tool twice with the same docstring; both get the text
-    ("            held_seconds = conch.release(hold=hold_conch)\n",
+    #    9.2.0 (VM-2442) has one short tool docstring; the note follows its conch line.
+    ("\nhold_conch, wait_for_conch.\n",
+     "\nhold_conch, wait_for_conch. To let another session speak, do not stop: call\n"
+     "converse again with wait_for_conch=true and you get the floor back after it.\n"
+     "Only the user ends a voice conversation.\n"),
+    ("            held_seconds = conch.release(hold=hold_conch, spoke=spoke_this_turn)\n",
      "            try:  # " + MARKER + ": a hold does not starve a waiting session\n"
      "                from voice_mode import conch_hold as _vml_ch\n"
      "                _vml_speak_only = \"turn_results\" in locals() or (not turns and not wait_for_response)\n"
      "                _vml_replied = _vml_speak_only or _vml_ch.is_reply(locals().get(\"response_text\")) \\\n"
      "                    or bool(locals().get(\"n_answered\"))\n"
      "                _vml_at = conch._acquire_time.timestamp() if conch._acquire_time else None\n"
-     "                _vml_hold = _vml_ch.effective_hold(hold_conch, conch.session_id, replied=_vml_replied,\n"
+     "                _vml_hold = _vml_ch.effective_hold(bool(hold_conch and spoke_this_turn),\n"
+     "                                                   conch.session_id, replied=_vml_replied,\n"
      "                                                   acquired_at=_vml_at,\n"
      "                                                   expiry_s=float(conch.hold_timeout or 10.0))\n"
      "            except Exception:\n"
      "                _vml_hold = hold_conch\n"
-     "            held_seconds = conch.release(hold=_vml_hold)\n"),
-    ("                    \"hold_active\": bool(hold_conch)\n",
-     "                    \"hold_active\": bool(_vml_hold)  # " + MARKER + ": the hold applied\n"),
+     "            held_seconds = conch.release(hold=_vml_hold, spoke=spoke_this_turn)\n"),
+    ("                    \"hold_active\": bool(hold_conch and spoke_this_turn),\n",
+     "                    \"hold_active\": bool(_vml_hold and spoke_this_turn),  # " + MARKER + ": the hold applied\n"),
     ("                while not conch.try_acquire() and waited < conch_wait_timeout:\n"
      "                    await asyncio.sleep(CONCH_CHECK_INTERVAL)\n"
      "                    waited += CONCH_CHECK_INTERVAL\n",
@@ -64,14 +63,6 @@ PAIRS = [
      "                            \"result\": \"cancelled\"\n"
      "                        })\n"
      "                    raise\n"),
-    ("                holder_agent = holder.get('agent', 'unknown') if holder else 'unknown'\n",
-     "                holder_agent = holder.get('agent', 'unknown') if holder else 'unknown'\n"
-     "                if holder is None:  # " + MARKER + ": a free mic reserved for a queued turn\n"
-     "                    try:\n"
-     "                        from voice_mode import conch_wakers as _vml_cw\n"
-     "                        holder_agent = _vml_cw.reserved_label() or holder_agent\n"
-     "                    except Exception:\n"
-     "                        pass\n"),
     ("    result = await _converse_core(\n",
      "    try:  # " + MARKER + ": progress every 30 s so a 180 s client timeout does not cancel us\n"
      "        from voice_mode.mcp_progress import heartbeat as _vml_heartbeat\n"

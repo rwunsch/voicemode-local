@@ -19,12 +19,12 @@ MARKER = "voicemode-local audio deadline"
 
 
 def _pkg_src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     pkg = Path(raw).parent / "pkg" / "voice_mode"
     if not (pkg / "core.py").is_file():
-        pytest.fail(f"no pristine package beside VM812_SRC: {pkg}")
+        pytest.fail(f"no pristine package beside VM_SRC: {pkg}")
     return pkg
 
 
@@ -196,3 +196,71 @@ def test_a_swallowed_chime_miss_ends_the_turn(tree, tmp_path):
     assert "RESULT" in out.stdout and "the audio device did not respond" in out.stdout, out.stdout + out.stderr
     took = float(out.stdout.split("RESULT ")[1].split()[0])
     assert took < 5
+
+
+# 9.2.0 (VM-2597) wraps the device refresh in ``except Exception`` and logs at debug level,
+# which would swallow DeadlineMissed and let the turn go on with a device that did not
+# answer. The patched block re-raises the miss and keeps upstream's handling for the rest.
+# Run on converse.py alone, the block lifted out and run as written.
+REFRESH_PROBE = r'''
+import asyncio, re, sys, textwrap, time
+sys.path.insert(0, sys.argv[1])
+from voice_mode import audio_deadline
+
+text = open(sys.argv[2], encoding="utf-8").read()
+start = text.index("    # Refresh audio device cache")
+end = text.index("    # Get event logger and start session")
+block = textwrap.dedent(text[start:end]).replace("from .. import audio_deadline", "from voice_mode import audio_deadline")
+src = "async def refresh():\n" + textwrap.indent(block, "    ")
+
+class Log:
+    lines = []
+    def debug(self, m): self.lines.append(m)
+
+class HangingSd:
+    def _terminate(self): time.sleep(3600)
+    def _initialize(self): pass
+
+class NoPortAudio:
+    def _terminate(self): raise OSError("PortAudio library not found")
+    def _initialize(self): pass
+
+ns = {"logger": Log(), "sd": HangingSd() if sys.argv[3] == "hang" else NoPortAudio()}
+exec(src, ns)
+t0 = time.monotonic()
+try:
+    asyncio.run(ns["refresh"]())
+    print("RESULT returned", Log.lines)
+except audio_deadline.DeadlineMissed as e:
+    print("RESULT DeadlineMissed", round(time.monotonic() - t0, 1), e)
+'''
+
+
+def _refresh(tmp_path, case):
+    root = tmp_path / "pkg"
+    (root / "voice_mode").mkdir(parents=True)
+    (root / "voice_mode" / "__init__.py").write_text("")
+    shutil.copy(PATCHES / "audio_deadline.py", root / "voice_mode" / "audio_deadline.py")
+    converse = tmp_path / "converse.py"
+    shutil.copy(_pkg_src() / "tools" / "converse.py", converse)
+    r = subprocess.run([sys.executable, str(PATCHES / "patch_audio_deadline.py"), str(converse)],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    probe = tmp_path / "probe.py"
+    probe.write_text(REFRESH_PROBE)
+    e = dict(os.environ, HOME=str(tmp_path), VOICEMODE_AUDIO_DEADLINE_S="0.3")
+    return subprocess.run([sys.executable, str(probe), str(root), str(converse), case],
+                          capture_output=True, text=True, env=e, timeout=60, cwd=str(tmp_path))
+
+
+def test_a_hanging_device_refresh_is_not_swallowed(tmp_path):
+    out = _refresh(tmp_path, "hang")
+    assert "RESULT DeadlineMissed" in out.stdout, out.stdout + out.stderr
+    assert "refreshing the audio devices did not return" in out.stdout
+    assert float(out.stdout.split("RESULT DeadlineMissed ")[1].split()[0]) < 5
+
+
+def test_a_refresh_without_portaudio_is_still_skipped_as_upstream_does(tmp_path):
+    out = _refresh(tmp_path, "error")
+    assert "RESULT returned" in out.stdout, out.stdout + out.stderr
+    assert "Audio device refresh skipped: PortAudio library not found" in out.stdout

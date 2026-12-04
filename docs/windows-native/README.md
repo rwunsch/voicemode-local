@@ -88,7 +88,7 @@ where it came from.
   section "Windows native".
 - **Tests.** `tests/test_voicemode_native.py` has the launcher's and the switch's Linux tests (push-to-talk included), `tests/test_install_ps1.py` install.ps1's, and `tests/test_conftest_release_check.py` 3 more. `tests/test_voicemode_native_windows.py`
   has 8 Windows tests (4 added for the switch and install.ps1), run by `tests/run_windows_transport_tests.sh`. `tests/conftest.py`
-  turns a skip caused by a missing `VM812_SRC` into a failure under `VOICEMODE_RELEASE_CHECK=1`,
+  turns a skip caused by a missing `VM_SRC` into a failure under `VOICEMODE_RELEASE_CHECK=1`,
   and prints a loud warning otherwise.
 
 The launcher starts push-to-talk only when enabled. Since v1.1.1 it no longer starts the pill:
@@ -467,7 +467,7 @@ Tests, from WSL. `tests/test_voicemode_native_windows.py` needs about 2.2 GB fre
 (the 2026-11-29 VM run):
 
 ```bash
-VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0> \
+VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM_SRC=<pristine 9.2.0> \
   VOICEMODE_RELEASE_CHECK=1 tests/run_windows_transport_tests.sh -s
 ```
 
@@ -491,15 +491,26 @@ VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM812_SRC=<pristine 8.12.0>
   natively; `~\.voicemode\voicemode.env` and the environment still are.
 - **Windows cannot delete an open file.** voice-mode deleted each TTS temp file inside the
   `with` that held it open: WinError 32 after playback, so every buffered turn failed and
-  never listened. `patch_windows_tempfile.py` closes first. Upstream 9.0.2 still has it.
+  never listened. `patch_windows_tempfile.py` closed first until upstream did (#587, in 9.1.0);
+  it was retired for 9.2.0.
+- **A `voicemode.env` written outside UTF-8 mode crashed the voice server at import.**
+  Upstream writes its default template and reads every config file in the locale encoding.
+  The template has a multiplication sign ("~2× realtime"), which a process without UTF-8 mode
+  writes as cp1252 byte 0xD7; our voice server runs with `PYTHONUTF8=1` and then died with
+  UnicodeDecodeError before initialize (Windows VM, 2026-11-30, FELIX-voice, 3/3 runs with two
+  sessions). The same code is in 8.12.0. `patch_env_file_encoding.py` writes the template as
+  UTF-8 and reads a file that is not UTF-8 in the ANSI code page (else cp1252), naming it on
+  stderr; the file itself is left as it is. Which process wrote the cp1252 copy, and where it
+  lives, was not found on that run.
 - **Check the default input before a spoken test.** On Robert's laptop the default input
   (Jabra Engage 75) recorded digital silence (rms 0.5 over 120 s, n=2) while other mics had
   signal; voice-mode then reports "No speech detected" after the full listen.
 
 - **No ffmpeg natively.** voice-mode 8.12 refuses `converse` without ffmpeg. Native setup
   therefore applies `patches/manifest.windows.json` (`apply.py --native-windows`): our list
-  plus FELIX's `patch_no_ffmpeg_gate.py`, `patch_no_ffmpeg_warning.py` and
-  `patch_load_scipy_early.py`, in FELIX's place right after `patch_simple_failover.py`. They are copied from
+  plus FELIX's `patch_no_ffmpeg_gate.py` and `patch_no_ffmpeg_warning.py`, in FELIX's place right
+  after `patch_simple_failover.py` (FELIX's `patch_load_scipy_early.py` was retired for 9.2.0:
+  upstream VM-2254 imports scipy early itself). They are copied from
   aea841ffd and changed only to keep CRLF. WSL and Mac keep ffmpeg and `manifest.json`;
   `tests/test_native_manifest.py` checks that their output is byte-identical to d30ec68.
   The Windows test strips every ffmpeg/ffprobe folder from PATH.

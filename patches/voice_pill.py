@@ -93,6 +93,11 @@ class Context:
         self.base, self.home, self.sock = base, home, sock
         self.switch = switch              # barge command: None = the setting, else voicemode-switch
         self.alive = False                # the last gather saw a session or a recent push-to-talk
+        self.turn_at = time.time()        # the last voice turn of this pill's chats (its start counts)
+        self.turn_written = 0.0           # when backend.json last got turn_at
+        self.quit = False                 # the user quit the pill: run_stdio ends
+        self.launch = None                # autostart.json when this backend started
+        self.on_turn = None               # main sets it: writes backend.json
         self.barge_thread = barge_thread
         self.barge_wanted = None          # the last barge state asked for: "on" or "off"
         self.barge_running = False        # a worker is applying it (set and cleared under the lock)
@@ -120,13 +125,7 @@ def pid_alive(pid) -> bool:
     return st.pid_exists(pid)  # never os.kill(pid, 0) on Windows: it terminates
 
 
-def _expired(iso) -> bool:
-    """True if the ISO time has passed; unparseable or missing counts as not expired."""
-    try:
-        t = datetime.fromisoformat(iso)
-    except (TypeError, ValueError):
-        return False
-    return datetime.now(t.tzinfo) > t
+_expired = st._expired
 
 
 def _label(entry: dict) -> str:
@@ -195,28 +194,18 @@ def voice_language(voice) -> str:
     return language_from_id(voice) or "English"
 
 
-LANGUAGES_SETTING = "VOICEMODE_PILL_LANGUAGES"   # e.g. "English" or "English,German"
-PIPER_PORT = ":8881"                             # piper-proxy, which serves p_de_* (voicemode-switch)
-KOKORO_MODEL = Path("models/kokoro/kokoro-v1.0.onnx")
-GERMAN_MODEL = (Path("models/kokoro-de-martin/kokoro-martin.onnx"),   # kokoro-onnx-server.py:
-                Path("models/kokoro-de-martin/voices-martin.npz"))    # <model-dir>-de-martin
+# The filter of which voices can speak here lives in voice_pill_state (the voice server picks
+# per-chat voices with it too, and never imports this module); these names stay for callers.
+LANGUAGES_SETTING = st.LANGUAGES_SETTING         # e.g. "English" or "English,German"
+PIPER_PORT = st.PIPER_PORT                       # piper-proxy, which serves p_de_* (voicemode-switch)
+KOKORO_MODEL = st.KOKORO_MODEL
+GERMAN_MODEL = st.GERMAN_MODEL
+listed_languages = st.listed_languages
 
 
 def _install_dirs():
-    """Folders that may hold models/kokoro: the install this backend runs from (a repo
-    checkout, or a native runtime whose .venv runs it), and the repo beside voicemode-switch."""
-    dirs = [Path(sys.prefix).parent, Path(__file__).resolve().parent.parent,
-            st.default_switch().parent]
-    return list(dict.fromkeys(dirs))
-
-
-def listed_languages(home=None):
-    """The languages VOICEMODE_PILL_LANGUAGES names, lower-cased (a comma list of the names
-    the pill shows: English, German, Spanish ...), or None when it is unset or blank."""
-    raw = (st.setting(LANGUAGES_SETTING, "", home) or "").strip()
-    if not raw:
-        return None
-    return [x.strip().lower() for x in raw.split(",") if x.strip()]
+    """Folders that may hold models/kokoro (voice_pill_state.install_dirs)."""
+    return st.install_dirs()
 
 
 def german_available(home=None) -> bool:
@@ -244,38 +233,13 @@ def german_available(home=None) -> bool:
     return not found_english
 
 
-GERMAN_VOICES = ("dm_martin", "p_de_thorsten", "p_de_eva")
+GERMAN_VOICES = st.GERMAN_VOICES
 
 
 def german_voices(home=None) -> list:
-    """The German voices that can speak here, for the pill's voice list (2026-11-16: dm_martin
-    was offered with Piper in the chain but no German Kokoro model, and failed on every server).
-    dm_martin needs the German Kokoro model; p_de_* need Piper in the TTS chain or a configured
-    p_de_* voice. With no evidence either way, all are offered, as before: a wrong no hides a
-    working voice."""
-    kokoro_german = None   # True: model found; False: English Kokoro found without it
-    for d in _install_dirs():
-        try:
-            if all((d / f).is_file() for f in GERMAN_MODEL):
-                kokoro_german = True
-                break
-            if (d / KOKORO_MODEL).is_file():
-                kokoro_german = False
-        except OSError:
-            continue
-    configured = []
-    for name in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE"):
-        configured += [v.strip() for v in (st.setting(name, "", home) or "").split(",")]
-    piper = (PIPER_PORT in (st.setting("VOICEMODE_TTS_BASE_URLS", "", home) or "")
-             or any(v.startswith("p_de_") for v in configured))
-    if kokoro_german is None and not piper:
-        return list(GERMAN_VOICES)
-    out = []
-    if kokoro_german is not False or "dm_martin" in configured:
-        out.append("dm_martin")
-    if piper:
-        out += ["p_de_thorsten", "p_de_eva"]
-    return out
+    """The German voices that can speak here, for the pill's voice list
+    (voice_pill_state.german_voices, in this backend's install folders)."""
+    return st.german_voices(home, _install_dirs())
 
 
 # -- every local voice, by language (2026-11-16) -----------------------------------------
@@ -284,7 +248,7 @@ def german_voices(home=None) -> list:
 # language_name}]}, Kokoro-FastAPI {"voices": [ids]}. Choosing any language already works:
 # voice_pill_state.language_note tells the model to write in it.
 
-EXPERIMENTAL_LANGUAGES = ("Japanese", "Chinese")   # Kokoro ja / zh: espeak-only phonemising, 2026-11-17
+EXPERIMENTAL_LANGUAGES = st.EXPERIMENTAL_LANGUAGES   # Kokoro ja / zh: espeak-only phonemising, 2026-11-17
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 VOICES_TIMEOUT_S = 1.0
 VOICES_CACHE_S = 60.0          # the snapshot loop runs every 0.25-1 s: do not ask every tick
@@ -321,33 +285,8 @@ def _local_voice_urls(raw):
     return [u + "/audio/voices" for u in _local_base_urls(raw)]
 
 
-def _id_quality(voice):
-    """A voice's quality from its id alone, for servers that say nothing: Kokoro's j (Japanese)
-    and z (Chinese) voices are experimental (2026-11-17, round trips n=1); Piper's p_<code>_
-    voices and every other Kokoro voice are good."""
-    if not isinstance(voice, str) or voice.startswith("p_"):
-        return "good"
-    return "experimental" if language_from_id(voice) in EXPERIMENTAL_LANGUAGES else "good"
-
-
-def _voice_entries(body):
-    """[(voice id, language, quality)] from either answer shape; anything else gives nothing.
-    quality is the server's own "quality" when it is "experimental", else classed by the id
-    when the server gave none; an unknown value counts as good."""
-    out = []
-    if isinstance(body, dict) and isinstance(body.get("data"), list):
-        for item in body["data"]:
-            if not isinstance(item, dict) or not isinstance(item.get("id"), str):
-                continue
-            name = item.get("language_name")
-            lang = name if isinstance(name, str) and name else language_from_id(item["id"])
-            said = item.get("quality")
-            quality = ("experimental" if said == "experimental" else "good") if isinstance(said, str) \
-                else _id_quality(item["id"])
-            out.append((item["id"], lang, quality))
-    elif isinstance(body, dict) and isinstance(body.get("voices"), list):
-        out = [(v, language_from_id(v), _id_quality(v)) for v in body["voices"] if isinstance(v, str)]
-    return [(v, lang, q) for v, lang, q in out if lang]
+_id_quality = st.id_quality          # shared with the voice server (voice_pill_state)
+_voice_entries = st.voice_entries
 
 
 def _ask_servers(raw):
@@ -423,19 +362,8 @@ def voices_by_language(home=None, wait=True) -> dict:
                 _start_refresh(raw)
         if hit is None:
             return {}
-        allowed = set(german_voices(home))
-        listed = listed_languages(home)   # VOICEMODE_PILL_LANGUAGES: only these, when set
-        out = {}
         by_lang, experimental = hit[1]
-        for lang, ids in by_lang.items():
-            if listed is not None and lang.lower() not in listed:
-                continue
-            opted_in = listed is not None and lang.lower() in listed   # naming a language opts in
-            keep = [v for v in ids if (v not in GERMAN_VOICES or v in allowed)
-                    and (opted_in or v not in experimental)]
-            if keep:
-                out[lang] = keep
-        return out
+        return st.speakable(by_lang, experimental, home, _install_dirs())   # the shared filter
     except Exception:  # noqa: BLE001 - a broken list hides the menus, never the pill
         return {}
 
@@ -487,7 +415,7 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
                    german=True, ptt_listener=None, german_list=None, voices=None,
-                   still_after_s=STILL_LISTENING_DEFAULT, now=None) -> dict:
+                   still_after_s=STILL_LISTENING_DEFAULT, now=None, voice_per_chat=True) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -528,13 +456,24 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             state, pos = "waiting", positions[pid]
         else:
             state, pos = "working", None
-        rows.append({"pid": pid, "label": s.get("label"), "state": state, "position": pos})
+        # Per chat (docs/voice-pill/per-chat-interface.md): the voice it speaks, and its language.
+        own = overrides.get(pid, {}).get("voice") or s.get("voice")
+        rows.append({"pid": pid, "label": s.get("label"), "state": state, "position": pos,
+                     "voice": own,
+                     "language": overrides.get(pid, {}).get("language") or language_from_id(own)})
     voice = language = None
     if floor:
         voice = _floor_voice(floor, is_holder, sessions, conch, overrides)
         language = overrides.get(floor["pid"], {}).get("language")
+        floor = {**floor, "voice": voice, "language": language or language_from_id(voice)}
     voice = voice or default_voice          # nobody has chosen: the configured default
     language = language or voice_language(voice)
+    in_use = {}
+    for row in rows:
+        if row["voice"]:
+            in_use.setdefault(row["voice"], row["pid"])
+    choices = [{"id": v, "in_use_by": in_use.get(v)}
+               for v in (voices or {}).get((floor or {}).get("language") or language, [])]
     platform = platform or detect_platform()
     return {"visible": visible, "phase": phase, "floor": floor, "sessions": rows,
             "still_listening": bool(still),
@@ -545,7 +484,8 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             "play": play, "wake": wake, "german_available": bool(german),
             "german_voices": list(german_list) if german_list is not None else list(GERMAN_VOICES),
             "ptt": (platform != "mac") if ptt_listener is None else bool(ptt_listener),
-            "voices_by_language": dict(voices or {})}
+            "voices_by_language": dict(voices or {}),
+            "voice_per_chat": bool(voice_per_chat), "voice_choices": choices}
 
 
 def _barge_enabled(home) -> bool:
@@ -645,8 +585,10 @@ def gather(ctx) -> dict:
     barge = {"enabled": _barge_enabled(ctx.home), "available": st.barge_available(),
              "count": st.interruptions_since(_midnight(), ctx.base)}
     platform = detect_platform()
+    status, paused = st._status(ctx.sock), st.is_paused(ctx.base)
+    note_turn(ctx, status, paused, conch, sessions)
     return build_snapshot(
-        st._status(ctx.sock), sessions, conch, paused=st.is_paused(ctx.base),
+        status, sessions, conch, paused=paused,
         ptt=ptt, closed=st.pill_closed(ctx.base),
         last_floor=_remember_floor(ctx, conch),
         # The choice in force, as the voice and the recognition language resolve it: without
@@ -658,7 +600,28 @@ def gather(ctx) -> dict:
         play={"label": play.label} if play else None, wake=wake_view(ctx), platform=platform,
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
-        still_after_s=still_after(ctx.home))
+        still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
+
+
+TURN_WRITE_S = 10.0
+OLD_BACKEND_WAIT_S = 10.0
+
+
+def note_turn(ctx, status, paused, conch, sessions) -> None:
+    """Record that this pill is in use: turn_at in backend.json, at most every TURN_WRITE_S.
+    A newer pill reads it to tell whether this one may be replaced."""
+    holder = (conch.get("holder") or {}).get("pid")
+    now = time.time()
+    future = ctx.turn_at - now > st.CLOCK_SKEW_S   # the clock was set back: start again from now
+    if not future and not st.turn_here(status, paused, holder, {s["pid"] for s in sessions}):
+        return
+    ctx.turn_at = now
+    if ctx.on_turn is not None and (future or not 0 <= now - ctx.turn_written < TURN_WRITE_S):
+        ctx.turn_written = ctx.turn_at
+        try:
+            ctx.on_turn()
+        except OSError as e:
+            print(f"voice_pill: could not record the turn: {e}", file=sys.stderr, flush=True)
 
 
 STILL_LISTENING_SETTING = "VOICEMODE_PILL_STILL_LISTENING_S"
@@ -876,8 +839,10 @@ def _set_override(ctx, floor, **change):
     cur.update(change)
     st.set_override(floor["pid"], cur.get("voice"), cur.get("language"), ctx.base)
     # Also the machine's last choice: a new chat's first call resolves its voice before this
-    # pill (started by that call) can send anything (FELIX-MAC, 2026-11-18).
+    # pill (started by that call) can send anything (FELIX-MAC, 2026-11-18). Per chat, the
+    # other live chats are kept on their voice first: the pick is for this chat only.
     try:
+        st.keep_other_chats(floor["pid"], ctx.base, ctx.home)
         st.set_last_choice(cur.get("voice"), cur.get("language"), ctx.base)
     except OSError as e:
         print(f"voice_pill: could not remember the choice: {e}", file=sys.stderr, flush=True)
@@ -913,6 +878,17 @@ def _set_barge(ctx, on: bool) -> None:
             ctx.barge_thread.start()
 
 
+def _aimed_elsewhere(msg, ctx) -> bool:
+    """A pick or click names the floor pid the page saw ("pid"). True when it names another
+    session than the one holding the floor now: it was aimed before the floor moved. A message
+    without "pid" (an older page, FELIX's own) is never refused."""
+    if "pid" not in msg:
+        return False
+    floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
+                      st._read_json(ctx.base / "last_floor.json"))
+    return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
+
+
 def handle_command(msg, ctx=None):
     """Apply one command. Anything malformed or unknown is ignored. Returns a line for the
     page ({"window": ...}) when the command has an answer, else None."""
@@ -923,6 +899,8 @@ def handle_command(msg, ctx=None):
     if cmd == "interrupt":
         st.send_control(ctx.sock, "skip_forward")
     elif cmd == "done":
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late Done must not end the next session's turn (review 2026-11-30)
         # The pill's Done (FELIX #2094): ends the user's turn and sends what was said
         # (skip_forward while recording). Only while the server is listening: skip_forward is
         # sticky, so a Done landing just after listening ended would skip the next reply.
@@ -941,6 +919,8 @@ def handle_command(msg, ctx=None):
         st.set_paused(False, os.getpid(), ctx.base)
         st.send_control(ctx.sock, "resume")
     elif cmd == "stop":
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late Voice off must not end the next session (review 2026-11-30)
         floor, is_holder = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                                   st._read_json(ctx.base / "last_floor.json"))
         if floor:
@@ -949,12 +929,20 @@ def handle_command(msg, ctx=None):
             if not (is_holder and st.send_control(ctx.sock, "stop")):
                 st.request_stop(floor["pid"], ctx.base)
     elif cmd == "dismiss":
-        st.set_pill_closed(True, ctx.base)  # sticks until voice restarts from scratch
+        # Quit in the tray menu. Sticks until voice restarts from scratch. The close is written
+        # first; then the process ends, unless "show the pill" could not start a new one.
+        st.set_pill_closed(True, ctx.base)
+        ctx.quit = str(st.setting("VOICEMODE_PILL_AUTOSTART", "") or "").strip().strip('"').lower() != "off"
+        # The launch this pill came from is over: "show the pill" may start at once.
+        if ctx.quit and st._read_json(ctx.base / "autostart.json") == ctx.launch:
+            st._unlink(ctx.base / "autostart.json")
     elif cmd == "set_barge" and isinstance(msg.get("on"), bool):
         _set_barge(ctx, msg["on"])
     elif cmd == "set_beeps" and isinstance(msg.get("on"), bool):
         st.set_beeps(msg["on"], ctx.base)
     elif cmd in ("set_voice", "set_language"):
+        if _aimed_elsewhere(msg, ctx):
+            return  # a late pick must not change the next session's voice (review 2026-11-29)
         key = "voice" if cmd == "set_voice" else "language"
         sessions, conch = st.live_sessions(ctx.base), read_conch(ctx.home)
         floor, is_holder = _floor(sessions, conch, st._read_json(ctx.base / "last_floor.json"))
@@ -972,6 +960,14 @@ def handle_command(msg, ctx=None):
                     change["voice"] = (GERMAN_VOICE if msg[key] == "German" else
                                        default if voice_language(default) == "English" else st.FALLBACK_VOICE)
             _set_override(ctx, floor, **change)
+    elif cmd == "random_voice":
+        # Per chat: another random free voice of the floor's language; a no-op when none is free.
+        if _aimed_elsewhere(msg, ctx):
+            return
+        floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
+                          st._read_json(ctx.base / "last_floor.json"))
+        if floor:
+            st.reroll_voice(floor["pid"], ctx.base, ctx.home, pool=voices_by_language(ctx.home, wait=False))
     elif cmd in ("wake", "play"):   # "play" is the old name; keep it working
         if sw is not None:
             _play(ctx)
@@ -1079,17 +1075,19 @@ def _input_source(fd):
     return ThreadInput(fd) if st._on_windows() else SelectInput(fd)
 
 
-def _quit(ctx, out) -> int:
-    """No voice session left: close the window for good and lift a user's close with it."""
-    st.set_pill_closed(False, ctx.base)
+def _quit(ctx, out, lift_close=True) -> int:
+    """Close the window for good. No voice session left: lift a user's close with it. Quit
+    (lift_close False): the close stays until voice restarts from scratch."""
+    if lift_close:
+        st.set_pill_closed(False, ctx.base)
     out.write(json.dumps({"quit": True}) + "\n")
     out.flush()
     return EXIT_DONE
 
 
 def run_stdio(ctx, stdin_fd=0, out=None):
-    """Returns None when stdin closes (the window is gone), EXIT_DONE when the last
-    voice session has left."""
+    """Returns None when stdin closes (the window is gone), EXIT_DONE when the last voice
+    session has left or the user quit the pill."""
     out = out or sys.stdout
     source = _input_source(stdin_fd)
     started = time.monotonic()
@@ -1098,6 +1096,8 @@ def run_stdio(ctx, stdin_fd=0, out=None):
     next_at = time.monotonic() + interval
     while True:
         now = time.monotonic()
+        if ctx.quit:
+            return _quit(ctx, out, lift_close=False)
         if ctx.alive:
             last_alive = now
         elif now - started >= START_GRACE_S and now - last_alive >= QUIT_GRACE_S:
@@ -1140,21 +1140,63 @@ def _log_prune(msg: str) -> None:
     print(f"voice_pill: {msg}", file=sys.stderr, flush=True)
 
 
+def may_replace(log_lines, base=None) -> dict:
+    """The window found another pill's window running (log_lines: its log). {"replace": True,
+    "pid": its backend} or {"replace": False, "reason"}; a refusal goes to blocked.json. So does
+    "did not close" (pending) before the try, which the new backend's start removes."""
+    base = Path(base) if base is not None else st.default_base()
+    distro = os.environ.get("WSL_DISTRO_NAME") if sys.platform.startswith("linux") else None
+    found, why = st.running_pill(log_lines, distro)
+    if found is None:
+        reason = (f"Another voice pill is open and it is not known whether it is in use ({why}), "
+                  "so it was left running and no new one was opened. Hide or quit it where it is used, "
+                  "or end its window, then show the pill here.")
+    else:
+        # The server that started this window judged its own base before this turn began.
+        # That excuses the hidden and 10 minute rules, never a turn going on now.
+        agreed = Path(found["base"]) == base and st.approved(base) == found["pid"]
+        launcher = st._read_json(base / "autostart.json").get("pid")
+        judge = st.pill_turn if agreed else st.pill_in_use
+        used, why = judge(found["base"], found["home"], found["sock"], ignore=launcher)
+        if used is False:
+            st.set_blocked("Another voice pill is open and not in use, but it did not close, so no "
+                           "new one was opened.", base, pending=True)
+            return {"replace": True, "pid": found["pid"]}
+        state = "is in use" if used else "may be in use"
+        reason = (f"Another voice pill is open and {state} ({why}), so it was left running and no new "
+                  f"one was opened. It belongs to {found['base']}. Hide or quit it there, or end its "
+                  "window, then show the pill here.")
+    st.set_blocked(reason, base)
+    return {"replace": False, "reason": reason}
+
+
 def main(argv=None) -> int:
     if argv and argv[0] == "--play-wav":   # the preview's child: play stdin, then exit
         return play_wav_bytes(sys.stdin.buffer.read())
+    if argv and argv[0] == "--may-replace":   # stdin: the running window's log
+        text = sys.stdin.buffer.read().decode("utf-8", "replace")
+        print(json.dumps(may_replace(text.splitlines())), flush=True)
+        return 0
     ctx = Context()
     print(f"voice_pill: started pid={os.getpid()} base={ctx.base} home={ctx.home} sock={ctx.sock} "
           f"TZ={os.environ.get('TZ', '')}", file=sys.stderr, flush=True)
     st.prune_log = _log_prune
     lock = acquire_lock(ctx.base)
+    deadline = time.monotonic() + OLD_BACKEND_WAIT_S
+    while lock is None and st.approved(ctx.base) and time.monotonic() < deadline:
+        time.sleep(0.1)   # the backend this one replaces is on its way out
+        lock = acquire_lock(ctx.base)
     if lock is None:
         print("voice_pill: another backend is running", file=sys.stderr)
         return 1
     st.enable_backend_mode()  # this process may sleep on a busy file; the server may not
     _install_stop_signals()
     alive_file = ctx.base / "backend.json"  # pill_autostart: a window is already up
-    st._write_json(alive_file, {"pid": os.getpid(), **st._identity(os.getpid())})  # start_unknown if ps failed
+    me = {"pid": os.getpid(), **st._identity(os.getpid()), **st.pill_code()}  # start_unknown if ps failed
+    ctx.on_turn = lambda: st._write_json(alive_file, {**me, "turn_at": ctx.turn_at})
+    ctx.on_turn()
+    ctx.launch = st._read_json(ctx.base / "autostart.json")
+    st.set_blocked(None, ctx.base)
     code = 0
     try:
         code = run_stdio(ctx) or 0

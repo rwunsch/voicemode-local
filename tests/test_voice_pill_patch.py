@@ -1,6 +1,6 @@
 """Behaviour of patch_voice_pill on pristine 8.12.0 sources, patched as apply.sh does.
 
-Run with: VM812_SRC=<dir holding pristine 8.12.0 sources> pytest tests/test_voice_pill_patch.py
+Run with: VM_SRC=<dir holding pristine voice-mode sources> pytest tests/test_voice_pill_patch.py
 
 voice_mode's server modules are heavy to import, so tests lift the patched
 functions out of the patched source and run them against stubs.  The code under
@@ -57,14 +57,14 @@ def throwaway_home(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def work(tmp_path_factory):
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     d = tmp_path_factory.mktemp("pill")
     for f in FILES:
         shutil.copy(Path(raw) / f, d / f)
     # Same order as apply.sh.
-    for script in ("patch_listen_overrun.py", "patch_turns_playback_stop.py", "patch_session_name.py"):
+    for script in ("patch_listen_overrun.py", "patch_session_name.py"):
         _patch(script, d / "converse.py")
     _patch("patch_control_hold.py", d / "control_channel.py")
     _patch("patch_converse_hold.py", d / "converse.py")
@@ -421,6 +421,7 @@ def _listen_ns(work, st, control, monkeypatch, record, state=None):
         record_audio_with_silence_detection=record, SAVE_AUDIO=False, AUDIO_DIR=None,
         COMMAND_SKIP_BACK=control.COMMAND_SKIP_BACK, SAMPLE_RATE=24000,
         _voice_pill_discard=threading.Event(), _voice_barge_pending=threading.Event(),
+        pronounce_enabled=lambda: False,   # 9.x: pronunciation rules on transcripts, off here
     )
     exec("from dataclasses import dataclass, field\nfrom typing import Any, List", ns)
     _lift(work, "converse.py", ["ListenResult", "listen_and_transcribe"], ns)

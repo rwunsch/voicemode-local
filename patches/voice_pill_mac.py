@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import shlex
+import signal
 import subprocess
 import sys
 import threading
@@ -470,6 +471,7 @@ class App:
         self.slide_gen = 0
         self.sliding = False
         self.closing = self.had_output = self.dragging = False
+        self.refused = False  # a restarted backend refused to start: none will come back
         self.backoff = 1.0
         self.started = None
         self.nap = threading.Event()  # never set: a sleep that tests' faked time.sleep cannot reach
@@ -603,6 +605,7 @@ class App:
                 self.exit_code = d.exit_code
                 return self.shutdown()
             if d.action == "stay":
+                self.refused = True
                 return
             self.backoff = d.backoff
             time.sleep(d.delay)
@@ -659,6 +662,9 @@ class App:
                 self.log(f"command not delivered, no backend: {cmd_name}")
                 if not self.closing:
                     self.to_page(json.dumps({"window": {"dropped": cmd_name}}))
+                if self.refused and cmd_name == "dismiss":
+                    # Quit, and no backend to write the close: at least let the window go.
+                    threading.Thread(target=self.shutdown, daemon=True).start()
             return
         prev = self.state.mode
         if "mode" in r[1]:
@@ -913,11 +919,87 @@ def single_instance():
     return f  # held until exit
 
 
+# -- a new pill replaces an unused old one ------------------------------------
+
+CLOSING_WAIT_S, STOP_WAIT_S, VERDICT_WAIT_S = 3.0, 10.0, 20.0
+
+
+def wait_instance(seconds):
+    """single_instance(), asked again until it succeeds or the time is up."""
+    deadline = time.monotonic() + seconds
+    while True:
+        lock = single_instance()
+        if lock is not None or time.monotonic() >= deadline:
+            return lock
+        time.sleep(0.2)
+
+
+def ask_backend(backend, log_path):
+    """voice_pill.py --may-replace: may the pill window now running be replaced? Its answer, or None."""
+    if not backend or backend[-1] != "--stdio":
+        return None
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+        known = [l for l in text.splitlines() if "voice_pill: started pid=" in l][-40:]
+        done = subprocess.run([*backend[:-1], "--may-replace"], input="\n".join(known) + "\n",
+                              capture_output=True, text=True, encoding="utf-8", timeout=VERDICT_WAIT_S)
+        verdict = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return verdict if isinstance(verdict, dict) else None
+
+
+def window_of(backend_pid):
+    """The pid of the window whose backend this is: its parent, if that is a pill window."""
+    def ps(field, pid):
+        return subprocess.run(["ps", "-ww", "-o", f"{field}=", "-p", str(pid)], capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+    try:
+        parent = int(ps("ppid", backend_pid))
+        return parent if parent > 1 and "voice_pill_mac.py" in ps("command", parent) else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def take_over(backend, log_path=None):
+    """The lock of a pill window that is closing, or not in use and asked to stop; else None."""
+    def say(text):
+        print(f"voice_pill_mac: {text}", file=sys.stderr, flush=True)
+    lock = wait_instance(CLOSING_WAIT_S)
+    if lock is not None:
+        return lock
+    verdict = ask_backend(backend, log_path or _pill_state().upstream_home() / "logs" / "pill-window.log")
+    if not verdict or verdict.get("replace") is not True:
+        say((verdict or {}).get("reason") or "no answer about the running pill; leaving it")
+        return None
+    pid = verdict.get("pid")
+    window = window_of(pid) if isinstance(pid, int) else None
+    if window is None:
+        say("the running pill's window was not found; leaving it")
+        return None
+    say(f"replacing the unused pill (window pid {window}, backend pid {pid})")
+    try:
+        os.kill(window, signal.SIGTERM)
+    except OSError as e:
+        say(f"could not stop it: {e}")
+        return None
+    deadline = time.monotonic() + STOP_WAIT_S
+    lock = wait_instance(STOP_WAIT_S)
+    # Its backend ends after it, on the closed stdin; ours could not start before that.
+    while lock is not None and _pill_state().pid_exists(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if lock is None:
+        say(f"the running pill did not close in {STOP_WAIT_S:.0f} s")
+    return lock
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="run even if VOICEMODE_PILL is not true")
     ap.add_argument("--backend", default=f'"{sys.executable}" "{HERE / "voice_pill.py"}" --stdio',
                     help="backend command line (tests use tests/pill_fake_backend.py)")
+    ap.add_argument("--takeover", action="store_true",
+                    help="replace a running pill that nobody uses (voice-mode passes it)")
     args = ap.parse_args(argv)
     if sys.platform != "darwin":
         print("voice_pill_mac: macOS only", file=sys.stderr)
@@ -930,6 +1012,8 @@ def main(argv=None):
     except OSError:
         pass
     lock = single_instance()
+    if lock is None and args.takeover:
+        lock = take_over(shlex.split(args.backend))
     if lock is None:
         print("voice_pill_mac: another pill window is running; exiting", file=sys.stderr)
         return 0

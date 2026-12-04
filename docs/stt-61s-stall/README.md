@@ -88,6 +88,9 @@ failure. They are excluded above.)*
 
 ## Mitigation (shipped)
 
+(Retired 2026-11-29: upstream 9.1.0 ships the same knob, our PR #552, so voice-mode 9.2.0
+needs no patch for it. The settings below are unchanged.)
+
 `patches/patch_simple_failover.py` gained a second, independent edit replacing
 the hardcoded `timeout=60.0` with:
 

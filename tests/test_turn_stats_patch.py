@@ -20,12 +20,12 @@ MARKER = "voicemode-local turn stats"
 
 
 def _pkg_src() -> Path:
-    raw = os.environ.get("VM812_SRC")
+    raw = os.environ.get("VM_SRC")
     if not raw:
-        pytest.skip("VM812_SRC not set (dir holding pristine 8.12.0 sources)")
+        pytest.skip("VM_SRC not set (dir holding pristine voice-mode sources)")
     pkg = Path(raw).parent / "pkg" / "voice_mode"
     if not (pkg / "core.py").is_file():
-        pytest.fail(f"no pristine package beside VM812_SRC: {pkg}")
+        pytest.fail(f"no pristine package beside VM_SRC: {pkg}")
     return pkg
 
 
@@ -136,7 +136,7 @@ def test_markers_and_idempotence(tree):
 def test_a_pause_ends_the_turn_as_silence(tree, tmp_path):
     f = _record(tree, tmp_path, "SSSSSSSSSSSSSSSSSSSSSSSSS.")    # 0.75 s speech, then silence
     assert f["end_reason"] == "silence"
-    assert f["longest_pause_ms"] >= 1000 and f["silence_needed_ms"] == 1000
+    assert f["longest_pause_ms"] >= 1200 and f["silence_needed_ms"] == 1200
     assert f["longest_inner_pause_ms"] == 0          # no pause inside the speech
     assert f["frames"] > 25 and 0 < f["speech_share"] < 1
     assert f["quiet_dbfs"] is not None and f["quiet_dbfs"] < -40

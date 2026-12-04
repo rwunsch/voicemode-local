@@ -613,7 +613,7 @@ def test_runtime_inputs_cover_lock_servers_and_every_patch(vn):
     listed = {f"patches/{s.get('patch') or s.get('copy')}" for s in manifest["steps"]}
     assert {"scripts/windows/dependencies.json", "scripts/windows/requirements.lock",
             "kokoro-onnx-server.py", "patches/apply.py", "patches/manifest.windows.json",
-            "patches/patch_no_ffmpeg_gate.py", "patches/patch_load_scipy_early.py"} <= names
+            "patches/patch_no_ffmpeg_gate.py", "patches/patch_no_ffmpeg_warning.py"} <= names
     assert listed <= names
     data, digest = vn.manifest()
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
@@ -1319,12 +1319,12 @@ def test_voice_mode_gets_the_barge_tool_unless_the_user_chose_tools(vn, home, mo
 
 
 def test_upstream_default_tools_are_what_tool_selection_extends():
-    """DEFAULT_TOOLS is upstream 8.12's default plus voice_barge_tool: check against its source."""
+    """DEFAULT_TOOLS is upstream's default (8.12 and 9.2) plus voice_barge_tool: check against its source."""
     import os
-    src = os.environ.get("VM812_SRC")
+    src = os.environ.get("VM_SRC")
     init = Path(src).parent / "pkg" / "voice_mode" / "tools" / "__init__.py" if src else None
     if not init or not init.is_file():
-        pytest.skip("needs VM812_SRC beside a pkg/voice_mode tree")
+        pytest.skip("needs VM_SRC beside a pkg/voice_mode tree")
     assert 'default_tools = {"converse", "service"}' in init.read_text(encoding="utf-8")
 
 

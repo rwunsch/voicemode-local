@@ -44,11 +44,9 @@ def is_reply(text) -> bool:
 
 
 def blocked_waiters(entries, session_id) -> list:
-    """Waiters that are blocked on the mic: wait mode, not this session. A callback
-    session keeps working while queued, so a hold cannot starve it (final review
-    2026-11-11: counting it cut every hold short and added ~10 s of dead air)."""
-    return [e for e in entries
-            if getattr(e, "mode", "wait") == "wait" and e.session_id != session_id]
+    """Waiters that are blocked on the mic: every queued session but this one. 9.x has no
+    callback mode (VM-2078), so the 8.12 filter on it is gone."""
+    return [e for e in entries if e.session_id != session_id]
 
 
 def others_waiting(session_id) -> bool:
