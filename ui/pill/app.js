@@ -9,8 +9,8 @@
   var orbPress = null, orbMoved = false;
   var orbPalette = null, lastOrbOnly = null;
   var reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-  var ORB_ROTATION_MS = 12000;
-  var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = 0;
+  var ORB_FRAME_MS = 80, ORB_SEAM_MS = 400, ORB_LAST_FRAME = 59;
+  var orbAnimation = null, orbFrameTime = null, orbElapsed = 0, orbFrame = -1;
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
@@ -79,16 +79,23 @@
     return el && !el.hidden && el.dataset && el.dataset.hint ? el.dataset.hint : "";
   }
   function advanceOrb(now) {
-    if (orbFrameTime !== null) orbElapsed += Math.min(now - orbFrameTime, 160);
+    if (orbFrameTime !== null) orbElapsed += Math.min(now - orbFrameTime, 48);
     orbFrameTime = now;
-    var frame = Math.floor(orbElapsed / 80) % 60;
-    orbFace.style.setProperty("--orb-flow-turn", (orbElapsed % ORB_ROTATION_MS * 360 / ORB_ROTATION_MS) + "deg");
+    var seam = ORB_LAST_FRAME * ORB_FRAME_MS;
+    orbElapsed %= seam + ORB_SEAM_MS;
+    var frame = Math.min(ORB_LAST_FRAME, Math.floor(orbElapsed / ORB_FRAME_MS));
+    var mix = (orbElapsed - frame * ORB_FRAME_MS) / (frame === ORB_LAST_FRAME ? ORB_SEAM_MS : ORB_FRAME_MS);
+    if (frame === ORB_LAST_FRAME) mix = mix * mix * (3 - 2 * mix);
     if (frame !== orbFrame) {
       orbFrame = frame;
-      orbFace.style.setProperty("--orb-frame-x", (frame % 10 * 100 / 9) + "%");
-      orbFace.style.setProperty("--orb-frame-y", (Math.floor(frame / 10) * 20) + "%");
+      setOrbTile("--orb-frame", frame);
+      setOrbTile("--orb-next", frame === ORB_LAST_FRAME ? 0 : frame + 1);
     }
+    orbFace.style.setProperty("--orb-frame-mix", mix.toFixed(3));
     orbAnimation = requestAnimationFrame(advanceOrb);
+  }
+  function setOrbTile(property, frame) {
+    orbFace.style.setProperty(property, (frame % 10 * 100 / 9) + "% " + (Math.floor(frame / 10) * 20) + "%");
   }
   function setOrbAnimation(running) {
     if (running && orbAnimation === null) orbAnimation = requestAnimationFrame(advanceOrb);

@@ -33,9 +33,10 @@ art or include the underlying reference screenshot, mockup chrome or demo halo.
 The blue frames come from the approved preview, whose cloud renderer is based
 on [orb-ui's MIT-licensed Cloud theme](https://github.com/exprmntl/orb-ui/blob/f3b96072c14b6f814f0edd20f5fd73063963d773/src/themes/cloud/CloudTheme.tsx).
 The material turns clockwise inside the fixed circle while a voice session is
-active, including between turns. Voice Pause holds the current frame. The blue
-listener and warm speaker crossfade. The outer halo follows measured audio
-levels only. Reduced motion keeps the face still.
+active, including between turns. Rotation runs independently of the atlas, and
+the frames blend across each step and the loop seam. Voice Pause holds the
+current frame. The blue listener and warm speaker crossfade. The outer halo
+follows measured audio levels only. Reduced motion keeps the face still.
 The mute shade blends over the face and the blue listening state
 does not appear while input is blocked.
 

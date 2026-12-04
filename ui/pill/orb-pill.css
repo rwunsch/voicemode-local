@@ -155,8 +155,7 @@ html.windows:has(body[data-orb-layout]) { background: transparent; }
   -webkit-mask-image: var(--orb-circle);
   mask-image: var(--orb-circle);
 }
-[data-orb-layout] :is(.orb-blue, .orb-stars),
-[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
+[data-orb-layout] :is(.orb-pigment, .orb-stars) {
   -webkit-mask-image: var(--orb-circle);
   mask-image: var(--orb-circle);
 }
@@ -177,24 +176,40 @@ body[data-orb-layout] .orb-pigment:not(.orb-blue) {
 body[data-orb-layout][data-mic-muted=false][data-tone=neutral]:is([data-phase=idle], [data-phase=working]) .orb-pigment:not(.orb-blue) {
   opacity: 1;
 }
-body[data-orb-layout] .orb-pigment:not(.orb-blue)::after {
-  content: ""; position: absolute; inset: 0; background-image: url(orb-felix-motion.webp);
-  opacity: 0; transition: opacity 180ms ease;
-}
-body[data-orb-layout]:is([data-orb-motion=true], [data-phase=paused]) .orb-pigment:not(.orb-blue)::after { opacity: 1; }
 .orb-blue, .orb-shade { display: none; }
 body[data-orb-layout][data-orb=animated] .orb-blue {
   display: block;
   clip-path: circle(50%);
-  background-image: url(orb-listening-motion.webp);
+  background: url(orb-listening-motion.webp) 0 0 / 1000% 600% no-repeat;
   animation: none;
   opacity: 0;
 }
-body[data-orb-layout] .orb-pigment:not(.orb-blue)::after,
-body[data-orb-layout][data-orb=animated] .orb-blue {
+/* Rotate independently of atlas updates, so the browser can composite it at screen refresh. */
+body[data-orb-layout] .orb-material {
+  --orb-sheet: url(orb-felix-motion.webp);
+  position: absolute; inset: 0;
+  opacity: 0; transition: opacity 180ms ease;
+  will-change: transform;
+  animation: orb-material-turn 12s linear infinite paused;
+}
+body[data-orb-layout] .orb-blue .orb-material { --orb-sheet: url(orb-listening-motion.webp); }
+body[data-orb-layout]:is([data-orb-motion=true], [data-phase=paused]) .orb-material { opacity: 1; }
+body[data-orb-layout][data-orb-motion=true] .orb-material { animation-play-state: running; }
+@keyframes orb-material-turn {
+  from { transform: rotate(0deg) scale(1.07); }
+  to { transform: rotate(360deg) scale(1.07); }
+}
+body[data-orb-layout] .orb-material::before,
+body[data-orb-layout] .orb-material::after {
+  content: ""; position: absolute; inset: 0;
+  background-image: var(--orb-sheet);
   background-size: 1000% 600%; background-repeat: no-repeat;
-  background-position: var(--orb-frame-x, 0%) var(--orb-frame-y, 0%);
-  transform: rotate(var(--orb-flow-turn, 0deg)) scale(1.07);
+}
+body[data-orb-layout] .orb-material::before { background-position: var(--orb-frame, 0% 0%); }
+body[data-orb-layout] .orb-material::after {
+  background-position: var(--orb-next, 0% 0%);
+  opacity: var(--orb-frame-mix, 0);
+  will-change: opacity;
 }
 body[data-orb-layout][data-orb-palette=listening]:is([data-tone=listening], [data-tone=muted]) .orb-blue { opacity: 1; }
 body[data-orb-layout]:not([data-orb-palette=listening]) .orb-stars { display: none; }
@@ -211,8 +226,7 @@ body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) .orb {
 }
 body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pigment, .orb-stars) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
-  body[data-orb-layout] .orb-pigment:not(.orb-blue)::after { display: none; }
-  body[data-orb-layout][data-orb=animated] .orb-blue { background-position: 0% 0%; transform: none; }
+  body[data-orb-layout] .orb-material { display: none; }
   body[data-orb-layout] :is(#orbStrip, #orbContext, .orb-panel, .orb-pigment, .orb-shade),
   body[data-orb-layout] #orbSurface::before { animation: none !important; transition: none; }
 }
