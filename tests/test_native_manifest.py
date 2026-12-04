@@ -36,6 +36,8 @@ FELIX_OURS = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py"]
 # Ours, native only. Runs last. (patch_windows_tempfile.py stood first here until it was retired
 # for 9.2.0: upstream #587 closes each temp file before deleting it.)
 NATIVE_OURS = ["patch_native_client_folder.py"]
+# Modules copied on native Windows only ("to" names): nothing else may differ between the lists.
+NATIVE_ONLY_COPIES = ["dictation_windows.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
@@ -157,11 +159,15 @@ HOTKEYS_LINES = [
     b'    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},\n',
     b'    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},\n',
 ]
+# Dictation (2026-12-04): Windows keys and typing, native list only, right after dictation.py.
+WINDOWS_DICTATION_LINES = [
+    b'    {"copy": "dictation_windows.py", "to": "dictation_windows.py", "why": "dictation on Windows: the shortcut through RegisterHotKey, its release through GetAsyncKeyState, typing through SendInput; native Windows only"},\n',
+]
 INTENDED = {
     "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
                       "copies": ["hotkeys.py", "dictation_core.py", "dictation.py"], "edits": []},
-    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py", "dictation.py"], "edits": []},
+    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
+                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_windows.py"], "edits": []},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
@@ -211,7 +217,9 @@ def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     assert native[-len(ours):] == ours and [s["patch"] for s in ours] == NATIVE_OURS
     assert ours[0]["targets"] == ["tools/converse.py"]
     # The provider-keys step is deliberately default-only (FELIX never sets a provider key).
-    assert [s for s in native if s not in added and s not in ours] == \
+    only = [s for s in native if s.get("copy") in NATIVE_ONLY_COPIES]
+    assert [s["to"] for s in only] == NATIVE_ONLY_COPIES
+    assert [s for s in native if s not in added and s not in ours and s not in only] == \
         [s for s in default if s.get("patch") != "patch_env_provider_keys.py"]
     # FELIX's order: listen_overrun, simple_failover, then its three (turns_playback_stop
     # stood between the first two until it was retired for 9.2.0).
@@ -248,7 +256,7 @@ def test_native_output_differs_from_default_only_by_felixs_patches_and_the_clien
     _apply(PATCHES / "apply.py", default)
     _apply(PATCHES / "apply.py", native, "--native-windows")
     d, n = _files(default), _files(native)
-    assert set(d) == set(n)
+    assert set(n) == set(d) | set(NATIVE_ONLY_COPIES)
     assert {rel for rel in d if d[rel] != n[rel]} == {"tools/converse.py", "server.py",
                                                      "config.py", "tools/configuration_management.py"}
     assert "VML: ENV PROVIDER KEYS" in d["config.py"].decode("utf-8")
