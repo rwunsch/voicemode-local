@@ -78,11 +78,20 @@ class Old:
     def conch(self, pid):
         (self.home / "conch").write_text(json.dumps({"pid": pid}))
 
-    def serve(self, **status):
-        """A voice server on this pill's own control socket."""
+    def _listen(self):
+        """The server end of this pill's control channel, as the voice server makes it: a Unix
+        socket, or where there is none (Windows) the named pipe for that path, which is what
+        voice_pill_state asks there (_connect: control_transport)."""
+        if st._use_pipe():
+            return st._control_transport().create_server(self.sock)
         srv = socket.socket(socket.AF_UNIX)
         srv.bind(str(self.sock))
         srv.listen(8)
+        return srv
+
+    def serve(self, **status):
+        """A voice server on this pill's own control socket."""
+        srv = self._listen()
 
         def run():
             while True:
@@ -91,17 +100,19 @@ class Old:
                 except OSError:
                     return
                 with c:
-                    c.makefile("rb").readline()
+                    line = b""
+                    while b"\n" not in line:   # recv, not makefile: a pipe connection has none
+                        chunk = c.recv(4096)
+                        if not chunk:
+                            break
+                        line += chunk
                     c.sendall((json.dumps(status) + "\n").encode())
         threading.Thread(target=run, daemon=True).start()
         return srv
 
     def silent(self):
         """A server that listens but never answers: nothing accepts."""
-        srv = socket.socket(socket.AF_UNIX)
-        srv.bind(str(self.sock))
-        srv.listen(8)
-        return srv
+        return self._listen()
 
     def used(self, ignore=None):
         return st.pill_in_use(self.base, self.home, self.sock, ignore)
@@ -385,6 +396,8 @@ def test_the_chat_that_asks_is_not_a_turn_of_the_old_pill(old, mine):
     assert vp.may_replace([old.line()], mine)["replace"] is True
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a WSL backend's rule; faking sys.platform on Windows makes the "
+                    "liveness check os.kill(pid, 0), which is a Ctrl-C to this console there")
 def test_the_distro_of_this_backend_must_be_the_old_pills(old, mine, monkeypatch):
     old.hide()
     monkeypatch.setattr(vp.sys, "platform", "linux")
@@ -401,10 +414,13 @@ def test_an_unknown_pill_names_the_way_out(mine):
 def test_the_command_line_answers_one_json_line(old, tmp_path):
     old.hide()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("VOICEMODE", "WSL_DISTRO"))}
-    env["HOME"] = str(tmp_path / "newhome")
+    # Both: Windows' Path.home() reads USERPROFILE, not HOME. With HOME alone, a Windows run
+    # wrote this answer's blocked.json into the real %USERPROFILE%\\.voicemode\\pill (2026-12-04).
+    env["HOME"] = env["USERPROFILE"] = str(tmp_path / "newhome")
     done = subprocess.run([sys.executable, str(PATCHES / "voice_pill.py"), "--may-replace"],
                           input=old.line() + "\n", capture_output=True, text=True, env=env, timeout=30)
     assert json.loads(done.stdout) == {"replace": True, "pid": old.pid}, done.stderr
+    assert (tmp_path / "newhome" / ".voicemode" / "pill" / "blocked.json").exists()   # the note, here
 
 
 # -- the backend: turn times, and ending on Quit / hide ----------------------------

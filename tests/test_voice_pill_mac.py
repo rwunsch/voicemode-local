@@ -325,6 +325,7 @@ def _listener():
 
 def test_key_press_touches_the_pill_and_never_raises(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)  # else it writes into that folder
     monkeypatch.syspath_prepend(str(PATCHES))  # stands in for the installed voice_mode package
     mod = _listener()
     mod.touch_pill()

@@ -298,6 +298,24 @@ def background_options() -> dict:
     return {"start_new_session": True}
 
 
+def powershell_env(env=None, windows=WINDOWS) -> dict:
+    """The environment for a Windows PowerShell 5.1 child (powershell.exe): env, by default this
+    process's, as a new dict without PSModulePath. PowerShell 7 puts its own module folders first
+    there; a 5.1 that inherits them loads 7's Microsoft.PowerShell.Utility and then knows no
+    Get-FileHash or Invoke-RestMethod (a Windows VM run from pwsh 7, 2026-12-04). Without the
+    variable 5.1 builds its own default. From WSL (windows=False) a Windows process takes its
+    environment from the wsl.exe that started the session, not from Linux, so the variable is
+    passed there empty, through WSLENV, which also makes 5.1 build its default (measured 2026-12-04).
+    voice_pill_state.powershell_env is a copy of this for the code installed into voice_mode."""
+    out = {key: value for key, value in (os.environ if env is None else env).items()
+           if key.upper() != "PSMODULEPATH"}
+    if not windows:
+        names = [n for n in out.get("WSLENV", "").split(":") if n and n.split("/")[0].upper() != "PSMODULEPATH"]
+        out["PSModulePath"] = ""
+        out["WSLENV"] = ":".join(names + ["PSModulePath"])
+    return out
+
+
 def alive(pid) -> bool:
     """True while pid is a live, non-zombie process (POSIX). For a detached process, which is not
     our child, this is how its exit is seen: there is no Popen and no exit code."""

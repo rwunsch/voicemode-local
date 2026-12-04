@@ -71,8 +71,8 @@ from pathlib import Path
 from . import hooks as hook_calls
 from .helpers import PLATFORM, read_mode, running_commands, start_helper, stop_helper
 from .hooks import Hooks, load_hooks
-from .procs import (WINDOWS, background_options, detach, kill_tree, owned, port_free, process_command,
-                    require_psutil)
+from .procs import (WINDOWS, background_options, detach, kill_tree, owned, port_free, powershell_env,
+                    process_command, require_psutil)
 from .procs import stop_signals_held
 from .profile import HostProfile, blocking, load_profile
 from .result import Result
@@ -523,8 +523,10 @@ def start_host(profile: HostProfile) -> Result:
     system_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or r"C:\Windows"
     powershell = system_root.rstrip("\\/") + r"\System32\WindowsPowerShell\v1.0\powershell.exe"
     try:
+        # Invoke-CimMethod is a module command: no PowerShell 7 PSModulePath (procs.powershell_env).
         done = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
                               cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env=powershell_env(windows=True),
                               check=False, timeout=HOST_START_TIMEOUT, **background_options())
     except subprocess.TimeoutExpired as error:
         late = _found_late(profile, profile_file, words, error)

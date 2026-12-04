@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -13,6 +14,7 @@ PATCHES = Path(__file__).resolve().parent.parent / "patches"
 @pytest.fixture()
 def tool(monkeypatch, tmp_path):
     """(module, state, fake autostart, registered tools), the state under a throwaway HOME."""
+    before = set(threading.enumerate())
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)
     monkeypatch.setenv("VOICEMODE_PILL", "true")
@@ -65,7 +67,14 @@ def tool(monkeypatch, tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.SHOW_WAIT_S = 0.0
-    return mod, st, pa, tools
+    yield mod, st, pa, tools
+    # A test's timers (st.set_blocked with no base) must end here, before the monkeypatches are
+    # undone: one that ran on afterwards resolved the real ~/.voicemode/pill (2026-12-04).
+    started = [t for t in threading.enumerate() if t not in before]
+    for t in started:
+        t.join(10)
+    left = [t for t in started if t.is_alive()]
+    assert not left, f"threads still running at teardown: {left}"
 
 
 def run(mod, action="status"):

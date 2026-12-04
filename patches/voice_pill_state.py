@@ -1955,6 +1955,27 @@ def control_socket_path() -> Path:
     return voicemode_base() / "control.sock"
 
 
+def powershell_env(env=None, windows=None) -> dict:
+    """The environment for a Windows PowerShell 5.1 child (powershell.exe): env, by default this
+    process's, as a new dict without PSModulePath. PowerShell 7 puts its own module folders first
+    there; a 5.1 that inherits them loads 7's Microsoft.PowerShell.Utility and then knows no
+    Get-FileHash or Invoke-RestMethod (a Windows VM run from pwsh 7, 2026-12-04). Without the
+    variable 5.1 builds its own default. From WSL (windows=False) a Windows process takes its
+    environment from the wsl.exe that started the session, not from Linux, so the variable is
+    passed there empty, through WSLENV, which also makes 5.1 build its default (measured 2026-12-04).
+    A copy of vml_supervisor.procs.powershell_env, which code installed into voice_mode cannot
+    import; windows=None means this platform. tests/test_powershell_env.py keeps the two equal."""
+    if windows is None:
+        windows = _on_windows()
+    out = {key: value for key, value in (os.environ if env is None else env).items()
+           if key.upper() != "PSMODULEPATH"}
+    if not windows:
+        names = [n for n in out.get("WSLENV", "").split(":") if n and n.split("/")[0].upper() != "PSMODULEPATH"]
+        out["PSModulePath"] = ""
+        out["WSLENV"] = ":".join(names + ["PSModulePath"])
+    return out
+
+
 def _use_pipe() -> bool:
     """No AF_UNIX (Windows): the control channel is a named pipe, with no file."""
     return not hasattr(socket, "AF_UNIX")
