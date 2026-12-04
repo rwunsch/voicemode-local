@@ -103,14 +103,14 @@ def wait_for(predicate, timeout, what):
 
 
 class Pill:
-    def __init__(self, tmp_path, name, env=None, exe=None, args=None):
+    def __init__(self, tmp_path, name, env=None, exe=None, args=None, seed=True, module_path=None):
         self.root = tmp_path / name
         self.data = vn.pill_data_dir(self.root)
         self.fake = tmp_path / f"{name}-fake"
         self.fake.mkdir(parents=True, exist_ok=True)
-        seed = WSL_PILL / "webview2" / WEBVIEW2
-        if (seed / "WebView2Loader.dll").exists() and not (self.data / "webview2" / WEBVIEW2).exists():
-            shutil.copytree(seed, self.data / "webview2" / WEBVIEW2)
+        source = WSL_PILL / "webview2" / WEBVIEW2
+        if seed and (source / "WebView2Loader.dll").exists() and not (self.data / "webview2" / WEBVIEW2).exists():
+            shutil.copytree(source, self.data / "webview2" / WEBVIEW2)
         command, _ = vn.optional_command("pill", self.root / "runtime" / "abc", self.root)
         command[command.index("-BackendExe") + 1] = exe or sys.executable
         command[command.index("-BackendArgs") + 1] = args or subprocess.list2cmdline([str(FAKE), str(self.fake)])
@@ -120,6 +120,8 @@ class Pill:
         self.env = vn.procs.powershell_env({**os.environ, **(env or {})}, windows=True)
         for key in [k for k, v in self.env.items() if v is None]:
             del self.env[key]  # None: not set at all
+        if module_path is not None:   # as a user's start from a PowerShell 7 terminal hands it on
+            self.env["PSModulePath"] = module_path
         self.out = tmp_path / f"{name}-stdout.txt"
         self.process = None
 
@@ -496,3 +498,50 @@ def test_get_filehash_is_found_under_a_pwsh_7_module_path(tmp_path):
     assert "Get-FileHash" in broken.stderr, (broken.stdout, broken.stderr)   # the failure is real here
     fixed = _file_hash(vn.procs.powershell_env(like_pwsh7, windows=True), tmp_path)
     assert fixed.returncode == 0 and fixed.stdout.strip() == "SHA256", (fixed.stdout, fixed.stderr)
+
+
+PS1_BEGIN = "# -- PSModulePath for Windows PowerShell 5.1 (begin)"
+PS1_END = "# -- PSModulePath for Windows PowerShell 5.1 (end)"
+
+
+@pytest.mark.parametrize("script", ["install.ps1", "pill-windows.ps1", "ptt-listener-windows.ps1"])
+def test_each_script_s_own_block_finds_get_filehash_under_a_pwsh_7_module_path(script, tmp_path):
+    """The block each script runs first (tests/test_ps1_module_path.py pins where it sits): in a
+    5.1 started with pwsh 7's PSModulePath, Get-FileHash is found after it."""
+    if shutil.which("pwsh") is None:
+        pytest.skip("no pwsh (PowerShell 7) on PATH: its module path cannot be reproduced")
+    text = (REPO / script).read_text(encoding="utf-8-sig")
+    code = text[text.index(PS1_BEGIN):text.index(PS1_END)]
+    target = tmp_path / "hash-me.txt"
+    target.write_text("x")
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(code + f"\n(Get-FileHash -Algorithm SHA256 -Path '{target}').Algorithm\n", encoding="utf-8")
+    env = {**os.environ, "PSModulePath": pwsh7_module_path()[1]}
+    done = subprocess.run([vn.powershell(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                           "-File", str(probe)], capture_output=True, text=True, timeout=60, env=env,
+                          **vn.procs.background_options())
+    assert done.returncode == 0 and done.stdout.strip() == "SHA256", (done.stdout, done.stderr)
+
+
+def test_a_fresh_pill_gets_past_the_webview2_hash_under_a_pwsh_7_module_path(pills, tmp_path):
+    """The VM failure itself (2026-12-04): a fresh data folder makes the pill fetch WebView2 from
+    nuget.org and check it with Get-FileHash, in a 5.1 that inherited pwsh 7's PSModulePath. It
+    died "FATAL: The term 'Get-FileHash' is not recognized". Passing the check unpacks the DLLs.
+    Needs nuget.org."""
+    if shutil.which("pwsh") is None:
+        pytest.skip("no pwsh (PowerShell 7) on PATH: its module path cannot be reproduced")
+    pill = pills("fresh", seed=False, module_path=pwsh7_module_path()[1])
+    loader = pill.data / "webview2" / WEBVIEW2 / "WebView2Loader.dll"
+    assert not loader.exists()
+    pill.start()
+    try:
+        deadline = time.monotonic() + 240
+        while not loader.exists() and pill.process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.5)
+        log = pill.log()
+        if not loader.exists() and ("Unable to connect" in log or "could not be resolved" in log):
+            pytest.skip(f"nuget.org not reachable:\n{log}")
+        assert "Get-FileHash" not in log, log
+        assert loader.exists(), log
+    finally:
+        pill.kill()

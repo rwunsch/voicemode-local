@@ -96,6 +96,35 @@ param(
     [switch]$RemoveData
 )
 
+# -- PSModulePath for Windows PowerShell 5.1 (begin)
+# PowerShell 7 puts its own module folders first in PSModulePath, and a powershell.exe (5.1)
+# started from a pwsh 7 terminal inherits them: 5.1 then loads 7's Microsoft.PowerShell.Utility
+# and knows no Get-FileHash (a VM run from pwsh 7.7, 2026-12-04). Rebuilt here as 5.1 builds it
+# at a clean start: the user's and Program Files' WindowsPowerShell\Modules, the User and Machine
+# values, $PSHOME\Modules. Every module command then autoloads from 5.1's own folders, in this
+# script and in the PowerShell it starts; importing named modules from $PSHOME instead would
+# fix only the modules listed. Only .NET and the language run here, before the path is right.
+# The same text in every .ps1 that runs on 5.1 (tests/test_ps1_module_path.py).
+if ($PSVersionTable.PSEdition -ne 'Core') {
+    $vmlModuleSeen = @{}
+    $vmlModulePaths = @()
+    $vmlModuleCandidates = @(
+        [IO.Path]::Combine([Environment]::GetFolderPath('MyDocuments'), 'WindowsPowerShell\Modules'),
+        [IO.Path]::Combine([string]$env:ProgramFiles, 'WindowsPowerShell\Modules')) +
+        ([string][Environment]::GetEnvironmentVariable('PSModulePath', 'User')).Split(';') +
+        ([string][Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')).Split(';') +
+        @([IO.Path]::Combine($PSHOME, 'Modules'))
+    foreach ($vmlModulePath in $vmlModuleCandidates) {
+        $vmlModuleKey = ([string]$vmlModulePath).Trim().TrimEnd('\').ToLowerInvariant()
+        if ($vmlModuleKey -and -not $vmlModuleSeen.ContainsKey($vmlModuleKey)) {
+            $vmlModuleSeen[$vmlModuleKey] = $true
+            $vmlModulePaths += ([string]$vmlModulePath).Trim()
+        }
+    }
+    $env:PSModulePath = [string]::Join(';', $vmlModulePaths)
+}
+# -- PSModulePath for Windows PowerShell 5.1 (end)
+
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $EnablePiper = -not $NoPiper
