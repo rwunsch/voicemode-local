@@ -424,6 +424,14 @@
       title: inTurn ? "Preview works between voice turns" : "Hear a short sample of this voice" };
   }
 
+  // Another voice that changed nothing (voice_pill.py answers {"another_voice":"none"}): shown in
+  // the voice settings' status line for PREVIEW_SHOW_MS, so a click is never a silent no-op.
+  function anotherVoiceText(answer, now) {
+    var a = answer || {};
+    if (a.another_voice !== "none" || now - (a.at || 0) >= PREVIEW_SHOW_MS) return "";
+    return "No other voice" + (a.detail ? ": " + a.detail : "");
+  }
+
   // What an incoming message is: the tray's "restore", a command the window could not
   // deliver ("dropped": the backend is restarting), another window message, or a snapshot.
   function incomingKind(s) {
@@ -432,12 +440,13 @@
     if (s.cmd === "quit") return "quit";   // "Quit pill" in the tray / menu bar icon's menu
     if (s.window && typeof s.window === "object") {
       if ("dropped" in s.window) return "dropped";
+      if ("another_voice" in s.window) return "another_voice";
       return "preview" in s.window ? "preview" : "window";
     }
     return "snapshot";
   }
 
-  var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
+  var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
     orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelCss: orbLevelCss, levelResetMs: levelResetMs, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,

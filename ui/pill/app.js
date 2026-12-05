@@ -11,6 +11,7 @@
   var felix = { playback: null, hasSignal: false };   // model.js felixStep
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
+  var anotherAnswer = null;   // the backend's answer to an Another voice that changed nothing
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
   var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
   var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
@@ -164,7 +165,7 @@
     $("preview").disabled = !pv.enabled || !$("voice").value;
     $("preview").title = pv.title;
     $("preview").setAttribute("aria-busy", String(pv.pending));
-    $("previewStatus").textContent = pv.text;
+    $("previewStatus").textContent = pv.text || M.anotherVoiceText(anotherAnswer, Date.now());
     $("bargeRow").style.display = vm.barge.visible ? "" : "none";
     var bs = M.bargeShown(vm.barge.on, bargePending, Date.now());
     bargePending = bs.keep;
@@ -205,6 +206,7 @@
     if (kind === "restore") { saveUi({ minimized: false }); return; } // the tray icon was clicked
     if (kind === "quit") { quitPill(); return; }                       // "Quit pill" in the tray menu
     if (kind === "dropped") { lastSeen = null; render(); return; }    // backend restarting: say so now
+    if (kind === "another_voice") { anotherAnswer = Object.assign({ at: Date.now() }, s.window); render(); return; }
     if (kind === "preview") { previewAnswer = Object.assign({ at: Date.now() }, s.window); render(); return; }
     if (kind === "window") return;
     var wasStale = lastSeen === null || Date.now() - lastSeen > M.STALE_MS;

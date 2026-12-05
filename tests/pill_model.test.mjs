@@ -698,3 +698,23 @@ test("Quit is asked again until a snapshot shows the close was written", () => {
   assert.deepEqual(model.quitStep(true, true), { quitting: true, resend: true });
   assert.deepEqual(model.quitStep(true, false), { quitting: false, resend: false });
 });
+
+// Orb live try 2026-12-05: Another voice that changed nothing was a silent no-op. The backend
+// now answers {"window":{"another_voice":"none","detail":...}}; the page shows it for a while
+// in the voice settings' status line (the preview's, which the Orb mirrors).
+test("Another voice that changed nothing is shown, then clears", () => {
+  const { incomingKind, anotherVoiceText, PREVIEW_SHOW_MS } = model;
+  const reply = { window: { another_voice: "none", detail: "no other free German voice; still dm_martin" } };
+  assert.equal(incomingKind(reply), "another_voice");
+  const answer = { at: 1000, ...reply.window };
+  assert.equal(anotherVoiceText(answer, 1000), "No other voice: no other free German voice; still dm_martin");
+  assert.equal(anotherVoiceText(answer, 1000 + PREVIEW_SHOW_MS), "");
+  assert.equal(anotherVoiceText(null, 1000), "");
+  assert.equal(incomingKind({ window: { preview: "done" } }), "preview");
+});
+
+test("the page shows the Another voice answer in the status line", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  assert.match(app, /kind === "another_voice"/);
+  assert.match(app, /anotherVoiceText\(/);
+});
