@@ -1727,14 +1727,17 @@ def assign_voice(pid, voice, base=None, home=None):
 
 def reroll_voice(pid, base=None, home=None, pool=None):
     """Another random free voice of the session's language, kept as its override (no question:
-    the user asked for it). None, and nothing changed, when no other voice is free."""
+    the user asked for it). None, and nothing changed, when no other voice is free.
+
+    Stored as the user's choice, not assigned="random": the user asked for it, and a chat that
+    passes its own voice ignores a random override (_choice), so the pick was written and never
+    spoken (Orb live try 2026-12-05: five clicks, dm_martin kept)."""
     voice, language = session_voice(pid, base, home)
     ids = (pool if pool is not None else speakable_pool(home)).get(language) or []
     with _pick_lock(base):
         pick = pick_voice(ids, voices_in_use(base, exclude=pid), current=voice)
         if pick:
-            set_override(pid, pick, pill_choice(pid, base, home).get("language"), base,
-                         assigned="random", ask=False)
+            set_override(pid, pick, pill_choice(pid, base, home).get("language"), base)
     return pick
 
 

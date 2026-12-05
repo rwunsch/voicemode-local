@@ -979,6 +979,11 @@ def _aimed_elsewhere(msg, ctx) -> bool:
     return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
 
 
+def _another_voice_none(detail):
+    """The page's answer when Another voice changed nothing (shown under the voice settings)."""
+    return {"window": {"another_voice": "none", "detail": detail}}
+
+
 def handle_command(msg, ctx=None):
     """Apply one command. Anything malformed or unknown is ignored. Returns a line for the
     page ({"window": ...}) when the command has an answer, else None."""
@@ -1058,13 +1063,18 @@ def handle_command(msg, ctx=None):
                                        default if voice_language(default) == "English" else st.FALLBACK_VOICE)
             _set_override(ctx, floor, **change)
     elif cmd == "random_voice":
-        # Per chat: another random free voice of the floor's language; a no-op when none is free.
+        # Per chat: another random free voice of the floor's language. When nothing changes the
+        # page is told why (Orb live try 2026-12-05: the click was a silent no-op).
         if _aimed_elsewhere(msg, ctx):
-            return
+            return _another_voice_none("the speaking chat changed; try again")
         floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                           st._read_json(ctx.base / "last_floor.json"))
-        if floor:
-            st.reroll_voice(floor["pid"], ctx.base, ctx.home, pool=voices_by_language(ctx.home, wait=False))
+        if not floor:
+            return _another_voice_none("no chat to change")
+        if st.reroll_voice(floor["pid"], ctx.base, ctx.home,
+                           pool=voices_by_language(ctx.home, wait=False)) is None:
+            voice, language = st.session_voice(floor["pid"], ctx.base, ctx.home)
+            return _another_voice_none(f"no other free {language or ''} voice; still {voice}".replace("  ", " "))
     elif cmd in ("wake", "play"):   # "play" is the old name; keep it working
         if sw is not None:
             _play(ctx)
