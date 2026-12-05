@@ -384,6 +384,7 @@ public class VmlPill {
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint f);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern int SetWindowRgn(IntPtr h, IntPtr r, bool redraw);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRoundRectRgn(int a, int b, int c, int d, int e, int f);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
@@ -422,7 +423,7 @@ document.addEventListener('DOMContentLoaded',function(){
     JavaScriptSerializer json = new JavaScriptSerializer();
     double backoff = 1; bool closing, started, hadOutput, refused; int exitCode;
     bool snapshotVisible, dismissed; string mode = "pill", side = "right"; int cssHeight = DEFAULT_H;
-    string orbSurface = "compact"; bool orbAbove;
+    string orbSurface = "compact"; bool orbAbove, hasRegion;
     IntPtr keyboardPrevious;
     bool hasPos, hasDock; int posX, posY, dockCy, cssWidth = WIDTH;
     bool hasDockMonitor; int dockMonitorX, dockMonitorY;
@@ -902,8 +903,19 @@ document.addEventListener('DOMContentLoaded',function(){
         // The Orb: no region; DWM blends the page's own anti-aliased edge (see Main). A region
         // and the glass do not combine: any region brought the white ring back (PR #8).
         // Switching to the classic look sets its region again here, and back again removes it.
-        if (IsOrbMode()) { SetWindowRgn(hwnd, IntPtr.Zero, true); return; }
+        if (IsOrbMode()) {
+            if (!hasRegion) return;
+            hasRegion = false;
+            SetWindowRgn(hwnd, IntPtr.Zero, true);
+            // Every start shows the classic pill first. Once a region was on the window, WebView2
+            // draws its transparent pixels white, and dropping the region alone does not undo it:
+            // a white square behind the Orb (Robert's laptop, 2026-12-05). Showing the window
+            // again does. Only here, on the way out of a region, so the Orb's resizes never flicker.
+            if (IsWindowVisible(hwnd)) { ShowWindow(hwnd, 0); ShowWindow(hwnd, 4); }
+            return;
+        }
         int round = mode == "tab" ? Scale(12) : Scale(32);
+        hasRegion = true;
         SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round), true); // the OS owns the region
     }
 

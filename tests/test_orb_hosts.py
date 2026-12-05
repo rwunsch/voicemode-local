@@ -53,8 +53,27 @@ def test_windows_uses_dwm_transparency_and_no_region_for_the_orb():
     assert "ctl.DefaultBackgroundColor = System.Drawing.Color.Transparent" in PS1
     assert "AllowsTransparency = true" not in PS1      # a layered window: WebView2's weak spot
     region = PS1[PS1.index("void ApplyRegion()"):PS1.index("// Own drag loop")]
-    assert "if (IsOrbMode()) { SetWindowRgn(hwnd, IntPtr.Zero, true); return; }" in region
+    assert "if (IsOrbMode()) {" in region and "SetWindowRgn(hwnd, IntPtr.Zero, true);" in region
     assert "CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round)" in region   # classic, unchanged
+
+
+def test_windows_shows_the_window_again_after_dropping_the_classic_region():
+    """Robert's laptop, 2026-12-05: a white square behind the floating Orb. Every start shows the
+    classic pill first (mode "pill", with its region); once a region has been on the window,
+    WebView2 draws its transparent pixels white, and taking the region away alone does not undo
+    it (measured on that laptop: white with the region step, transparent without it; re-extending
+    the glass, SWP_FRAMECHANGED and resetting DefaultBackgroundColor stayed white). Hiding and
+    showing the window after dropping the region made it transparent. Only when a region was
+    really dropped, so the Orb's own resizes do not flicker."""
+    region = PS1[PS1.index("void ApplyRegion()"):PS1.index("// Own drag loop")]
+    orb = region[region.index("if (IsOrbMode()) {"):region.index("int round =")]
+    assert "if (!hasRegion) return;" in orb
+    drop = orb.index("SetWindowRgn(hwnd, IntPtr.Zero, true);")
+    assert orb.index("hasRegion = false;") < drop
+    assert orb.index("if (IsWindowVisible(hwnd)) { ShowWindow(hwnd, 0); ShowWindow(hwnd, 4); }") > drop
+    classic = region[region.index("int round ="):]
+    assert "hasRegion = true;" in classic
+    assert 'static extern bool IsWindowVisible(IntPtr h);' in PS1
 
 
 def test_windows_keeps_the_cs0675_fix_and_compiles_with_warnings_as_errors():
