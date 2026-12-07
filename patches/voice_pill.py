@@ -109,7 +109,7 @@ class Context:
         self.preview_thread = None
         self.preview_proc = None          # the child playing the sample, while it plays
         self.preview_cut = False          # the guard stopped it: a turn began
-        self.level_watch = LevelWatch()   # warns once per playback when the Orb gets no level
+        self.level_watch = LevelWatch()   # warns once per process if the Orb never gets a level
 
     base = property(lambda self: Path(self._base) if self._base else st.default_base(),
                     lambda self, v: setattr(self, "_base", v), doc="pill state dir")
@@ -435,9 +435,11 @@ def pill_appearance(ctx) -> dict:
 
 # A silent dead Orb (review 2026-12-04): while the Orb speaks, the server's status should carry
 # a speaking level (patch_voice_orb measures playback). None for this long means the Orb shows
-# the still and never moves; the pill backend logs it once per playback.
+# the still and never moves. The causes named are fixed install faults (patch not applied,
+# server not restarted), so the pill backend logs it at most once per process, and never once
+# any speaking level has been seen: a long reply's parts are generated with speaking on and a
+# fresh playback id but no level yet (tts_chunks), which is not that fault (review 2026-12-07).
 ORB_LEVEL_SILENCE_S = 3.0
-_WARNED_KEEP = 64
 
 
 def _monotonic() -> float:
@@ -445,17 +447,18 @@ def _monotonic() -> float:
 
 
 class LevelWatch:
-    """Watches speaking phases for audio levels. observe() returns the warning to log (once
-    per playback) or None. It sees only the phase, the playback id and whether a level came,
-    never what is said."""
+    """Watches speaking phases for audio levels. observe() returns the warning to log (at most
+    once per process, and only if no speaking level was ever seen) or None. It sees only the
+    phase, the playback id and whether a level came, never what is said."""
 
     def __init__(self):
         self.key = None          # the playback being watched (its id, else this speaking stretch)
         self.since = None
-        self.heard = False
-        self.warned = []         # recent playbacks already warned about
+        self.done = False        # a level was seen, or the warning was given: never warn again
 
     def observe(self, phase, status, orb, now):
+        if self.done:
+            return None
         if phase != "speaking" or not orb:
             self.key = None
             return None
@@ -463,14 +466,15 @@ class LevelWatch:
         pid = status.get("pill_playback_id")
         key = pid if isinstance(pid, str) and pid else (self.key or ("stretch", now))
         if key != self.key:
-            self.key, self.since, self.heard = key, now, False
+            self.key, self.since = key, now
         levels = status.get("pill_levels")
         level = levels.get("speaking") if isinstance(levels, dict) else None
         if type(level) in (int, float) and 0 <= level <= 1:
-            self.heard = True
-        if self.heard or now - self.since < ORB_LEVEL_SILENCE_S or key in self.warned:
+            self.done = True
             return None
-        self.warned = (self.warned + [key])[-_WARNED_KEEP:]
+        if now - self.since < ORB_LEVEL_SILENCE_S:
+            return None
+        self.done = True
         name = key if isinstance(key, str) else "without an id"
         if "pill_levels" not in status:
             why = ("the voice server's status has no pill_levels at all, so its voice-mode "
