@@ -713,6 +713,30 @@ test("Another voice that changed nothing is shown, then clears", () => {
   assert.equal(incomingKind({ window: { preview: "done" } }), "preview");
 });
 
+// Review 2026-12-07: the line expired only by time, so it outlived a later click that did
+// change the voice. It goes when the floor's voice (or the floor) changes, and when a new
+// Another voice is sent.
+test("a stale No other voice line clears when the floor voice changes or a new click is sent", () => {
+  const { anotherVoiceText, anotherVoiceFloor, anotherAnswerAfterSend } = model;
+  const snap = { floor: { pid: 41, voice: "dm_martin" } };
+  const answer = { at: 1000, another_voice: "none", detail: "none free", floor: anotherVoiceFloor(snap) };
+  assert.deepEqual(anotherVoiceFloor(snap), { pid: 41, voice: "dm_martin" });
+  assert.deepEqual(anotherVoiceFloor(null), { pid: null, voice: null });
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor(snap)), "No other voice: none free");
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor({ floor: { pid: 41, voice: "p_de_thorsten" } })), "");
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor({ floor: { pid: 42, voice: "dm_martin" } })), "");
+  assert.equal(anotherAnswerAfterSend(answer, { cmd: "random_voice", pid: 41 }), null);
+  assert.equal(anotherAnswerAfterSend(answer, { cmd: "set_beeps", on: true }), answer);
+  assert.equal(anotherAnswerAfterSend(answer, { window: { log: "x" } }), answer);
+});
+
+test("the page keys the Another voice answer to the floor and clears it on a new click", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  assert.match(app, /anotherAnswerAfterSend\(anotherAnswer, obj\)/);
+  assert.match(app, /floor: M\.anotherVoiceFloor\(snapshot\)/);
+  assert.match(app, /anotherVoiceText\(anotherAnswer, Date\.now\(\), M\.anotherVoiceFloor\(snapshot\)\)/);
+});
+
 test("the page shows the Another voice answer in the status line", () => {
   const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
   assert.match(app, /kind === "another_voice"/);

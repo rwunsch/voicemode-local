@@ -426,10 +426,22 @@
 
   // Another voice that changed nothing (voice_pill.py answers {"another_voice":"none"}): shown in
   // the voice settings' status line for PREVIEW_SHOW_MS, so a click is never a silent no-op.
-  function anotherVoiceText(answer, now) {
+  // The answer keeps the floor it was given for (anotherVoiceFloor); once the floor or its voice
+  // changed, or a new Another voice was sent (anotherAnswerAfterSend), it is no longer true.
+  function anotherVoiceFloor(snapshot) {
+    var f = (snapshot && snapshot.floor) || {};
+    return { pid: typeof f.pid === "number" ? f.pid : null, voice: typeof f.voice === "string" ? f.voice : null };
+  }
+
+  function anotherVoiceText(answer, now, floor) {
     var a = answer || {};
     if (a.another_voice !== "none" || now - (a.at || 0) >= PREVIEW_SHOW_MS) return "";
+    if (a.floor && floor && (a.floor.pid !== floor.pid || a.floor.voice !== floor.voice)) return "";
     return "No other voice" + (a.detail ? ": " + a.detail : "");
+  }
+
+  function anotherAnswerAfterSend(answer, msg) {
+    return msg && msg.cmd === "random_voice" ? null : answer;
   }
 
   // What an incoming message is: the tray's "restore", a command the window could not
@@ -446,7 +458,8 @@
     return "snapshot";
   }
 
-  var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
+  var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, anotherVoiceFloor: anotherVoiceFloor,
+    anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
     orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelCss: orbLevelCss, levelResetMs: levelResetMs, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
