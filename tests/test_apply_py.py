@@ -141,6 +141,8 @@ INTENDED_SINCE_BASELINE: list = [
     # per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29)
     ("patch_session_label_override.py", ["tools/converse.py"], "(session label override)"),
     ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
+    # Owner 2026-12-07: converse's description asks for the echo lines again (9.2.0 dropped them, VM-2442)
+    ("patch_echo_in_chat.py", ["tools/converse.py"], "(echo in chat)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = [

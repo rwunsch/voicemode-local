@@ -147,6 +147,12 @@ PER_CHAT_LINES = [
 ]
 PER_CHAT_PATCHES = [("patch_session_label_override.py", ["tools/converse.py"]),
                     ("patch_spoken_name.py", ["tools/converse.py"])]
+# Owner 2026-12-07: converse's description asks for the echo lines again (9.2.0 dropped them,
+# VM-2442); right after patch_spoken_name in both lists.
+ECHO_LINES = [
+    b'    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse\'s description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},\n',
+]
+ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text
 # does; right after patch_heard_text_switch in both lists.
 HEARD_LINES = [
@@ -167,11 +173,11 @@ SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
     # patches in the order the manifests apply them
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
-                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES,
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
                       "copies": ORB_COPIES, "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
-                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES,
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
                               "copies": ORB_COPIES, "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
