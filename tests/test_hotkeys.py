@@ -77,3 +77,42 @@ def test_hotkey_is_frozen_and_hashable():
     with pytest.raises(Exception):
         hk.key = "a"  # type: ignore[misc]
     assert {hk: 1}[parse("Ctrl+Space")] == 1
+
+
+# -- Task 7: the talk key as a setting --------------------------------------------------------
+
+from hotkeys import choose, talk_key  # noqa: E402
+
+
+def test_choose_unset_is_the_default_with_no_problem():
+    assert choose(None, "ctrl+space") == (parse("ctrl+space"), "")
+    assert choose("  ", "ctrl+space") == (parse("ctrl+space"), "")
+    assert choose('"f9"', "ctrl+space") == (parse("f9"), "")   # quotes from a .env file dropped
+
+
+def test_choose_invalid_is_the_default_and_says_why():
+    hk, problem = choose("banana+space", "ctrl+space")
+    assert hk == parse("ctrl+space")
+    assert "'banana' is not a key name" in problem
+    assert problem.endswith("; using Ctrl+Space") and ".;" not in problem
+
+
+def test_talk_key_defaults_to_ctrl_space_off_a_mac():
+    assert talk_key(None) == (parse("ctrl+space"), "")
+    assert talk_key("f9") == (parse("f9"), "")
+    hk, problem = talk_key("ctrl+bogus")
+    assert hk == parse("ctrl+space") and "'bogus' is not a key name" in problem
+
+
+def test_talk_key_on_a_mac_keeps_the_old_modifier_setting_and_the_new_one_wins():
+    assert talk_key(None, None, mac=True) == (parse("ctrl+alt+space"), "")
+    assert talk_key(None, "cmd, shift", mac=True) == (Hotkey(frozenset({"cmd", "shift"}), "space"), "")
+    assert talk_key(None, "shift", mac=True) == (Hotkey(frozenset({"shift"}), "space"), "")  # as before
+    assert talk_key("f9", "cmd,shift", mac=True) == (parse("f9"), "")
+    # Nothing usable in the old setting: the Mac default, and why.
+    hk, problem = talk_key(None, "banana", mac=True)
+    assert hk == parse("ctrl+alt+space") and problem.endswith("; using Ctrl+Option+Space")
+    # An invalid new setting falls back to the Mac's own default (the old setting), not Ctrl+Space,
+    # which is the Mac's input-source shortcut.
+    hk, problem = talk_key("ctrl+bogus", "cmd", mac=True)
+    assert hk == Hotkey(frozenset({"cmd"}), "space") and problem.endswith("; using Cmd+Space")

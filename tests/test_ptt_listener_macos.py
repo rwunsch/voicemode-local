@@ -259,3 +259,117 @@ def test_a_tail_timer_mid_emit_cannot_land_its_release_after_a_new_hold_start():
     press.join(5)
     assert not timer.is_alive() and not press.is_alive()
     assert wire == ["hold_start", "hold_release", "hold_start"]
+
+
+# --- Task 7: VOICEMODE_PTT_KEY, exact modifiers, the old modifier setting -----------------------
+
+def _run_keys(monkeypatch, during_join, env=None):
+    """run_listener with fake pynput/Quartz/voice_mode; returns (sent, intercept, flags)."""
+    import signal
+    import sys
+    import types
+
+    for name in ("VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    sent, box = [], {}
+    names = ("ctrl", "ctrl_l", "ctrl_r", "alt", "alt_l", "alt_r", "shift", "shift_l", "shift_r",
+             "cmd", "cmd_l", "cmd_r", "space", "f9", "esc")
+    Key = types.SimpleNamespace(**{n: n for n in names})
+
+    class FakeListener:
+        def __init__(self, on_press, on_release, darwin_intercept=None, **_):
+            self.on_press, self.on_release = on_press, on_release
+            box["intercept"] = darwin_intercept
+
+        def start(self):
+            pass
+
+        def join(self):
+            during_join(self)
+
+        def stop(self):
+            pass
+
+    keyboard = types.SimpleNamespace(Key=Key, Listener=FakeListener)
+    pynput = types.ModuleType("pynput")
+    pynput.keyboard = keyboard
+    quartz = types.ModuleType("Quartz")
+    for i, name in enumerate(("kCGEventFlagMaskControl", "kCGEventFlagMaskAlternate",
+                              "kCGEventFlagMaskCommand", "kCGEventFlagMaskShift")):
+        setattr(quartz, name, 1 << (i + 16))
+    quartz.kCGEventKeyDown, quartz.kCGEventKeyUp, quartz.kCGKeyboardEventKeycode = 10, 11, 9
+    quartz.CGEventGetIntegerValueField = lambda event, field: event[0]
+    quartz.CGEventGetFlags = lambda event: event[1]
+    client = types.SimpleNamespace(available=lambda: True, socket_path=lambda: "/x",
+                                   on_action=sent.append, send=sent.append)
+    vm = types.ModuleType("voice_mode")
+    vm.ptt_core, vm.ptt_control_client = core, client
+    for name, mod in (("pynput", pynput), ("pynput.keyboard", keyboard), ("Quartz", quartz),
+                      ("voice_mode", vm), ("voice_mode.ptt_core", core),
+                      ("voice_mode.ptt_control_client", client)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(mac, "touch_pill", lambda: None)
+    monkeypatch.setattr(signal, "signal", lambda sig, fn: None)
+    mac.run_listener()
+    return sent, box["intercept"], quartz
+
+
+def _tap(*keys):
+    """Press keys in order, then let go of the last one (a tap: released at once)."""
+    def during_join(fake):
+        for k in keys:
+            fake.on_press(k)
+        fake.on_release(keys[-1])
+        raise KeyboardInterrupt
+    return during_join
+
+
+def test_default_is_still_control_option_space_and_extra_modifiers_do_not_talk(monkeypatch):
+    sent, _, _ = _run_keys(monkeypatch, _tap("ctrl_l", "alt_l", "space"))
+    assert sent == ["hold_start", "short_press"]
+    sent, _, _ = _run_keys(monkeypatch, _tap("ctrl_l", "alt_l", "shift_l", "space"))
+    assert sent == []
+
+
+def test_the_old_modifier_setting_still_works(monkeypatch):
+    env = {"VOICEMODE_PTT_MACOS_MODIFIERS": "cmd"}
+    sent, _, _ = _run_keys(monkeypatch, _tap("cmd", "space"), env)
+    assert sent == ["hold_start", "short_press"]
+    sent, _, _ = _run_keys(monkeypatch, _tap("ctrl_l", "alt_l", "space"), env)
+    assert sent == []
+
+
+def test_the_new_setting_wins_over_the_old_one(monkeypatch):
+    env = {"VOICEMODE_PTT_KEY": "f9", "VOICEMODE_PTT_MACOS_MODIFIERS": "cmd"}
+    sent, _, _ = _run_keys(monkeypatch, _tap("f9"), env)
+    assert sent == ["hold_start", "short_press"]
+    sent, _, _ = _run_keys(monkeypatch, _tap("cmd", "space"), env)
+    assert sent == []
+
+
+def test_an_invalid_setting_falls_back_to_the_macs_default_and_logs_why(monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="voicemode.ptt_listener_macos")
+    sent, _, _ = _run_keys(monkeypatch, _tap("ctrl_l", "alt_l", "space"), {"VOICEMODE_PTT_KEY": "ctrl+bogus"})
+    assert sent == ["hold_start", "short_press"]
+    assert "VOICEMODE_PTT_KEY" in caplog.text and "'bogus' is not a key name" in caplog.text
+    assert "using Ctrl+Option+Space" in caplog.text
+
+
+def test_the_intercept_swallows_only_the_exact_talk_key(monkeypatch):
+    sent, intercept, q = _run_keys(monkeypatch, lambda fake: (_ for _ in ()).throw(KeyboardInterrupt))
+    ctrl, alt, shift = q.kCGEventFlagMaskControl, q.kCGEventFlagMaskAlternate, q.kCGEventFlagMaskShift
+    space = (49, ctrl | alt)
+    assert intercept(q.kCGEventKeyDown, space) is None                       # swallowed
+    assert intercept(q.kCGEventKeyDown, (49, ctrl | alt | shift)) is not None  # not ours: passed on
+    assert intercept(q.kCGEventKeyDown, (53, ctrl | alt)) is None and sent == ["stop"]   # Escape stop
+
+
+def test_an_f_key_alone_is_swallowed_and_escape_is_left_alone(monkeypatch):
+    sent, intercept, q = _run_keys(monkeypatch, lambda fake: (_ for _ in ()).throw(KeyboardInterrupt),
+                                   {"VOICEMODE_PTT_KEY": "f9"})
+    assert intercept(q.kCGEventKeyDown, (101, 0)) is None           # F9 (kVK_F9 = 101)
+    assert intercept(q.kCGEventKeyDown, (49, 0)) is not None        # plain Space: typing
+    assert intercept(q.kCGEventKeyDown, (53, 0)) is not None and sent == []   # plain Escape: not a stop

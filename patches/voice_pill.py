@@ -70,6 +70,15 @@ except ImportError:
     except ImportError:  # an install that never copied it: no dictation in the pill
         dictation_client = None
 
+try:  # the talk key's name (stdlib only, manifest copy beside this file)
+    import hotkeys
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import hotkeys
+    except ImportError:  # an install that never copied it: the page shows the platform default
+        hotkeys = None
+
 try:  # Wake: wake the last voice session. Absent on an install that never copied it.
     import session_wake as sw
 except ImportError:
@@ -412,6 +421,18 @@ def ptt_listening(platform, home=None) -> bool:
     return True
 
 
+def ptt_keys(platform, home=None):
+    """The talk key's caps as the listener reads them (Task 7): VOICEMODE_PTT_KEY, else
+    Ctrl+Space, on a Mac VOICEMODE_PTT_MACOS_MODIFIERS + Space; an invalid setting is that
+    default, as in the listener. None without hotkeys.py: the page then shows its default."""
+    if hotkeys is None:
+        return None
+    mac = platform == "mac"
+    hk, _problem = hotkeys.talk_key(st.setting("VOICEMODE_PTT_KEY", None, home),
+                                    st.setting("VOICEMODE_PTT_MACOS_MODIFIERS", None, home), mac=mac)
+    return hotkeys.shown(hk, mac=mac)
+
+
 def _floor_voice(floor, is_holder, sessions, conch, overrides):
     ov = overrides.get(floor["pid"], {})
     own = next((s for s in sessions if s["pid"] == floor["pid"]), {})
@@ -546,7 +567,7 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
                    german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
                    mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None,
-                   voice_per_chat=True, dictation=None) -> dict:
+                   voice_per_chat=True, dictation=None, ptt_keys=None) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -627,6 +648,7 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             "play": play, "wake": wake, "german_available": bool(german),
             "german_voices": list(german_list) if german_list is not None else list(GERMAN_VOICES),
             "ptt": (platform != "mac") if ptt_listener is None else bool(ptt_listener),
+            "ptt_keys": list(ptt_keys) if ptt_keys else None,
             "voices_by_language": dict(voices or {}),
             "voice_per_chat": bool(voice_per_chat), "voice_choices": choices,
             "dictation": dictation_view(dictation)}
@@ -746,6 +768,7 @@ def gather(ctx) -> dict:
         default_voice=st.default_voice(ctx.home),
         play={"label": play.label} if play else None, wake=wake_view(ctx), platform=platform,
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
+        ptt_keys=ptt_keys(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home),

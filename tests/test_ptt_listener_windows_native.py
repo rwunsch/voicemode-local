@@ -267,3 +267,82 @@ def test_a_wsl_home_not_found_at_start_is_looked_up_again():
     body = TEXT.split("function Get-RelayToken", 1)[1].split("\nfunction ", 1)[0]
     assert "Get-WslHome" in body and "WslHomeTried" in body and "-ge 30" in body
     assert "$script:TokenPath = Join-Path" in body
+
+
+# --- Task 7: the talk key is a setting (VOICEMODE_PTT_KEY), matched exactly --------------------
+# Replay "<ms>:held:<keys>" says which keys are down from then on ("" = none); it goes through
+# the same test the key loop uses, so these runs check the real matching, not a copy of it.
+
+def _replayed(tmp_path, keys, *extra, env=None):
+    import os
+    import uuid
+    log = tmp_path / f"ptt-{uuid.uuid4().hex}.log"   # one log per run: Log appends
+    run_env = None
+    if env is not None:
+        run_env = {**os.environ, **env, "WSLENV": ":".join(env)}
+    script = subprocess.run(["wslpath", "-w", str(PS1)], capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                           "-Port", "9", "-LogPath", _win(log), *extra, "-ReplayKeys", keys],
+                          capture_output=True, text=True, timeout=60, env=run_env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = log.read_text(encoding="utf-8-sig")
+    return re.findall(r"replay (\w+) sent=", text), text
+
+
+@needs_powershell
+@pytest.mark.parametrize("keys,expected", [
+    ("0:held:ctrl+space,1200:held:", ["hold_start", "hold_release"]),
+    ("0:held:ctrl+shift+space,1200:held:", []),      # the bug: this talked
+    ("0:held:ctrl+alt+space,1200:held:", []),        # dictation's default: this talked
+    ("0:held:ctrl+win+space,1200:held:", []),
+    ("0:held:space,1200:held:", []),
+    ("0:held:ctrl+space,500:held:ctrl,900:held:", ["hold_start", "short_press"]),   # Space up ends it
+    ("0:held:ctrl+space,500:held:ctrl+shift+space,1200:held:", ["hold_start", "hold_release"]),
+])
+def test_ctrl_space_is_matched_exactly(tmp_path, keys, expected):
+    sent, text = _replayed(tmp_path, keys)
+    assert sent == expected
+    assert "talk key Ctrl+Space" in text
+
+
+@needs_powershell
+def test_the_talk_key_parameter_and_setting_f9(tmp_path):
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-TalkKey", "f9")
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+    sent, _ = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", "-TalkKey", "f9")
+    assert sent == []
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", env={"VOICEMODE_PTT_KEY": "f9"})
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+
+
+@needs_powershell
+def test_an_invalid_talk_key_is_ctrl_space_and_the_log_says_why(tmp_path):
+    sent, text = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", env={"VOICEMODE_PTT_KEY": "ctrl+bogus"})
+    assert sent == ["hold_start", "hold_release"]
+    assert "VOICEMODE_PTT_KEY" in text and "'bogus' is not a key name" in text
+    assert "using Ctrl+Space" in text and "talk key Ctrl+Space" in text
+
+
+@needs_powershell
+@pytest.mark.parametrize("text", ["Ctrl + Alt+SPACE", "control+option+space", "win+k", "f24", "shift+f1",
+                                  "ctrl+shift+7", '"f9"', "space", "a", "ctrl", "ctrl+ctrl+space",
+                                  "ctrl+a+b", "f25", "ctrl++space", "banana"])
+def test_the_script_reads_a_key_as_hotkeys_py_does(tmp_path, text):
+    import sys
+    sys.path.insert(0, str(REPO / "patches"))
+    try:
+        import hotkeys
+    finally:
+        sys.path.pop(0)
+    hk, problem = hotkeys.talk_key(text)
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", text)
+    assert ("talk key " + "+".join(hotkeys.shown(hk))) in log
+    assert (" is not a key name" in log or "VOICEMODE_PTT_KEY:" in log) == bool(problem), log
+
+
+def test_the_key_loop_and_the_replay_share_one_test():
+    code = _code()
+    loop = code[code.index("while ($true)"):]
+    assert "Test-TalkKeyDown" in loop[:loop.index("if ($isDown -and -not $down)")]
+    replay = code[code.index("if ($ReplayKeys)"):code.index("if ($SendAction.Count -gt 0)")]
+    assert "Test-TalkKeyDown" in replay

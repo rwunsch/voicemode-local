@@ -391,3 +391,19 @@ def test_a_profile_with_piper_survives_the_file_the_host_reads(tmp_path):
     p.to_file(path)
     again, problems = load_profile(path)
     assert problems == [] and again == p and "piper" in again.services
+
+
+# -- Task 7: the talk key reaches the listener ---------------------------------------------
+
+def test_the_talk_key_from_voicemode_env_reaches_the_listener(home, tmp_path, monkeypatch):
+    """The listener is PowerShell: it reads VOICEMODE_PTT_KEY from its environment only, so the
+    hook copies the connector's voicemode.env value in (quotes dropped)."""
+    monkeypatch.delenv("VOICEMODE_PTT_KEY", raising=False)
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    p = _profile(tmp_path, env=env).to_dict()
+    assert "VOICEMODE_PTT_KEY" not in claude.environment(p, str(tmp_path), {}, {"ptt": "true"})
+    _env_file(home, 'VOICEMODE_PTT_KEY="ctrl+shift+f9"\n')
+    assert claude.environment(p, str(tmp_path), {}, {"ptt": "true"})["VOICEMODE_PTT_KEY"] == "ctrl+shift+f9"
+    # A value the connector's own environment holds wins over the file.
+    p = _profile(tmp_path, env={**env, "VOICEMODE_PTT_KEY": "f9"}).to_dict()
+    assert claude.environment(p, str(tmp_path), {}, {"ptt": "true"})["VOICEMODE_PTT_KEY"] == "f9"

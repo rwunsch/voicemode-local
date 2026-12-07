@@ -39,7 +39,7 @@ def base(monkeypatch):
     monkeypatch.setenv("HOME", str(d))
     monkeypatch.setenv("USERPROFILE", str(d))
     for key in ("VOICEMODE_DICTATE", "VOICEMODE_DICTATE_KEY", "VOICEMODE_STT_BASE_URLS",
-                "VOICEMODE_CONTROL_SOCKET"):
+                "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS"):
         monkeypatch.delenv(key, raising=False)
     yield d
     shutil.rmtree(d, ignore_errors=True)
@@ -288,6 +288,37 @@ def test_a_shortcut_that_cannot_be_had_is_a_problem_and_the_helper_stays(base):
         time.sleep(0.2)
         assert h.thread.is_alive()                              # still serving status
     assert h.rc == 0
+
+
+@posix
+@pytest.mark.parametrize("settings,label", [({"VOICEMODE_PTT_KEY": "ctrl+alt+space"}, "Ctrl+Alt+Space"),
+                                            ({"VOICEMODE_DICTATE_KEY": "Ctrl + Space"}, "Ctrl+Space"),
+                                            ({"VOICEMODE_PTT_KEY": "f9", "VOICEMODE_DICTATE_KEY": "F9"}, "F9")])
+def test_talk_and_dictation_on_the_same_keys_is_reported_and_dictation_does_not_start(
+        base, monkeypatch, caplog, settings, label):
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    keys = FakeKeys()
+    with Helper(base, keys) as h:
+        _wait(lambda: dictation_client.status(base).get("state") == "problem", "the problem")
+        got = dictation_client.status(base)
+        assert got["lasting"] is True                           # the pill shows it, not as a turn
+        assert label in got["message"] and "push-to-talk" in got["message"]
+        assert "VOICEMODE_DICTATE_KEY" in got["message"]
+        assert keys.registered == [] and not keys.looping.is_set()   # the shortcut is not taken
+        time.sleep(0.2)
+        assert h.thread.is_alive()                              # still serving status
+    assert h.rc == 0
+    assert "key_same_as_talk" in caplog.text
+
+
+@posix
+def test_different_talk_and_dictation_keys_both_work(base, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "ctrl+shift+space")   # not the same as Ctrl+Alt+Space
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert dictation_client.status(base)["state"] == "idle"
 
 
 @posix

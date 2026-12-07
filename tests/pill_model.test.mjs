@@ -273,6 +273,22 @@ test("no push-to-talk keys when the backend says no listener runs", () => {
   assert.equal(viewModel(snap({ platform: "mac", ptt: true }), 0, 0).keys.length, 2);
 });
 
+// Task 7: the keys the backend names (VOICEMODE_PTT_KEY), not a fixed Ctrl+Space.
+test("the push-to-talk keys are the ones the snapshot names", () => {
+  assert.deepEqual(viewModel(snap({ platform: "windows", ptt: true, ptt_keys: ["Ctrl", "Shift", "F9"] }), 0, 0).keys,
+    [{ keys: ["Ctrl", "Shift", "F9"], text: "tap: voice off, hold: talk" }]);
+  assert.deepEqual(viewModel(snap({ platform: "mac", ptt: true, ptt_keys: ["Cmd", "Space"] }), 0, 0).keys,
+    [{ keys: ["Cmd", "Space"], text: "tap: voice off, hold: talk" },
+      { keys: ["Cmd", "Escape"], text: "voice off" }]);
+  // A key with no modifiers has no stop key on the Mac: plain Escape stays Escape.
+  assert.deepEqual(viewModel(snap({ platform: "mac", ptt: true, ptt_keys: ["F9"] }), 0, 0).keys,
+    [{ keys: ["F9"], text: "tap: voice off, hold: talk" }]);
+  assert.deepEqual(viewModel(snap({ platform: "windows", ptt: false, ptt_keys: ["F9"] }), 0, 0).keys, []);
+  // An older backend sends none: the platform's default, as before.
+  assert.deepEqual(viewModel(snap({ platform: "windows", ptt: true, ptt_keys: [] }), 0, 0).keys,
+    [{ keys: ["Ctrl", "Space"], text: "tap: voice off, hold: talk" }]);
+});
+
 // Talos review 2026-11-12: pill-windows.ps1 posts {"window":{"dropped":cmd}} when a command
 // cannot reach a restarting backend. Treated as a snapshot, it made the page look connected
 // for 3 more seconds; it must mark the page disconnected at once.

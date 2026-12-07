@@ -15,7 +15,8 @@ import time and takes plain data):
   none of them.
 - environment(profile, runtime, ports, modes): the connector's environment (profile.env, built by
   the launcher from runtime_environment, tool_selection and voice_mode_settings), pointed at the
-  services' actual ports, with a helper's mode as its setting.
+  services' actual ports, with a helper's mode as its setting, and FILE_SETTINGS (the talk key)
+  from the connector's voicemode.env when its environment does not hold them.
 
 Where a mode comes from, first match wins:
 1. run/modes.json: a helper a launch's settings turned on (a launch never turns one off:
@@ -55,6 +56,9 @@ MODES_FILE = "modes.json"   # in run_dir: {"barge": mode, "ptt": mode, "dictatio
 MODE_SETTINGS = {"barge": "VOICEMODE_VOICE_BARGE", "ptt": "VOICEMODE_PTT_ENABLED",
                  "dictation": "VOICEMODE_DICTATE"}
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
+# Read by a helper from its environment only (the PowerShell listener): copied in from the
+# connector's voicemode.env when its environment does not hold them (Task 7).
+FILE_SETTINGS = ("VOICEMODE_PTT_KEY",)
 SILERO = "models/silero/silero_vad.onnx"
 LEASE_MARKERS = ("voicemode_native.py launch", "voicemode_native.py serve")
 WATCH_MARKER = "voicemode_native.py watch"
@@ -347,6 +351,13 @@ def environment(profile: dict, runtime: str, ports: dict, modes: dict) -> dict:
         name = MODE_SETTINGS.get(kind)
         if name and isinstance(mode, str) and mode != "off":
             env[name] = mode
+    missing = [name for name in FILE_SETTINGS if name not in env]
+    if missing:
+        values = _file_settings(env)
+        for name in missing:
+            value = (values.get(name) or "").strip().strip("\"'").strip()
+            if value:
+                env[name] = value
     return env
 
 

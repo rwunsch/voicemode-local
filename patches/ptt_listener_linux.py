@@ -1,12 +1,17 @@
 # patches/ptt_listener_linux.py
 """Native Linux (X11) push-to-talk key listener.
 
-Captures Control-Space globally via pynput and forwards it straight to
+Captures the talk key (VOICEMODE_PTT_KEY, default ctrl+space; patches/hotkeys.py names it)
+globally via pynput and forwards it straight to
 voice-mode's control channel -- but only while the Claude Code terminal window
 has focus (checked via ``xdotool``). Key down sends ``hold_start`` at once (the
 reply is cut and the mic opens); key up after ``ptt_core.TAP_MAX_S`` (0.8 s)
 sends ``hold_release`` (transcribe and answer), sooner it sends ``short_press``,
 which the control client turns into a full ``stop`` (back to text mode).
+
+The modifiers must be exactly the key's (Task 7, 2026-12-07): Ctrl+Shift+Space or
+Ctrl+Alt+Space (dictation's default) no longer start a Ctrl+Space talk turn. An invalid
+setting falls back to Ctrl+Space and the log says why.
 
 Not usable on pure-Wayland desktops (no XWayland); see the design doc's
 terminal-keybinding fallback for that case.
@@ -26,37 +31,101 @@ is opt-in.
 Installed into voice_mode/ptt_listener_linux.py by patches/apply.sh.
 Run standalone: `python3 -m voice_mode.ptt_listener_linux`
 """
+import importlib.util
 import logging
+import os
 import signal
 import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Optional
 
 import psutil
 
 logger = logging.getLogger("voicemode.ptt_listener_linux")
 
+KEY_SETTING = "VOICEMODE_PTT_KEY"
+
+
+def _load_hotkeys():
+    """patches/hotkeys.py: installed beside this file as voice_mode.hotkeys, or in patches/."""
+    try:
+        from voice_mode import hotkeys
+        return hotkeys
+    except ImportError:
+        if "vml_hotkeys" in sys.modules:
+            return sys.modules["vml_hotkeys"]
+        spec = importlib.util.spec_from_file_location("vml_hotkeys", Path(__file__).with_name("hotkeys.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["vml_hotkeys"] = mod   # dataclasses look their module up there
+        spec.loader.exec_module(mod)
+        return mod
+
+
+hotkeys = _load_hotkeys()
+
+
+def setting(name: str):
+    """The environment, then ~/.voicemode/voicemode.env (as the pill reads it), else None."""
+    try:
+        from voice_mode import voice_pill_state as st
+        return st.setting(name, None)
+    except Exception:  # noqa: BLE001 - not installed (tests, a fresh checkout): the environment
+        return os.environ.get(name)
+
+
+MODIFIER_KEYS = {"ctrl": ("ctrl", "ctrl_l", "ctrl_r"), "alt": ("alt", "alt_l", "alt_r", "alt_gr"),
+                 "shift": ("shift", "shift_l", "shift_r"), "cmd": ("cmd", "cmd_l", "cmd_r")}
+
+
+def modifier_names(keyboard) -> dict:
+    """pynput's modifier keys -> "ctrl", "alt", "shift" or "cmd"."""
+    out = {}
+    for name, attrs in MODIFIER_KEYS.items():
+        for attr in attrs:
+            key = getattr(keyboard.Key, attr, None)
+            if key is not None:
+                out[key] = name
+    return out
+
+
+def key_matcher(keyboard, hk):
+    """A predicate: is this pynput key the talk key's (not modifier) key?"""
+    if hk.key == "space" or hk.key.startswith("f") and len(hk.key) > 1:
+        want = getattr(keyboard.Key, hk.key, None)
+        return lambda key: want is not None and key == want
+    return lambda key: ((getattr(key, "char", None) or "").lower() == hk.key
+                        or getattr(key, "vk", None) == ord(hk.key))
+
 
 class Hotkey:
-    """Control-Space as a down/up pair, fed to a ``ptt_core.PTTKeyState``.
+    """The talk key (default Control-Space) as a down/up pair, fed to a ``ptt_core.PTTKeyState``.
 
     Pure: ``emit`` gets the action name, ``focused`` says whether the terminal has
-    focus. Only a fresh press while focused starts a cycle; auto-repeat is ignored,
-    and the release ends the cycle wherever focus has gone by then.
+    focus. Only a fresh press while focused, with exactly the key's modifiers down, starts a
+    cycle; auto-repeat is ignored, and the release ends the cycle wherever focus has gone by then.
     """
 
-    def __init__(self, state, emit, focused):
+    def __init__(self, state, emit, focused, hotkey=None):
         self._state, self._emit, self._focused = state, emit, focused
-        self._ctrls = set()  # which Ctrl keys are down; Ctrl is down while any is
+        self._hk = hotkey if hotkey is not None else hotkeys.parse(hotkeys.TALK_DEFAULT)
+        self._mods = set()  # (name, which) of each modifier key down; Ctrl is down while any is
         self._held = False
 
-    def ctrl(self, down: bool, which="ctrl") -> None:
-        """Track each Ctrl key on its own: with both down, letting go of one
+    def modifier(self, down: bool, name: str, which=None) -> None:
+        """Track each modifier key on its own: with both Ctrl keys down, letting go of one
         leaves Ctrl down (one Boolean for both used to drop the hotkey)."""
         if down:
-            self._ctrls.add(which)
+            self._mods.add((name, which or name))
         else:
-            self._ctrls.discard(which)
+            self._mods.discard((name, which or name))
+
+    def ctrl(self, down: bool, which="ctrl") -> None:
+        self.modifier(down, "ctrl", which)
+
+    def _exact(self) -> bool:
+        return hotkeys.exact(self._hk, {name for name, _ in self._mods})
 
     def release_held(self, ts: float) -> None:
         """The listener is stopping. If a hold is active, send hold_release so
@@ -67,9 +136,10 @@ class Hotkey:
         self._state.on_release(ts)
         self._emit("hold_release")
 
-    def space(self, down: bool, ts: float) -> None:
+    def key(self, down: bool, ts: float) -> None:
+        """The talk key's own key (Space by default) went down or up."""
         if down:
-            if self._held or not self._ctrls or not self._focused():
+            if self._held or not self._exact() or not self._focused():
                 return
             self._held = True
             action = self._state.on_press(ts)
@@ -80,6 +150,8 @@ class Hotkey:
             action = self._state.on_release(ts)
         if action is not None:
             self._emit(action.value)
+
+    space = key   # the default key's name, kept for callers from before Task 7
 
 
 def is_focused_terminal(terminal_pid: int) -> bool:
@@ -133,7 +205,7 @@ def install_stop_signals() -> None:
 
 
 def run_listener() -> None:
-    """Capture Control-Space and drive the control channel until interrupted."""
+    """Capture the talk key and drive the control channel until interrupted."""
     from pynput import keyboard
 
     # Deferred: import the voice_mode-installed modules here, not at module
@@ -154,27 +226,31 @@ def run_listener() -> None:
             ptt_control_client.socket_path(),
         )
 
+    hk, problem = hotkeys.talk_key(setting(KEY_SETTING))
+    label = "+".join(hotkeys.shown(hk))
+    if problem:
+        logger.warning("%s: %s", KEY_SETTING, problem)
     hotkey = Hotkey(ptt_core.PTTKeyState(), ptt_control_client.on_action,
-                    lambda: is_focused_terminal(terminal_pid))
+                    lambda: is_focused_terminal(terminal_pid), hotkey=hk)
+    mods = modifier_names(keyboard)
+    is_talk_key = key_matcher(keyboard, hk)
 
     def on_press(key):
-        if key in (keyboard.Key.ctrl_l, keyboard.Key.ctrl_r):
-            hotkey.ctrl(True, key)
-        elif key == keyboard.Key.space:
-            hotkey.space(True, time.monotonic())
+        if key in mods:
+            hotkey.modifier(True, mods[key], key)
+        elif is_talk_key(key):
+            hotkey.key(True, time.monotonic())
 
     def on_release(key):
-        if key in (keyboard.Key.ctrl_l, keyboard.Key.ctrl_r):
-            hotkey.ctrl(False, key)
-        elif key == keyboard.Key.space:
-            hotkey.space(False, time.monotonic())
+        if key in mods:
+            hotkey.modifier(False, mods[key], key)
+        elif is_talk_key(key):
+            hotkey.key(False, time.monotonic())
 
     install_stop_signals()
     listener = keyboard.Listener(on_press=on_press, on_release=on_release)
     listener.start()
-    logger.info(
-        "PTT listener active (Ctrl-Space) -> %s", ptt_control_client.socket_path()
-    )
+    logger.info("PTT listener active (%s) -> %s", label, ptt_control_client.socket_path())
 
     try:
         listener.join()

@@ -251,3 +251,105 @@ def test_sigterm_and_sighup_stop_the_listener_like_ctrl_c(listener, monkeypatch)
     assert {signal.SIGTERM, signal.SIGHUP} <= set(signals)
     with pytest.raises(KeyboardInterrupt):
         signals[signal.SIGTERM](signal.SIGTERM, None)
+
+
+# --- Task 7: the talk key is a setting, and matched exactly ----------------------------------
+
+def _hk(text, listener=None):
+    import sys
+    sys.path.insert(0, str(REPO / "patches"))
+    try:
+        import hotkeys
+    finally:
+        sys.path.pop(0)
+    return hotkeys.parse(text)
+
+
+@pytest.mark.parametrize("extra", ["shift", "alt"])
+def test_ctrl_with_another_modifier_and_space_does_not_talk(listener, extra):
+    """The bug: Ctrl+Shift+Space and Ctrl+Alt+Space (dictation's default) started a talk turn."""
+    key, sent = _hotkey(listener)
+    key.modifier(True, "ctrl", "ctrl_l")
+    key.modifier(True, extra, extra + "_l")
+    key.key(True, 10.0)
+    key.key(False, 11.2)
+    assert sent == []
+
+
+def test_another_talk_key_is_matched_exactly(listener):
+    sent = []
+    key = listener.Hotkey(_core().PTTKeyState(), sent.append, lambda: True, hotkey=_hk("ctrl+alt+f9"))
+    key.modifier(True, "ctrl", "ctrl_l")
+    key.key(True, 1.0)                       # Ctrl+F9: Alt missing
+    key.key(False, 2.0)
+    key.modifier(True, "alt", "alt_l")
+    key.key(True, 3.0)
+    key.key(False, 4.2)
+    assert sent == ["hold_start", "hold_release"]
+
+
+def _fake_run(listener, monkeypatch, during_join, caplog=None):
+    import types
+    import sys
+    sent = []
+    Key = types.SimpleNamespace(ctrl_l="ctrl_l", ctrl_r="ctrl_r", shift_l="shift_l", shift_r="shift_r",
+                                alt_l="alt_l", alt_r="alt_r", space="space", f9="f9")
+
+    class FakeListener:
+        def __init__(self, on_press, on_release, **_):
+            self.on_press, self.on_release = on_press, on_release
+
+        def start(self):
+            pass
+
+        def join(self):
+            during_join(self)
+
+        def stop(self):
+            pass
+
+    keyboard = types.SimpleNamespace(Key=Key, Listener=FakeListener)
+    pynput = types.ModuleType("pynput")
+    pynput.keyboard = keyboard
+    client = types.SimpleNamespace(available=lambda: True, socket_path=lambda: "/x", on_action=sent.append)
+    vm = types.ModuleType("voice_mode")
+    vm.ptt_core, vm.ptt_control_client = _core(), client
+    for name, mod in (("pynput", pynput), ("pynput.keyboard", keyboard), ("voice_mode", vm),
+                      ("voice_mode.ptt_core", vm.ptt_core), ("voice_mode.ptt_control_client", client)):
+        monkeypatch.setitem(sys.modules, name, mod)
+    monkeypatch.setattr(listener, "resolve_terminal_pid", lambda pid=None: 4242)
+    monkeypatch.setattr(listener, "is_focused_terminal", lambda pid: True)
+    import signal
+    monkeypatch.setattr(signal, "signal", lambda sig, fn: None)
+    listener.run_listener()
+    return sent
+
+
+def _tap_talk(*keys):
+    def during_join(fake):
+        for k in keys:
+            fake.on_press(k)
+        fake.on_release(keys[-1])
+        raise KeyboardInterrupt
+    return during_join
+
+
+def test_the_talk_key_setting_f9(listener, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "f9")
+    assert _fake_run(listener, monkeypatch, _tap_talk("f9")) == ["hold_start", "short_press"]
+    assert _fake_run(listener, monkeypatch, _tap_talk("ctrl_l", "space")) == []
+
+
+def test_an_invalid_talk_key_is_ctrl_space_and_the_log_says_why(listener, monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "ctrl+bogus")
+    caplog.set_level(logging.INFO, logger="voicemode.ptt_listener_linux")
+    assert _fake_run(listener, monkeypatch, _tap_talk("ctrl_l", "space")) == ["hold_start", "short_press"]
+    assert "VOICEMODE_PTT_KEY" in caplog.text and "'bogus' is not a key name" in caplog.text
+    assert "using Ctrl+Space" in caplog.text
+
+
+def test_unset_talk_key_is_ctrl_space_and_not_ctrl_shift_space(listener, monkeypatch):
+    monkeypatch.delenv("VOICEMODE_PTT_KEY", raising=False)
+    assert _fake_run(listener, monkeypatch, _tap_talk("ctrl_l", "space")) == ["hold_start", "short_press"]
+    assert _fake_run(listener, monkeypatch, _tap_talk("ctrl_l", "shift_l", "space")) == []

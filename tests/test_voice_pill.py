@@ -304,7 +304,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
                       "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
-                      "still_listening", "voice_per_chat", "voice_choices", "dictation"}
+                      "still_listening", "voice_per_chat", "voice_choices", "dictation", "ptt_keys"}
     assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
@@ -935,6 +935,25 @@ def test_ptt_follows_the_setting_else_the_platform(ctx, monkeypatch):
     monkeypatch.setattr(vp, "detect_platform", lambda: "mac")
     monkeypatch.setenv("VOICEMODE_PTT_ENABLED", "true")
     assert vp.gather(ctx)["ptt"] is True
+
+
+# Task 7: the pill shows the talk key the listener uses, not a fixed Ctrl+Space.
+def test_the_snapshot_names_the_real_talk_keys(ctx, monkeypatch):
+    for key in ("VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(vp, "detect_platform", lambda: "windows")
+    assert vp.gather(ctx)["ptt_keys"] == ["Ctrl", "Space"]
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "ctrl+shift+f9")
+    assert vp.gather(ctx)["ptt_keys"] == ["Ctrl", "Shift", "F9"]
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "ctrl+bogus")          # as the listener: Ctrl+Space
+    assert vp.gather(ctx)["ptt_keys"] == ["Ctrl", "Space"]
+    monkeypatch.delenv("VOICEMODE_PTT_KEY")
+    monkeypatch.setattr(vp, "detect_platform", lambda: "mac")
+    assert vp.gather(ctx)["ptt_keys"] == ["Ctrl", "Option", "Space"]
+    monkeypatch.setenv("VOICEMODE_PTT_MACOS_MODIFIERS", "cmd")    # the old setting still works
+    assert vp.gather(ctx)["ptt_keys"] == ["Cmd", "Space"]
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "f9")                  # and the new one wins
+    assert vp.gather(ctx)["ptt_keys"] == ["F9"]
 
 
 def test_mac_keys_follow_a_live_listener(ctx, monkeypatch, tmp_path):

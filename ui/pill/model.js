@@ -96,7 +96,17 @@
     return r.state === "waiting" ? r.position || 1e6 : 2e6;
   }
 
-  function keysFor(platform) {
+  // keys: the talk key's caps from the snapshot (VOICEMODE_PTT_KEY, Task 7); none from an
+  // older backend: the platform's default. On a Mac the stop key is its modifiers + Escape,
+  // and a key with no modifiers has none.
+  function keysFor(platform, keys) {
+    if (Array.isArray(keys) && keys.length) {
+      var rows = [{ keys: keys.slice(), text: "tap: voice off, hold: talk" }];
+      if (platform === "mac" && keys.length > 1) {
+        rows.push({ keys: keys.slice(0, -1).concat(["Escape"]), text: "voice off" });
+      }
+      return rows;
+    }
     if (platform === "mac") {
       return [{ keys: ["Control", "Option", "Space"], text: "tap: voice off, hold: talk" },
         { keys: ["Control", "Option", "Escape"], text: "voice off" }];
@@ -292,7 +302,7 @@
       }),
       queueMore: rows.length > MAX_ROWS ? "+" + (rows.length - MAX_ROWS) + " more queued" : "",
       voice: s.voice || null, language: language,
-      keys: s.ptt === false ? [] : keysFor(s.platform), // no listener runs: no shortcut to show
+      keys: s.ptt === false ? [] : keysFor(s.platform, s.ptt_keys), // no listener runs: no shortcut to show
       barge: { visible: !!barge.available, on: !!barge.enabled, enabled: true,
         countText: count + (count === 1 ? " interruption today" : " interruptions today") },
       beeps: { on: !!s.beeps },

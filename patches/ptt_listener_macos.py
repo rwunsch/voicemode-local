@@ -12,15 +12,20 @@ Differences from the Linux listener:
 
 - **Hotkey is Control-Option-Space**, not Control-Space. On macOS Control-Space
   is the system "select previous input source" shortcut, and Option-Space is
-  taken by Handy (dictation). Override with ``VOICEMODE_PTT_MACOS_MODIFIERS``
-  (comma list of ``ctrl``, ``alt``, ``cmd``, ``shift``; default ``ctrl,alt``).
+  taken by Handy (dictation). ``VOICEMODE_PTT_KEY`` (e.g. ``cmd+shift+space``,
+  ``f9``; patches/hotkeys.py names it) sets the whole key and wins; without it the
+  old ``VOICEMODE_PTT_MACOS_MODIFIERS`` (comma list of ``ctrl``, ``alt``, ``cmd``,
+  ``shift``; default ``ctrl,alt``) still gives the modifiers for Space. An invalid
+  ``VOICEMODE_PTT_KEY`` falls back to that and the log says why. The modifiers must
+  be exactly the key's (Task 7, 2026-12-07): an extra Shift is not the talk key.
 - **No focus check.** There is no xdotool equivalent without extra deps, and the
   control socket only exists while a voice-mode server is up, so a stray press
   elsewhere is inert. Both hotkeys are swallowed (``darwin_intercept``) so they
   never reach the focused app; Escape would otherwise interrupt Claude Code.
 - **Control-Option-Escape is a full stop**: cuts the reply and does not listen
   (control command ``stop``). The converse call returns cleanly with a control
-  marker, so the agent carries on in text. Same modifiers as the PTT key.
+  marker, so the agent carries on in text. Same modifiers as the PTT key; a talk
+  key with no modifiers (an F key) has no stop key, so plain Escape stays Escape.
 - **Wake from idle.** With no voice call running there is no control socket,
   so a Control-Option-Space HOLD (released after TAP_MAX_S) instead wakes the
   session you last spoke with; a tap while idle does nothing. The wake: it finds that session's voice-mode pid in the conch events log, maps it
@@ -47,17 +52,64 @@ Installed into voice_mode/ptt_listener_macos.py by patches/apply.sh.
 Run standalone: `python3 -m voice_mode.ptt_listener_macos`
 """
 import glob
+import importlib.util
 import json
 import logging
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 logger = logging.getLogger("voicemode.ptt_listener_macos")
 
 DEFAULT_MODIFIERS = "ctrl,alt"
+KEY_SETTING = "VOICEMODE_PTT_KEY"
+MODIFIERS_SETTING = "VOICEMODE_PTT_MACOS_MODIFIERS"
+
+
+def _load_hotkeys():
+    """patches/hotkeys.py: installed beside this file as voice_mode.hotkeys, or in patches/."""
+    try:
+        from voice_mode import hotkeys
+        return hotkeys
+    except ImportError:
+        if "vml_hotkeys" in sys.modules:
+            return sys.modules["vml_hotkeys"]
+        spec = importlib.util.spec_from_file_location("vml_hotkeys", Path(__file__).with_name("hotkeys.py"))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["vml_hotkeys"] = mod   # dataclasses look their module up there
+        spec.loader.exec_module(mod)
+        return mod
+
+
+hotkeys = _load_hotkeys()
+
+
+def setting(name: str):
+    """The environment, then ~/.voicemode/voicemode.env (as the pill reads it), else None."""
+    try:
+        from voice_mode import voice_pill_state as st
+        return st.setting(name, None)
+    except Exception:  # noqa: BLE001 - not installed (tests, a fresh checkout): the environment
+        return os.environ.get(name)
+
+
+# macOS virtual key codes (kVK_*, Carbon Events.h) of the keys hotkeys.py can name.
+MAC_KEYCODES = {"space": 49,
+                **dict(zip("asdfhgzxcv", (0, 1, 2, 3, 4, 5, 6, 7, 8, 9))),
+                **dict(zip("bqweryt", (11, 12, 13, 14, 15, 16, 17))),
+                **dict(zip("123465", (18, 19, 20, 21, 22, 23))),
+                "9": 25, "7": 26, "8": 28, "0": 29,
+                **dict(zip("ouipljkn", (31, 32, 34, 35, 37, 38, 40, 45))), "m": 46,
+                **dict(zip(("f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+                            "f13", "f14", "f15", "f16", "f17", "f18", "f19", "f20"),
+                           (122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111,
+                            105, 107, 113, 106, 64, 79, 80, 90)))}
+MODIFIER_KEYS = {"ctrl": ("ctrl", "ctrl_l", "ctrl_r"), "alt": ("alt", "alt_l", "alt_r", "alt_gr"),
+                 "shift": ("shift", "shift_l", "shift_r"), "cmd": ("cmd", "cmd_l", "cmd_r")}
 
 DEFAULT_RELEASE_TAIL = 0.35  # seconds of recording kept after the key comes up
 
@@ -264,20 +316,30 @@ class MacHotkey:
             self._emit(action.value)
 
 
-def modifier_groups(spec: str, keyboard) -> list:
-    """Map 'ctrl,alt' to [{ctrl, ctrl_l, ctrl_r}, {alt, alt_l, alt_r}]."""
-    names = {
-        "ctrl": ("ctrl", "ctrl_l", "ctrl_r"),
-        "alt": ("alt", "alt_l", "alt_r"),
-        "cmd": ("cmd", "cmd_l", "cmd_r"),
-        "shift": ("shift", "shift_l", "shift_r"),
-    }
-    groups = []
-    for part in (p.strip().lower() for p in spec.split(",")):
-        if part in names:
-            groups.append({getattr(keyboard.Key, n) for n in names[part]
-                           if hasattr(keyboard.Key, n)})
-    return groups
+def modifier_names(keyboard) -> dict:
+    """pynput's modifier keys -> "ctrl", "alt", "shift" or "cmd"."""
+    out = {}
+    for name, attrs in MODIFIER_KEYS.items():
+        for attr in attrs:
+            key = getattr(keyboard.Key, attr, None)
+            if key is not None:
+                out[key] = name
+    return out
+
+
+def key_matcher(keyboard, hk):
+    """A predicate: is this pynput key the talk key's (not modifier) key?"""
+    if hk.key == "space" or hk.key.startswith("f") and len(hk.key) > 1:
+        want = getattr(keyboard.Key, hk.key, None)
+        return lambda key: want is not None and key == want
+    code = MAC_KEYCODES.get(hk.key)
+    return lambda key: ((getattr(key, "char", None) or "").lower() == hk.key
+                        or (code is not None and getattr(key, "vk", None) == code))
+
+
+def choose_talk_key():
+    """(Hotkey, problem): VOICEMODE_PTT_KEY, else VOICEMODE_PTT_MACOS_MODIFIERS + Space."""
+    return hotkeys.talk_key(setting(KEY_SETTING), setting(MODIFIERS_SETTING), mac=True)
 
 
 def _interrupt(signum, frame):
@@ -313,10 +375,13 @@ def run_listener() -> None:
             ptt_control_client.socket_path(),
         )
 
-    spec = os.getenv("VOICEMODE_PTT_MACOS_MODIFIERS", DEFAULT_MODIFIERS)
-    groups = modifier_groups(spec, keyboard)
-    all_mods = set().union(*groups) if groups else set()
-    down = set()
+    hk, problem = choose_talk_key()
+    label = "+".join(hotkeys.shown(hk, mac=True))
+    if problem:
+        logger.warning("%s: %s", KEY_SETTING, problem)
+    mods = modifier_names(keyboard)
+    is_talk_key = key_matcher(keyboard, hk)
+    down = set()   # the modifier keys down now, each on its own (two Ctrl keys)
 
     def _timer(delay, fn):
         threading.Timer(delay, fn).start()
@@ -331,25 +396,30 @@ def run_listener() -> None:
         wake_enabled=os.getenv("VOICEMODE_PTT_WAKE", "true").lower() != "false")
 
     def on_press(key):
-        if key in all_mods:
+        if key in mods:
             down.add(key)
-        elif key == keyboard.Key.space:
-            hotkey.space(True, time.monotonic(), mods=all(down & g for g in groups))
+        elif is_talk_key(key):
+            hotkey.space(True, time.monotonic(), mods=hotkeys.exact(hk, {mods[k] for k in down}))
 
     def on_release(key):
-        if key in all_mods:
+        if key in mods:
             down.discard(key)
-        elif key == keyboard.Key.space:
+        elif is_talk_key(key):
             hotkey.space(False, time.monotonic(), mods=True)
 
     import Quartz
 
+    masks = {"ctrl": Quartz.kCGEventFlagMaskControl, "alt": Quartz.kCGEventFlagMaskAlternate,
+             "cmd": Quartz.kCGEventFlagMaskCommand, "shift": Quartz.kCGEventFlagMaskShift}
+    all_flags = 0
+    for mask in masks.values():
+        all_flags |= mask
     want_flags = 0
-    for part in (p.strip().lower() for p in spec.split(",")):
-        want_flags |= {"ctrl": Quartz.kCGEventFlagMaskControl,
-                       "alt": Quartz.kCGEventFlagMaskAlternate,
-                       "cmd": Quartz.kCGEventFlagMaskCommand,
-                       "shift": Quartz.kCGEventFlagMaskShift}.get(part, 0)
+    for name in hk.mods:
+        want_flags |= masks[name]
+    talk_code = MAC_KEYCODES.get(hk.key)
+    # The stop key is the talk key's modifiers with Escape; with no modifiers there is none.
+    stop_codes = (KEYCODE_ESC,) if want_flags else ()
 
     def intercept(event_type, event):
         """Swallow our hotkeys so they never reach the focused app.
@@ -362,9 +432,9 @@ def run_listener() -> None:
         if event_type not in (Quartz.kCGEventKeyDown, Quartz.kCGEventKeyUp):
             return event
         code = Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode)
-        if code not in (KEYCODE_SPACE, KEYCODE_ESC):
+        if code != talk_code and code not in stop_codes:
             return event
-        if (Quartz.CGEventGetFlags(event) & want_flags) != want_flags:
+        if (Quartz.CGEventGetFlags(event) & all_flags) != want_flags:   # exactly the key's
             return event
         if code == KEYCODE_ESC and event_type == Quartz.kCGEventKeyDown:
             logger.info("PTT stop")
@@ -375,7 +445,8 @@ def run_listener() -> None:
     listener = keyboard.Listener(on_press=on_press, on_release=on_release,
                                  darwin_intercept=intercept)
     listener.start()
-    logger.info("PTT listener active (%s+space, %s+esc = stop) -> %s", spec, spec, ptt_control_client.socket_path())
+    stop_label = "+".join(hotkeys.shown(hk, mac=True)[:-1] + ["Esc"]) if want_flags else "none"
+    logger.info("PTT listener active (%s, stop %s) -> %s", label, stop_label, ptt_control_client.socket_path())
 
     try:
         listener.join()

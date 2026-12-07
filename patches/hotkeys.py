@@ -5,6 +5,9 @@ A shortcut is written as plain text, for example "Ctrl + Alt+Space" or "f9".
   parse(text)      the text as a Hotkey, or ValueError with a plain reason
   shown(hk, mac)   the parts to draw on a key cap: ["Ctrl", "Alt", "Space"]
   exact(hk, held)  True when the modifiers held right now are exactly the shortcut's
+  choose(text, default)            (Hotkey, problem): the setting, or the default and why
+  talk_key(setting, mac_mods, mac) the push-to-talk key: VOICEMODE_PTT_KEY, else the platform's
+                                   default (Ctrl+Space; on a Mac VOICEMODE_PTT_MACOS_MODIFIERS+Space)
 
 Names (case and spaces around "+" do not matter):
   modifiers  ctrl, alt, shift, cmd; also control = ctrl, option = alt,
@@ -85,3 +88,58 @@ def shown(hk: Hotkey, mac: bool = False) -> list:
 def exact(hk: Hotkey, held) -> bool:
     """True only when the modifiers held now are exactly the shortcut's (no extra, none missing)."""
     return frozenset(held) == hk.mods
+
+
+TALK_DEFAULT = "ctrl+space"           # VOICEMODE_PTT_KEY unset, off a Mac
+MAC_TALK_MODIFIERS = "ctrl,alt"       # VOICEMODE_PTT_MACOS_MODIFIERS unset (Ctrl+Option+Space)
+_OLD_MAC_NAMES = {"ctrl": "ctrl", "alt": "alt", "cmd": "cmd", "shift": "shift"}
+
+
+def _clean(text):
+    """A setting's value: spaces and the quotes a .env file may keep around it dropped."""
+    return "" if text is None else str(text).strip().strip("\"'").strip()
+
+
+def choose(text, default) -> tuple:
+    """(Hotkey, problem). Unset or empty: the default, no problem. Invalid: the default, and the
+    problem names the reason and the key used instead. default is a Hotkey or its text."""
+    fallback = default if isinstance(default, Hotkey) else parse(default)
+    word = _clean(text)
+    if not word:
+        return fallback, ""
+    try:
+        return parse(word), ""
+    except ValueError as exc:
+        reason = str(exc).strip().rstrip(".")
+        return fallback, f"{reason}; using {'+'.join(shown(fallback))}"
+
+
+def _mac_default(mac_modifiers) -> tuple:
+    """The Mac's talk key from the old setting (comma list; unknown names ignored, as before)."""
+    names = [p.strip().lower() for p in _clean(mac_modifiers if mac_modifiers is not None
+                                               else MAC_TALK_MODIFIERS).split(",")]
+    mods = frozenset(_OLD_MAC_NAMES[n] for n in names if n in _OLD_MAC_NAMES)
+    if mods:
+        return Hotkey(mods, "space"), ""
+    default = Hotkey(frozenset({"ctrl", "alt"}), "space")
+    return default, (f"VOICEMODE_PTT_MACOS_MODIFIERS names no modifier; "
+                     f"using {'+'.join(shown(default, mac=True))}")
+
+
+def talk_key(setting, mac_modifiers=None, mac=False) -> tuple:
+    """(Hotkey, problem) of the push-to-talk key. VOICEMODE_PTT_KEY (setting) wins when set and
+    valid. Otherwise the platform's default: Ctrl+Space, or on a Mac the old
+    VOICEMODE_PTT_MACOS_MODIFIERS (default ctrl,alt) with Space. An invalid setting falls back
+    to that default and problem says why."""
+    if mac:
+        fallback, old_problem = _mac_default(mac_modifiers)
+    else:
+        fallback, old_problem = parse(TALK_DEFAULT), ""
+    word = _clean(setting)
+    if not word:
+        return fallback, old_problem
+    try:
+        return parse(word), ""
+    except ValueError as exc:
+        reason = str(exc).strip().rstrip(".")
+        return fallback, f"{reason}; using {'+'.join(shown(fallback, mac=mac))}"

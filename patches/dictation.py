@@ -22,7 +22,8 @@ only for now. ``run()`` serves the status at <base>/dictation.sock (``Endpoint``
 dictation_client.status), registers VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid
 one falls back to the default and says why in the status message) and runs the shortcut loop
 until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
-Pill can say why. One helper per install: a second one that finds the endpoint answering exits.
+Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
+default ctrl+space; Task 7), which the helper then does not register at all. One helper per install: a second one that finds the endpoint answering exits.
 """
 from __future__ import annotations
 
@@ -46,11 +47,11 @@ import numpy as np
 try:
     from .dictation_core import MAX_S, RATE, Preview, heard, typed
     from . import dictation_client
-    from .hotkeys import parse, shown
+    from .hotkeys import choose, shown, talk_key
 except ImportError:  # loaded on its own (tests, a script): the modules are beside this file
     from dictation_core import MAX_S, RATE, Preview, heard, typed
     import dictation_client
-    from hotkeys import parse, shown
+    from hotkeys import choose, shown, talk_key
 
 log = logging.getLogger("voice_mode.dictation")
 
@@ -477,6 +478,8 @@ def recogniser(home=None):
 
 DEFAULT_KEY = "ctrl+alt+space"
 KEY_SETTING = "VOICEMODE_DICTATE_KEY"
+TALK_KEY_SETTING = "VOICEMODE_PTT_KEY"
+TALK_MAC_SETTING = "VOICEMODE_PTT_MACOS_MODIFIERS"
 KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
 MIC_OPEN_TIMEOUT_S = 3.0
@@ -487,14 +490,20 @@ MIC_POLL_S = 0.1
 def choose_key(text):
     """(Hotkey, problem). An unset or empty setting is the default with no problem; an invalid
     one is the default, and problem names the reason and the default (ruling R3)."""
-    default = parse(DEFAULT_KEY)
-    if text is None or not str(text).strip():
-        return default, ""
-    try:
-        return parse(str(text)), ""
-    except ValueError as exc:
-        reason = str(exc).strip().rstrip(".")
-        return default, f"{reason}; using {'+'.join(shown(default))}"
+    return choose(text, DEFAULT_KEY)
+
+
+def same_as_talk(hk, setting=None) -> str:
+    """"" or why dictation must not take hk: push-to-talk (VOICEMODE_PTT_KEY, its default
+    Ctrl+Space, on a Mac the old modifier setting) uses the same keys. One press would then
+    talk and dictate at once."""
+    read = setting or _st().setting
+    talk, _problem = talk_key(read(TALK_KEY_SETTING, None), read(TALK_MAC_SETTING, None),
+                              mac=sys.platform == "darwin")
+    if talk != hk:
+        return ""
+    return (f"Dictation and push-to-talk both use {'+'.join(shown(talk))}: "
+            f"set {KEY_SETTING} to other keys")
 
 
 def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S):
@@ -678,6 +687,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
     label = "+".join(shown(hk))
     if key_problem:
         log.warning("dictation: key_invalid, using %s", label)
+    same_keys = same_as_talk(hk, st.setting)
     if recognise is _DEFAULT:
         recognise = recogniser()
     if recognise is None:
@@ -699,6 +709,10 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
 
     def key_thread():
         try:
+            if same_keys:   # the shortcut is not taken at all: push-to-talk keeps its key
+                view.fail(same_keys)
+                log.warning("dictation: key_same_as_talk key=%s", label)
+                return
             reason = keys.register(hk)
             if reason:
                 view.fail(reason)
