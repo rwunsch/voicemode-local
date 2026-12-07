@@ -723,8 +723,10 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
 
     "voice_off": the pill's Voice off reached this session (pid, default this process) as the
     stop file, which it writes when the session does not hold the conch, as a muted wait that gave
-    its floor away does not (Talos on FELIX #2219). The stop is consumed, and wins over an unmute
-    seen at the same time, so the stopped turn does not listen.
+    its floor away does not (Talos on FELIX #2219). It is checked first on every pass, so a
+    pending Voice off ends a listen that is waiting, muted or not (also paused, or one that finds
+    the file on entry; review 2026-12-07). The stop is consumed, and wins over an unmute seen at
+    the same time, so the stopped turn does not listen.
 
     While the listen waits only because of mute (muted, not paused), the turn's conch, if it
     holds one, is released with upstream's Conch.release (the next waiter is granted), so other
@@ -740,7 +742,7 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
             result = "stopped"
             break
         if take_stop(pid, base):
-            logger.info("mic mute: Voice off while the mic was muted; ending the turn")
+            logger.info("mic mute: Voice off while the listen waited; ending the turn")
             result = "voice_off"
             break
         muted, paused = mic_muted(base), is_paused(base)

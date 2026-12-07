@@ -142,6 +142,28 @@ DRIVER = textwrap.dedent("""
             out["stop_left"] = st.stop_requested(os.getpid(), base)
             if b is not None:
                 b.wait()
+        elif case in ("voice_off_unmuted", "voice_off_paused"):
+            # Review minor 2 (2026-12-07): the stop file is read at the top of the loop, so a
+            # pending Voice off ends the listen also when the mic is not muted.
+            import os
+            st.set_mic_muted(False, base)
+            if case == "voice_off_paused":
+                st.set_paused(True, os.getpid(), base)
+                task = asyncio.ensure_future(st.wait_for_mic(until=lambda: False, poll=0.02, base=base,
+                                                             timeout=30, floor_timeout=10, interval=0.02))
+                await asyncio.sleep(0.2)
+                out["waiting"] = not task.done()
+                st.request_stop(os.getpid(), base)
+            else:
+                st.request_stop(os.getpid(), base)
+                task = asyncio.ensure_future(st.wait_for_mic(until=lambda: False, poll=0.02, base=base,
+                                                             timeout=30, floor_timeout=10, interval=0.02))
+            try:
+                out["result"] = await asyncio.wait_for(task, 3)
+            except asyncio.TimeoutError:
+                out["result"] = "still waiting"
+            out["held"] = c._acquired
+            out["stop_left"] = st.stop_requested(os.getpid(), base)
         elif case == "pause_keeps_the_floor":
             import os
             st.set_paused(True, os.getpid(), base)
@@ -219,6 +241,16 @@ def test_voice_off_while_muted_ends_the_wait_and_unmute_does_not_resume_it(world
     assert out["result"] == "voice_off", out
     assert out["seconds"] < 1.0
     assert out["reacquired"] is False and out["stop_left"] is False
+
+
+@pytest.mark.parametrize("case", ["voice_off_unmuted", "voice_off_paused"])
+def test_voice_off_ends_a_waiting_listen_also_when_the_mic_is_not_muted(world, case):
+    """Review minor 2 (2026-12-07): a pending Voice off (the stop file) ends the listen whether
+    or not the mic is muted; it is consumed, and an unmuted wait never gave its floor away."""
+    out = _run(world, case)
+    assert out["result"] == "voice_off", out
+    assert out.get("waiting", True) is True
+    assert out["held"] is True and out["stop_left"] is False
 
 
 def test_pause_keeps_the_floor_as_before(world):
@@ -333,3 +365,47 @@ def test_a_mute_that_ends_the_wait_ends_the_turn_with_its_note(tree, why):
                                 chime_trailing_silence=None, transport="local", pre_listen_pause=0))
     assert result.outcome == "stopped" and result.control.is_stopped
     assert build(result.control, {}) == f"[control: stop] playback stopped via control channel | {note}"
+
+
+@pytest.mark.parametrize("muted", [True, False])
+def test_voice_off_during_a_listen_wait_ends_the_turn_with_the_stopped_message(tree, tmp_path, monkeypatch, muted):
+    """Review minor 2 (2026-12-07): the converse result of a turn that Voice off ended in
+    wait_for_mic carries STOPPED_MESSAGE (continue in text), muted or not, not only a mute note.
+    The pill's Voice off for a session that does not hold the floor is mark_stopped + the stop
+    file (patches/voice_pill.py, cmd == "stop"); the real voice_pill_state, state in tmp_path."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("VOICEMODE_BASE_DIR", str(tmp_path / "vm"))
+    spec = importlib.util.spec_from_file_location("vml_mute_state_turn", PATCHES / "voice_pill_state.py")
+    st = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(st)
+    monkeypatch.setattr(st, "capture_backend", lambda: None)            # no barge note
+    monkeypatch.setattr(st, "autostart_hook", lambda b: None)
+    st.set_turn_conch(None)
+    spec = importlib.util.spec_from_file_location("vml_mute_control_turn", tree / "control_channel.py")
+    control = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(control)
+    state = control.ControlState()
+    pid = os.getpid()
+    st.register_session(pid, "demo", None)
+    st.set_mic_muted(muted)
+    st.mark_stopped(pid, True)                  # the pill's Voice off, as voice_pill.py does it
+    st.request_stop(pid)
+    ns = {"asyncio": asyncio, "time": time, "threading": threading, "logger": logging.getLogger("t"),
+          "voice_pill_state": st, "ListenResult": lambda **kw: SimpleNamespace(**kw), "Dict": dict,
+          "Optional": typing.Optional, "intent_sentence": control.intent_sentence, "os": os}
+    listen, build, wrap = _lift((tree / "tools" / "converse.py").read_text(encoding="utf-8"),
+                                ["listen_and_transcribe", "_build_control_stop_result", "_voice_pill_result"], ns)
+    ns["_format_control_timing"] = lambda timings: ""
+    try:
+        result = asyncio.run(asyncio.wait_for(listen(
+            state, listen_duration_max=30, listen_duration_min=0, disable_silence_detection=False,
+            vad_aggressiveness=None, chime_enabled=True, chime_leading_silence=None,
+            chime_trailing_silence=None, transport="local", pre_listen_pause=0), 5))
+        assert result.outcome == "stopped" and result.control.is_stopped
+        text = wrap(build(result.control, {}))
+        assert text.startswith("[control: stop]")
+        assert st.STOPPED_MESSAGE in text
+        assert not st.stop_requested(pid)       # consumed: it does not cancel the next turn
+    finally:
+        st.set_mic_muted(False)
+        st.unregister_session(pid)
