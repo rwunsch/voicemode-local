@@ -2046,9 +2046,29 @@ def test_level_watch_says_when_the_server_has_no_level_patch():
     assert msg and "pill_levels" in msg and "patch_voice_orb" in msg
 
 
+# Review 2026-12-07: the Orb appearance chosen is not the Orb on screen. A closed or
+# minimized pill shows no Orb, so there is nothing dead to warn about.
+@pytest.mark.parametrize("hide", ["closed", "minimized"])
+def test_gather_no_dead_orb_warning_when_the_orb_is_not_shown(ctx, monkeypatch, capsys, hide):
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    monkeypatch.setattr(st, "_status", lambda sock: _speaking("78"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # shown, but for the hide below
+    if hide == "closed":
+        st.set_pill_closed(True, ctx.base)
+    else:
+        st.save_ui({"minimized": True}, ctx.base)
+    clock = [500.0]
+    monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
+    for _ in range(4):
+        vp.gather(ctx)
+        clock[0] += vp.ORB_LEVEL_SILENCE_S
+    assert "no audio level" not in capsys.readouterr().err
+
+
 def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
     monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
     monkeypatch.setattr(st, "_status", lambda sock: _speaking("77"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # a live chat: the pill is shown
     clock = [500.0]
     monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
     assert vp.gather(ctx)["phase"] == "speaking"

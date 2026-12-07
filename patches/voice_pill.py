@@ -691,7 +691,9 @@ def gather(ctx) -> dict:
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
-    warning = ctx.level_watch.observe(snap["phase"], status, snap["orb"], _monotonic())
+    # The Orb on screen, not just chosen: a closed or minimized (dot) pill shows no Orb.
+    orb_shown = snap["orb"] and snap["visible"] and not (snap.get("ui") or {}).get("minimized")
+    warning = ctx.level_watch.observe(snap["phase"], status, orb_shown, _monotonic())
     if warning:
         print(warning, file=sys.stderr, flush=True)
     return snap
