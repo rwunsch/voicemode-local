@@ -1972,7 +1972,7 @@ def test_gather_reads_the_setting_and_the_saved_choice(ctx, monkeypatch):
 
 
 # A silent dead Orb (review 2026-12-04): speaking with no audio_level for ORB_LEVEL_SILENCE_S
-# logs one warning per playback naming the likely causes. Never any conversation text.
+# logs one warning per process naming the likely causes. Never any conversation text.
 def _speaking(pid="11", levels=None, with_levels=True):
     s = {"speaking": True, "state": "running", "pill_playback_id": pid}
     if with_levels:
@@ -1992,8 +1992,23 @@ def test_level_watch_warns_once_per_playback_after_the_silence():
     assert msg and "11" in msg and "3 s" in msg
     assert "patch_voice_orb" in msg and "restart" in msg.lower()
     assert w.observe("speaking", _speaking(), True, 110.0) is None        # once per playback
-    assert w.observe("speaking", _speaking("12"), True, 111.0) is None    # a new reply starts its own clock
-    assert w.observe("speaking", _speaking("12"), True, 114.5) is not None
+    assert w.observe("speaking", _speaking("12"), True, 111.0) is None
+    # A fixed install fault: one warning per backend process, not one per reply.
+    assert w.observe("speaking", _speaking("12"), True, 114.5) is None
+
+
+def test_level_watch_quiet_in_the_gap_between_parts_of_a_long_reply():
+    # tts_chunks keeps speaking on while it generates the next part, and each part gets a
+    # fresh playback id with no level yet. Once a level has been seen, the patch is applied
+    # and the server restarted, so a long generation gap is not the fault the warning names.
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking("p1"), True, 100.0)
+    w.observe("speaking", _speaking("p1", levels={"speaking": 0.4}), True, 101.0)
+    for t in (108.0, 110.0, 113.5, 120.0):
+        assert w.observe("speaking", _speaking("gap1"), True, t) is None
+    assert w.observe("speaking", _speaking("p2", levels={"speaking": 0.2}), True, 121.0) is None
+    for t in (128.0, 140.0):
+        assert w.observe("speaking", _speaking("gap2"), True, t) is None
 
 
 def test_level_watch_stays_quiet_when_a_level_came():
@@ -2031,9 +2046,29 @@ def test_level_watch_says_when_the_server_has_no_level_patch():
     assert msg and "pill_levels" in msg and "patch_voice_orb" in msg
 
 
+# Review 2026-12-07: the Orb appearance chosen is not the Orb on screen. A closed or
+# minimized pill shows no Orb, so there is nothing dead to warn about.
+@pytest.mark.parametrize("hide", ["closed", "minimized"])
+def test_gather_no_dead_orb_warning_when_the_orb_is_not_shown(ctx, monkeypatch, capsys, hide):
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    monkeypatch.setattr(st, "_status", lambda sock: _speaking("78"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # shown, but for the hide below
+    if hide == "closed":
+        st.set_pill_closed(True, ctx.base)
+    else:
+        st.save_ui({"minimized": True}, ctx.base)
+    clock = [500.0]
+    monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
+    for _ in range(4):
+        vp.gather(ctx)
+        clock[0] += vp.ORB_LEVEL_SILENCE_S
+    assert "no audio level" not in capsys.readouterr().err
+
+
 def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
     monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
     monkeypatch.setattr(st, "_status", lambda sock: _speaking("77"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # a live chat: the pill is shown
     clock = [500.0]
     monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
     assert vp.gather(ctx)["phase"] == "speaking"

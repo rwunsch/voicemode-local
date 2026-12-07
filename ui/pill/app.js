@@ -17,6 +17,7 @@
   var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
 
   function send(obj) {
+    anotherAnswer = M.anotherAnswerAfterSend(anotherAnswer, obj);   // a new Another voice: the old answer is moot
     try { if (window.pillTransport) window.pillTransport.send(JSON.stringify(obj)); } catch (e) { /* no transport */ }
   }
   function saveUi(patch) {
@@ -165,7 +166,7 @@
     $("preview").disabled = !pv.enabled || !$("voice").value;
     $("preview").title = pv.title;
     $("preview").setAttribute("aria-busy", String(pv.pending));
-    $("previewStatus").textContent = pv.text || M.anotherVoiceText(anotherAnswer, Date.now());
+    $("previewStatus").textContent = pv.text || M.anotherVoiceText(anotherAnswer, Date.now(), M.anotherVoiceFloor(snapshot));
     $("bargeRow").style.display = vm.barge.visible ? "" : "none";
     var bs = M.bargeShown(vm.barge.on, bargePending, Date.now());
     bargePending = bs.keep;
@@ -206,7 +207,7 @@
     if (kind === "restore") { saveUi({ minimized: false }); return; } // the tray icon was clicked
     if (kind === "quit") { quitPill(); return; }                       // "Quit pill" in the tray menu
     if (kind === "dropped") { lastSeen = null; render(); return; }    // backend restarting: say so now
-    if (kind === "another_voice") { anotherAnswer = Object.assign({ at: Date.now() }, s.window); render(); return; }
+    if (kind === "another_voice") { anotherAnswer = Object.assign({ at: Date.now(), floor: M.anotherVoiceFloor(snapshot) }, s.window); render(); return; }
     if (kind === "preview") { previewAnswer = Object.assign({ at: Date.now() }, s.window); render(); return; }
     if (kind === "window") return;
     var wasStale = lastSeen === null || Date.now() - lastSeen > M.STALE_MS;
