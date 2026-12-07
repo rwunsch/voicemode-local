@@ -376,7 +376,7 @@ on `127.0.0.1` only, on the first free port of **28900-28919**, or `VOICEMODE_NA
 first. That range avoids 8880-8882, 2022, 9000, FELIX's 18880-18899 and 12022-12041, and our TTS
 and STT ranges. voice-mode gets `VOICEMODE_TTS_BASE_URLS` with Kokoro first, then Piper: each voice
 goes to the first server that has it. A Piper that does not start is said once
-(`Piper TTS did not start (see run\piper.log); speech uses Kokoro only.`) and the launch goes on with
+(`Piper TTS did not start (see run\output\piper-<time>.log); speech uses Kokoro only.`) and the launch goes on with
 Kokoro alone.
 
 **Setup.** Setup downloads the four Piper files (pinned in `dependencies.json` with size and
@@ -533,3 +533,20 @@ VML_MODEL_SOURCE='C:\path\to\<sha256>\<file> folder' VM_SRC=<pristine 9.2.0> \
   260-character one. Setup checks both.
 - The settings resolver reads `~/.voicemode/voicemode.env`, the user's own. The tests point
   HOME and USERPROFILE at a temp folder.
+
+## Service output files and "runs on"
+
+Each start of a speech program (TTS, STT, Piper) writes to its own new file,
+`<root>\run\output\<kind>-<time>.log` (`vml_supervisor/output.py`). Only that program writes there.
+The last 3 files per kind are kept. `state.json`'s `log` names the running program's file. Old
+`run\stt.log`, `tts.log` and `piper.log` are no longer written; they are left in place and can be deleted.
+
+`status` says where speech recognition and speech run: the graphics card, the processor, or unknown
+(`vml_supervisor/devices.py`). Whisper: its own backend line in this start's file. Kokoro: the
+provider in `/health`, which is set from the first answer, because the model loads before the server
+listens. Anything else is unknown, never a guess. The setup GPU check uses the same reader.
+
+When a whisper pin in `dependencies.json` changes, `tests/test_supervisor_devices.py` fails until the
+real check is run again: on Windows with an NVIDIA card,
+`pytest tests/test_voicemode_native_windows.py -k gpu_check` (it runs both builds, and the CUDA build
+with `--no-gpu`). Then record the new hashes in `devices.WHISPER_LINES_CHECKED`.
