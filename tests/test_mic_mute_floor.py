@@ -116,6 +116,32 @@ DRIVER = textwrap.dedent("""
             stop["on"] = True
             out["result"] = await task
             out["reacquired"] = c._acquired
+        elif case in ("voice_off", "voice_off_then_unmute", "voice_off_waiting_for_floor"):
+            # The pill's Voice off for a session that gave its floor away: not the holder, so
+            # voice_pill.py writes the stop file (request_stop) instead of the control socket.
+            import os
+            task = asyncio.ensure_future(st.wait_for_mic(until=lambda: False, poll=0.02, base=base,
+                                                         timeout=30, floor_timeout=10, interval=0.02))
+            await until_released(task)
+            b = None
+            if case == "voice_off_waiting_for_floor":
+                b = run_other(2.0)                   # another session speaks; we queue after unmute
+                b.stdout.readline()
+                st.set_mic_muted(False, base)
+                await asyncio.sleep(0.2)
+            t0 = time.monotonic()
+            st.request_stop(os.getpid(), base)
+            if case == "voice_off_then_unmute":
+                st.set_mic_muted(False, base)       # unmuted before the wait looks again
+            try:
+                out["result"] = await asyncio.wait_for(task, 3)
+            except asyncio.TimeoutError:
+                out["result"] = "still waiting"
+            out["seconds"] = round(time.monotonic() - t0, 2)
+            out["reacquired"] = c._acquired
+            out["stop_left"] = st.stop_requested(os.getpid(), base)
+            if b is not None:
+                b.wait()
         elif case == "pause_keeps_the_floor":
             import os
             st.set_paused(True, os.getpid(), base)
@@ -182,6 +208,17 @@ def test_a_floor_that_does_not_come_back_ends_the_turn_and_says_so(world):
 def test_a_stop_while_muted_ends_the_wait_without_taking_the_floor_back(world):
     out = _run(world, "stop")
     assert out["result"] == "stopped" and out["reacquired"] is False
+
+
+@pytest.mark.parametrize("case", ["voice_off", "voice_off_then_unmute", "voice_off_waiting_for_floor"])
+def test_voice_off_while_muted_ends_the_wait_and_unmute_does_not_resume_it(world, case):
+    """Talos on FELIX #2219: the muted wait gave its conch away, so the pill's Voice off came as
+    the stop file, which only enter() read: the turn waited until unmute (then listened despite
+    the stop) or 300 s. The stop is consumed, so it does not cancel the next turn as well."""
+    out = _run(world, case)
+    assert out["result"] == "voice_off", out
+    assert out["seconds"] < 1.0
+    assert out["reacquired"] is False and out["stop_left"] is False
 
 
 def test_pause_keeps_the_floor_as_before(world):
@@ -269,20 +306,21 @@ def test_converse_hands_its_conch_to_the_mute_wait(tree):
     assert converse.count("voice_pill_state.set_turn_conch(") == 1
 
 
-@pytest.mark.parametrize("why", ["timeout", "no_floor"])
+@pytest.mark.parametrize("why", ["timeout", "no_floor", "voice_off"])
 def test_a_mute_that_ends_the_wait_ends_the_turn_with_its_note(tree, why):
     spec = importlib.util.spec_from_file_location("vml_mute_control", tree / "control_channel.py")
     control = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(control)
     state = control.ControlState()
-    note = {"timeout": "Microphone muted in the voice pill.", "no_floor": "floor note"}[why]
+    note = {"timeout": "Microphone muted in the voice pill.", "no_floor": "floor note",
+            "voice_off": "Microphone muted in the voice pill."}[why]
 
     async def wait_for_mic(until=None):
         return why
 
     fake = SimpleNamespace(wait_for_mic=wait_for_mic, wait_while_paused=wait_for_mic, is_paused=lambda: False,
-                           mic_mute_state=lambda: (why == "timeout", 1), mute_stop_note=lambda: note,
-                           mic_muted=lambda: why == "timeout")
+                           mic_mute_state=lambda: (why != "no_floor", 1), mute_stop_note=lambda: note,
+                           mic_muted=lambda: why != "no_floor")
     ns = {"asyncio": asyncio, "time": time, "threading": threading, "logger": logging.getLogger("t"),
           "voice_pill_state": fake, "ListenResult": lambda **kw: SimpleNamespace(**kw), "Dict": dict,
           "Optional": typing.Optional, "intent_sentence": control.intent_sentence}

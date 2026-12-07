@@ -695,9 +695,15 @@ async def _take_floor_back(conch, until, timeout, interval) -> bool:
 
 
 async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout=None,
-                       floor_timeout=None, interval=None) -> str:
+                       floor_timeout=None, interval=None, pid=None) -> str:
     """Wait until the mic may open: neither muted nor paused, or until() (a Stop) says stop.
-    Returns "open", "stopped", "timeout" (muted past mute_wait_timeout()) or "no_floor".
+    Returns "open", "stopped", "timeout" (muted past mute_wait_timeout()), "no_floor" or
+    "voice_off".
+
+    "voice_off": the pill's Voice off reached this session (pid, default this process) as the
+    stop file, which it writes when the session does not hold the conch, as a muted wait that gave
+    its floor away does not (Talos on FELIX #2219). The stop is consumed, and wins over an unmute
+    seen at the same time, so the stopped turn does not listen.
 
     While the listen waits only because of mute (muted, not paused), the turn's conch, if it
     holds one, is released with upstream's Conch.release (the next waiter is granted), so other
@@ -706,10 +712,15 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
     conch / timeout / floor_timeout / interval default to the turn's Conch and upstream's values."""
     conch = conch if conch is not None else _TURN_CONCH.get()
     timeout = mute_wait_timeout() if timeout is None else timeout
+    pid = os.getpid() if pid is None else pid
     released, muted_since, result = False, None, "open"
     while True:
         if until():
             result = "stopped"
+            break
+        if take_stop(pid, base):
+            logger.info("mic mute: Voice off while the mic was muted; ending the turn")
+            result = "voice_off"
             break
         muted, paused = mic_muted(base), is_paused(base)
         if not (muted or paused):
@@ -732,8 +743,14 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
         await asyncio.sleep(poll)
     if released and result == "open":
         back = await _take_floor_back(
-            conch, until, floor_wait_timeout() if floor_timeout is None else floor_timeout,
+            conch, lambda: until() or stop_requested(pid, base),
+            floor_wait_timeout() if floor_timeout is None else floor_timeout,
             _upstream_number("CONCH_CHECK_INTERVAL", 0.5) if interval is None else interval)
+        if take_stop(pid, base):   # Voice off while it waited for the floor (back or not)
+            if back:
+                conch.release(hold=False)
+            logger.info("mic mute: Voice off while the floor was taken back; ending the turn")
+            return "voice_off"
         if not back:
             result = "stopped" if until() else "no_floor"
             if result == "no_floor":

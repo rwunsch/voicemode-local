@@ -9,8 +9,10 @@ Idempotent by MARKER; on anchor drift it writes nothing and exits 1.
 A muted listen gives up the voice floor (Robert, 2026-11-29): converse hands its turn's Conch to
 voice_pill_state.set_turn_conch; wait_for_mic releases it while the listen waits only because of
 mute and takes it back through upstream's queue before listening. A mute past upstream's pause
-bound (VOICEMODE_CONTROL_PAUSE_TIMEOUT), or a floor that does not come back within
-VOICEMODE_CONCH_TIMEOUT, ends the turn as a control stop with mute_stop_note()'s note.
+bound (VOICEMODE_CONTROL_PAUSE_TIMEOUT), a floor that does not come back within
+VOICEMODE_CONCH_TIMEOUT, or the pill's Voice off (its stop file: the muted wait holds no conch, so
+the pill cannot use the control socket; Talos on FELIX #2219) ends the turn as a control stop with
+mute_stop_note()'s note.
 """
 import sys
 from pathlib import Path
@@ -75,7 +77,7 @@ EDITS = [
      "    # voice floor goes to the other sessions and comes back before listening; a mute past\n"
      "    # upstream's pause bound, or a floor that does not come back, ends the turn (stop).\n"
      "    if await voice_pill_state.wait_for_mic(until=lambda: control_state.snapshot().is_stopped) in (\n"
-     '            "timeout", "no_floor"):\n'
+     '            "timeout", "no_floor", "voice_off"):\n'
      '        control_state.request_stop(message="voicemode-local mic mute")\n'
      "    if control_state.snapshot().is_stopped:\n" + STOP +
      "    capture_mute_state = voice_pill_state.mic_mute_state()\n"),
