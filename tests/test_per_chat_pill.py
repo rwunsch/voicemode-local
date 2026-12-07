@@ -476,3 +476,63 @@ def test_a_voice_passed_later_beats_the_random_one(per_chat, two):
     first = _turn(ctx, b, "second", None)              # the second: a random voice
     own = next(v for v in ("am_echo", "af_bella", "am_adam") if v != first)   # never the random one
     assert _turn(ctx, b, "second", own) == own
+
+
+# -- Another voice for a chat that passes its own voice (live try 2026-12-05, n=1) -------------
+# Session 2413621 passed dm_martin itself (own_voice). Five Another voice clicks each wrote an
+# override (p_de_thorsten_emotional), but marked assigned="random", which _choice() ignores for
+# a chat with its own voice: the floor kept dm_martin and the click did nothing visible.
+
+def _own_voice_floor(ctx, voice="dm_martin"):
+    st.register_session(PID, "orb-dictate", voice, ctx.base, own=voice)
+    st.mark_stopped(PID, True, ctx.base)                       # voice was off in that chat
+    st._write_json(ctx.base / "last_floor.json", {"pid": PID, "label": "orb-dictate"})
+
+
+def test_another_voice_changes_a_chat_that_passes_its_own_voice(ctx, other, monkeypatch):
+    german = {"German": ["dm_martin", "p_de_thorsten", "p_de_eva", "p_de_kerstin"]}
+    monkeypatch.setattr(vp, "voices_by_language", lambda home=None, wait=True: {k: list(v) for k, v in german.items()})
+    _own_voice_floor(ctx)
+    st.register_session(other, "immobilien", "p_de_thorsten", ctx.base, own="p_de_thorsten")
+    pid = vp.gather(ctx)["floor"]["pid"]                        # what the Orb page sends with it
+    assert vp.handle_command({"cmd": "random_voice", "pid": pid}, ctx) is None
+    after = vp.gather(ctx)["floor"]["voice"]
+    assert after in ("p_de_eva", "p_de_kerstin")
+    assert st.effective_voice(PID, "dm_martin", ctx.base) == after   # and the chat speaks it
+
+
+def test_another_voice_that_changes_nothing_says_so(ctx, monkeypatch):
+    monkeypatch.setattr(vp, "voices_by_language", lambda home=None, wait=True: {"German": ["dm_martin"]})
+    _own_voice_floor(ctx)
+    reply = vp.handle_command({"cmd": "random_voice", "pid": PID}, ctx)
+    assert reply["window"]["another_voice"] == "none"
+    assert "German" in reply["window"]["detail"]
+
+
+def test_another_voice_before_the_voice_list_is_known_says_so(ctx, monkeypatch):
+    monkeypatch.setattr(vp, "voices_by_language", lambda home=None, wait=True: {})
+    _own_voice_floor(ctx)
+    reply = vp.handle_command({"cmd": "random_voice", "pid": PID}, ctx)
+    assert reply["window"]["another_voice"] == "none"
+
+
+def test_another_voice_aimed_elsewhere_says_so(ctx, other):
+    _floor(ctx)
+    reply = vp.handle_command({"cmd": "random_voice", "pid": other}, ctx)
+    assert reply["window"]["another_voice"] == "none"
+    assert reply["window"]["detail"] == "the speaking chat changed; try again"
+
+
+# Review 2026-12-07: every refusal said "the speaking chat changed", also with no floor at all
+# or a pid that is not a number. Each case gets its own reason.
+def test_another_voice_aimed_with_no_floor_says_there_is_no_chat(ctx):
+    reply = vp.handle_command({"cmd": "random_voice", "pid": PID}, ctx)
+    assert reply["window"] == {"another_voice": "none", "detail": "no chat to change"}
+
+
+def test_another_voice_with_a_pid_that_is_not_a_number_says_so(ctx):
+    _floor(ctx)
+    for bad in ("123", None, 1.5, True):
+        reply = vp.handle_command({"cmd": "random_voice", "pid": bad}, ctx)
+        assert reply["window"]["another_voice"] == "none"
+        assert reply["window"]["detail"] == "the page named no chat; try again", bad

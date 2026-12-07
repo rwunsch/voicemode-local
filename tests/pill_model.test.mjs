@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import model from "../ui/pill/model.js";
 const { viewModel, VOICES, GERMAN_VOICES, LANGUAGES, nextHidden } = model;
+const UI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui", "pill");
 
 const snap = (o = {}) => ({
   visible: true, phase: "speaking", floor: { pid: 1, label: "a" },
@@ -436,13 +440,14 @@ test("app.js aims set_voice and set_language at the session the menu showed", as
   assert.match(voice, /M\.aimedAt\(\{ cmd: "set_voice", voice: this\.value \}, floorPid\)/);
 });
 
-// Review 2026-11-30: the buttons (Voice off, Done, Pause ...) name the session they showed too,
-// so a late Voice off or Done never hits the next chat.
+// Review 2026-11-30: Voice off and Done name the session they showed too, so a late Voice off
+// or Done never hits the next chat. The buttons go through commandFor (from the Orb), which adds
+// the floor pid to stop and done and the asked-for state to Mute.
 test("app.js aims the button clicks at the session the page showed", async () => {
   const { readFile } = await import("node:fs/promises");
   const app = await readFile(new URL("../ui/pill/app.js", import.meta.url), "utf8");
   const press = app.split("function press(which) {", 2)[1].split("\n  }\n", 1)[0];
-  assert.match(press, /send\(M\.aimedAt\(\{ cmd: b\.cmd \}, floorPid\)\)/, press);
+  assert.match(press, /send\(M\.commandFor\(b\.cmd, snapshot, b\)\)/, press);
 });
 
 // -- 2026-11-17, a tester's feedback (n=1): controls easy to find, a coloured indicator of who
@@ -636,16 +641,31 @@ test("keyboard hint says voice off, not stop", () => {
   assert.equal(mac[1].text, "voice off");
 });
 
-// Robert 2026-11-27 (1a): Pause stays reachable while you talk, in the panel only: it closes
-// the mic and throws away what was said (a phone call, someone walking in), voice stays on.
-test("listening: the panel offers Pause mic; other phases do not", () => {
-  const m = viewModel(snap({ phase: "listening" }), 0, 0).mic;
-  assert.deepEqual([m.visible, m.cmd, m.text, m.enabled], [true, "pause", "Pause mic", true]);
-  assert.match(m.hint, /discard|throw/i);
-  for (const phase of ["speaking", "paused", "working", "stopped"]) {
-    assert.equal(viewModel(snap({ phase }), 0, 0).mic.visible, false, phase);
+// Robert's review (2026-11-29): "keep Pause and one clearly named Mute". The classic panel's
+// mic button is the Orb's Mute, under the same words and the same command: it replaced Pause
+// mic (2026-11-27), so each meaning has one name in both looks. Mute also discards what the
+// mic caught across the toggle (patch_mic_mute.py), which is what Pause mic was for.
+test("the panel's mic button is the Orb's Mute: Mute mic / Unmute mic, set_mic_muted", () => {
+  for (const phase of ["listening", "speaking", "holding", "paused", "working", "idle", "stopped"]) {
+    const m = viewModel(snap({ phase, mic_muted: false }), 0, 0).mic;
+    assert.deepEqual([m.visible, m.kind, m.cmd, m.text, m.on, m.enabled],
+      [true, "mute", "set_mic_muted", "Mute mic", true, true], phase);
   }
+  const u = viewModel(snap({ phase: "mic-muted", mic_muted: true }), 0, 0).mic;
+  assert.deepEqual([u.visible, u.kind, u.text, u.on, u.pressed], [true, "unmute", "Unmute mic", false, true]);
+  assert.equal(viewModel(snap({ phase: "listening", mic_muted: undefined }), 0, 0).mic.enabled, false);  // no mute in the backend
   assert.equal(viewModel(null, null, 5).mic.visible, false);
+  assert.deepEqual(model.commandFor("set_mic_muted", snap(), u), { cmd: "set_mic_muted", on: false });
+  assert.deepEqual(model.commandFor("set_mic_muted", snap(), { on: true }), { cmd: "set_mic_muted", on: true });
+});
+
+test("no Pause mic is left in the classic pill; its button shows the model's words", () => {
+  const read = (f) => fs.readFileSync(path.join(UI, f), "utf8");
+  for (const f of ["index.html", "model.js", "app.js", "pill.css"]) {
+    assert.doesNotMatch(read(f), /Pause mic|pausemic/i, f);
+  }
+  assert.match(read("index.html"), /<span id="ctlMicText">Mute mic<\/span>/);
+  assert.match(read("app.js"), /\$\("ctlMicText"\)\.textContent = /);
 });
 
 // Robert 2026-11-27 (1b): the close button shrinks the pill to the tray / menu bar while a
@@ -677,4 +697,48 @@ test("Quit is asked again until a snapshot shows the close was written", () => {
   assert.deepEqual(model.quitStep(false, true), { quitting: false, resend: false });
   assert.deepEqual(model.quitStep(true, true), { quitting: true, resend: true });
   assert.deepEqual(model.quitStep(true, false), { quitting: false, resend: false });
+});
+
+// Orb live try 2026-12-05: Another voice that changed nothing was a silent no-op. The backend
+// now answers {"window":{"another_voice":"none","detail":...}}; the page shows it for a while
+// in the voice settings' status line (the preview's, which the Orb mirrors).
+test("Another voice that changed nothing is shown, then clears", () => {
+  const { incomingKind, anotherVoiceText, PREVIEW_SHOW_MS } = model;
+  const reply = { window: { another_voice: "none", detail: "no other free German voice; still dm_martin" } };
+  assert.equal(incomingKind(reply), "another_voice");
+  const answer = { at: 1000, ...reply.window };
+  assert.equal(anotherVoiceText(answer, 1000), "No other voice: no other free German voice; still dm_martin");
+  assert.equal(anotherVoiceText(answer, 1000 + PREVIEW_SHOW_MS), "");
+  assert.equal(anotherVoiceText(null, 1000), "");
+  assert.equal(incomingKind({ window: { preview: "done" } }), "preview");
+});
+
+// Review 2026-12-07: the line expired only by time, so it outlived a later click that did
+// change the voice. It goes when the floor's voice (or the floor) changes, and when a new
+// Another voice is sent.
+test("a stale No other voice line clears when the floor voice changes or a new click is sent", () => {
+  const { anotherVoiceText, anotherVoiceFloor, anotherAnswerAfterSend } = model;
+  const snap = { floor: { pid: 41, voice: "dm_martin" } };
+  const answer = { at: 1000, another_voice: "none", detail: "none free", floor: anotherVoiceFloor(snap) };
+  assert.deepEqual(anotherVoiceFloor(snap), { pid: 41, voice: "dm_martin" });
+  assert.deepEqual(anotherVoiceFloor(null), { pid: null, voice: null });
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor(snap)), "No other voice: none free");
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor({ floor: { pid: 41, voice: "p_de_thorsten" } })), "");
+  assert.equal(anotherVoiceText(answer, 1001, anotherVoiceFloor({ floor: { pid: 42, voice: "dm_martin" } })), "");
+  assert.equal(anotherAnswerAfterSend(answer, { cmd: "random_voice", pid: 41 }), null);
+  assert.equal(anotherAnswerAfterSend(answer, { cmd: "set_beeps", on: true }), answer);
+  assert.equal(anotherAnswerAfterSend(answer, { window: { log: "x" } }), answer);
+});
+
+test("the page keys the Another voice answer to the floor and clears it on a new click", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  assert.match(app, /anotherAnswerAfterSend\(anotherAnswer, obj\)/);
+  assert.match(app, /floor: M\.anotherVoiceFloor\(snapshot\)/);
+  assert.match(app, /anotherVoiceText\(anotherAnswer, Date\.now\(\), M\.anotherVoiceFloor\(snapshot\)\)/);
+});
+
+test("the page shows the Another voice answer in the status line", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  assert.match(app, /kind === "another_voice"/);
+  assert.match(app, /anotherVoiceText\(/);
 });

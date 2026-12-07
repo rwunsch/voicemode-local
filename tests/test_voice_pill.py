@@ -302,7 +302,9 @@ def test_snapshot_shape_and_json_serialisable():
     assert json.loads(json.dumps(s)) == s
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
-                      "voices_by_language", "still_listening", "voice_per_chat", "voice_choices"}
+                      "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
+                      "still_listening", "voice_per_chat", "voice_choices"}
+    assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
     assert s["barge"] == {"enabled": True, "available": False, "count": 2}
@@ -1765,6 +1767,94 @@ def test_the_preview_does_its_network_io_off_the_command_thread(ctx, monkeypatch
     assert names == ["voice-pill-preview"]
 
 
+def test_orb_snapshot_uses_only_the_current_audio_direction():
+    status = {"speaking": True, "pill_playback_id": "125",
+              "pill_levels": {"speaking": .4, "listening": .9}}
+    args = (status, [], {"waiters": []})
+    assert vp.build_snapshot(*args)["audio_level"] == .4
+    assert vp.build_snapshot(*args)["playback_id"] == "125"
+    assert vp.build_snapshot(*args, paused=True)["audio_level"] is None
+    assert vp.build_snapshot(*args, paused=True)["playback_id"] is None
+    status["pill_levels"]["speaking"] = float("nan")
+    assert vp.build_snapshot(*args)["audio_level"] is None
+    assert vp.build_snapshot({"speaking": True}, [], {})["playback_id"] is None
+
+
+def test_orb_click_sends_only_a_playback_scoped_interrupt(monkeypatch, tmp_path):
+    sent = []
+    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append((cmd, kw)))
+    ctx = vp.Context(base=tmp_path, sock=tmp_path / "control.sock")
+    for bad in (None, 123, "invalid", "9" * 33):
+        vp.handle_command({"cmd": "interrupt_playback", "playback_id": bad}, ctx)
+    vp.handle_command({"cmd": "interrupt_playback", "playback_id": "123"}, ctx)
+    assert sent == [("pill_interrupt", {"message": "123"})]
+
+
+def test_mute_command_leaves_speaker_and_playback_untouched(ctx, monkeypatch):
+    monkeypatch.setattr(st, "send_control", lambda *a, **k: pytest.fail("mute is not a playback command"))
+    vp.handle_command({"cmd": "set_mic_muted", "on": "yes"}, ctx)
+    assert not st.mic_muted(ctx.base)
+    vp.handle_command({"cmd": "set_mic_muted", "on": True}, ctx)
+    assert st.mic_muted(ctx.base)
+    status = {"speaking": True, "pill_playback_id": "140", "pill_levels": {"speaking": .35}}
+    speaking = vp.build_snapshot(status, [], {}, mic_muted=True)
+    assert (speaking["mic_muted"], speaking["phase"], speaking["audio_level"]) == (True, "speaking", .35)
+    hearing = vp.build_snapshot({"listening": True, "pill_levels": {"listening": .7}}, [], {}, mic_muted=True)
+    assert (hearing["phase"], hearing["audio_level"]) == ("mic-muted", None)
+    vp.handle_command({"cmd": "set_mic_muted", "on": False}, ctx)
+    assert not st.mic_muted(ctx.base)
+
+
+def _floor_session(ctx, monkeypatch):
+    p = os.getpid()
+    st.register_session(p, "current", None, ctx.base)
+    conch = {"holder": {"pid": p, "label": "current"}}
+    monkeypatch.setattr(vp, "read_conch", lambda home: conch)
+    sent = []
+    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append(cmd) or True)
+    return p, conch, sent
+
+
+# Robert's review of PR #8 (2026-11-28): one Voice off, with Voice off's behaviour. The Orb's
+# End voice (which also hid the pill until the next turn) is gone.
+def test_end_voice_is_gone_and_does_nothing(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "end_voice", "pid": p}, ctx)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    assert "hide_after_end" not in st.live_sessions(ctx.base)[0]
+
+
+def test_a_late_voice_off_never_hits_the_next_session(ctx, monkeypatch):
+    """A Voice off carries the floor pid the page saw; one aimed at another session is dropped."""
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop", "pid": p + 1}, ctx)
+    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
+    vp.handle_command({"cmd": "stop", "pid": "x"}, ctx)          # not a pid: dropped too
+    assert sent == []
+    vp.handle_command({"cmd": "stop", "pid": p}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+    # Voice off keeps the pill on screen (it shows "Voice off: continuing in text").
+    assert vp.build_snapshot({}, st.live_sessions(ctx.base), conch)["visible"]
+
+
+def test_a_voice_off_without_a_pid_still_works(ctx, monkeypatch):
+    """An older page (or FELIX's) sends {"cmd": "stop"} alone: unchanged."""
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    vp.handle_command({"cmd": "stop"}, ctx)
+    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+
+
+def test_a_late_done_never_hits_the_next_session(ctx, monkeypatch):
+    p, conch, sent = _floor_session(ctx, monkeypatch)
+    done = []
+    monkeypatch.setattr(st, "request_done", lambda sock: done.append(sock) or True)
+    vp.handle_command({"cmd": "done", "pid": p + 1}, ctx)
+    assert done == [] and sent == []
+    vp.handle_command({"cmd": "done", "pid": p}, ctx)
+    vp.handle_command({"cmd": "done"}, ctx)                       # older page: unchanged
+    assert len(done) == 2
+
+
 # FELIX #2095 (2026-11-27): the voice server's loop was stuck for minutes while its control
 # socket (a thread) kept answering "speaking", so the pill showed Speaking with no audio.
 # The status reply now carries loop_lag_s (patch_audio_deadline).
@@ -1844,41 +1934,147 @@ def test_still_listening_setting(monkeypatch, tmp_path):
     assert vp.still_after(tmp_path) == 0.0
 
 
-# Review 2026-11-30 (Robert: yes): a Voice off or Done carries the floor pid the classic page
-# showed; one landing after the floor moved to another chat is dropped. Without a pid (an older
-# page, FELIX's own) it acts as before.
-def _floor_session(ctx, monkeypatch):
-    p = os.getpid()
-    st.register_session(p, "current", None, ctx.base)
-    conch = {"holder": {"pid": p, "label": "current"}}
-    monkeypatch.setattr(vp, "read_conch", lambda home: conch)
-    sent = []
-    monkeypatch.setattr(st, "send_control", lambda path, cmd, **kw: sent.append(cmd) or True)
-    return p, conch, sent
+# Robert, 2026-11-29: both appearances stay; the classic pill is the default and the Orb is
+# opt-in (owner's decision, review 2026-12-04); a switch in each UI's
+# settings changes it live and is kept with the pill's other UI state (save_ui). A valid
+# VOICEMODE_PILL_APPEARANCE wins over that choice and locks the switch (FELIX pins classic).
+@pytest.mark.parametrize("setting,ui,expected", [
+    (None, {}, ("classic", False)),
+    ("", {}, ("classic", False)),
+    ("", {"appearance": "classic"}, ("classic", False)),
+    ("", {"appearance": "orb"}, ("orb", False)),
+    ("", {"appearance": "rainbow"}, ("classic", False)),
+    ("classic", {"appearance": "orb"}, ("classic", True)),
+    (" ORB ", {"appearance": "classic"}, ("orb", True)),
+    ("rainbow", {"appearance": "classic"}, ("classic", False)),   # not a value: as if unset
+    ("", None, ("classic", False)),
+])
+def test_appearance_precedence(setting, ui, expected):
+    value, locked = expected
+    assert vp.appearance(setting, ui) == {"value": value, "locked": locked}
 
 
-def test_a_late_voice_off_never_hits_the_next_session(ctx, monkeypatch):
-    p, conch, sent = _floor_session(ctx, monkeypatch)
-    vp.handle_command({"cmd": "stop", "pid": p + 1}, ctx)
-    assert sent == [] and not st.live_sessions(ctx.base)[0]["stopped"]
-    vp.handle_command({"cmd": "stop", "pid": "x"}, ctx)          # not a pid: dropped too
-    assert sent == []
-    vp.handle_command({"cmd": "stop", "pid": p}, ctx)
-    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+def test_snapshot_carries_the_appearance_and_the_orb_flag():
+    s = vp.build_snapshot({}, [], {})
+    assert s["appearance"] == {"value": "classic", "locked": False} and s["orb"] is False
+    s = vp.build_snapshot({}, [], {}, appearance={"value": "classic", "locked": True})
+    assert s["appearance"] == {"value": "classic", "locked": True} and s["orb"] is False
+    s = vp.build_snapshot({}, [], {}, appearance={"value": "orb", "locked": False})
+    assert s["appearance"] == {"value": "orb", "locked": False} and s["orb"] is True
 
 
-def test_a_voice_off_without_a_pid_still_works(ctx, monkeypatch):
-    p, conch, sent = _floor_session(ctx, monkeypatch)
-    vp.handle_command({"cmd": "stop"}, ctx)
-    assert sent == ["stop"] and st.live_sessions(ctx.base)[0]["stopped"]
+def test_gather_reads_the_setting_and_the_saved_choice(ctx, monkeypatch):
+    monkeypatch.delenv("VOICEMODE_PILL_APPEARANCE", raising=False)
+    st.save_ui({"appearance": "classic"}, ctx.base)
+    assert vp.pill_appearance(ctx) == {"value": "classic", "locked": False}
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    assert vp.pill_appearance(ctx) == {"value": "orb", "locked": True}
 
 
-def test_a_late_done_never_hits_the_next_session(ctx, monkeypatch):
-    p, conch, sent = _floor_session(ctx, monkeypatch)
-    done = []
-    monkeypatch.setattr(st, "request_done", lambda sock: done.append(sock) or True)
-    vp.handle_command({"cmd": "done", "pid": p + 1}, ctx)
-    assert done == [] and sent == []
-    vp.handle_command({"cmd": "done", "pid": p}, ctx)
-    vp.handle_command({"cmd": "done"}, ctx)                       # older page: unchanged
-    assert len(done) == 2
+# A silent dead Orb (review 2026-12-04): speaking with no audio_level for ORB_LEVEL_SILENCE_S
+# logs one warning per process naming the likely causes. Never any conversation text.
+def _speaking(pid="11", levels=None, with_levels=True):
+    s = {"speaking": True, "state": "running", "pill_playback_id": pid}
+    if with_levels:
+        s["pill_levels"] = levels or {}
+    return s
+
+
+def test_level_silence_constant_is_a_few_seconds():
+    assert vp.ORB_LEVEL_SILENCE_S == 3.0
+
+
+def test_level_watch_warns_once_per_playback_after_the_silence():
+    w = vp.LevelWatch()
+    assert w.observe("speaking", _speaking(), True, 100.0) is None
+    assert w.observe("speaking", _speaking(), True, 102.9) is None
+    msg = w.observe("speaking", _speaking(), True, 103.0)
+    assert msg and "11" in msg and "3 s" in msg
+    assert "patch_voice_orb" in msg and "restart" in msg.lower()
+    assert w.observe("speaking", _speaking(), True, 110.0) is None        # once per playback
+    assert w.observe("speaking", _speaking("12"), True, 111.0) is None
+    # A fixed install fault: one warning per backend process, not one per reply.
+    assert w.observe("speaking", _speaking("12"), True, 114.5) is None
+
+
+def test_level_watch_quiet_in_the_gap_between_parts_of_a_long_reply():
+    # tts_chunks keeps speaking on while it generates the next part, and each part gets a
+    # fresh playback id with no level yet. Once a level has been seen, the patch is applied
+    # and the server restarted, so a long generation gap is not the fault the warning names.
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking("p1"), True, 100.0)
+    w.observe("speaking", _speaking("p1", levels={"speaking": 0.4}), True, 101.0)
+    for t in (108.0, 110.0, 113.5, 120.0):
+        assert w.observe("speaking", _speaking("gap1"), True, t) is None
+    assert w.observe("speaking", _speaking("p2", levels={"speaking": 0.2}), True, 121.0) is None
+    for t in (128.0, 140.0):
+        assert w.observe("speaking", _speaking("gap2"), True, t) is None
+
+
+def test_level_watch_stays_quiet_when_a_level_came():
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    w.observe("speaking", _speaking(levels={"speaking": 0.0}), True, 101.0)
+    assert w.observe("speaking", _speaking(), True, 110.0) is None
+
+
+def test_level_watch_stays_quiet_for_classic_idle_and_short_replies():
+    w = vp.LevelWatch()
+    assert w.observe("speaking", _speaking(), False, 100.0) is None
+    assert w.observe("speaking", _speaking(), False, 110.0) is None     # classic: no Orb to die
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    assert w.observe("listening", {"listening": True}, True, 102.0) is None
+    assert w.observe("speaking", _speaking(), True, 104.0) is None      # the earlier speaking ended
+    assert w.observe("idle", {}, True, 120.0) is None
+
+
+def test_level_watch_returning_playback_is_not_warned_twice():
+    w = vp.LevelWatch()
+    w.observe("speaking", _speaking(), True, 100.0)
+    assert w.observe("speaking", _speaking(), True, 104.0) is not None
+    w.observe("paused", _speaking(), True, 105.0)
+    w.observe("speaking", _speaking(), True, 106.0)
+    assert w.observe("speaking", _speaking(), True, 110.0) is None
+
+
+def test_level_watch_says_when_the_server_has_no_level_patch():
+    w = vp.LevelWatch()
+    status = {"speaking": True, "state": "running"}                      # no pill_levels at all
+    w.observe("speaking", status, True, 100.0)
+    msg = w.observe("speaking", status, True, 103.5)
+    assert msg and "pill_levels" in msg and "patch_voice_orb" in msg
+
+
+# Review 2026-12-07: the Orb appearance chosen is not the Orb on screen. A closed or
+# minimized pill shows no Orb, so there is nothing dead to warn about.
+@pytest.mark.parametrize("hide", ["closed", "minimized"])
+def test_gather_no_dead_orb_warning_when_the_orb_is_not_shown(ctx, monkeypatch, capsys, hide):
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    monkeypatch.setattr(st, "_status", lambda sock: _speaking("78"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # shown, but for the hide below
+    if hide == "closed":
+        st.set_pill_closed(True, ctx.base)
+    else:
+        st.save_ui({"minimized": True}, ctx.base)
+    clock = [500.0]
+    monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
+    for _ in range(4):
+        vp.gather(ctx)
+        clock[0] += vp.ORB_LEVEL_SILENCE_S
+    assert "no audio level" not in capsys.readouterr().err
+
+
+def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
+    monkeypatch.setenv("VOICEMODE_PILL_APPEARANCE", "orb")
+    monkeypatch.setattr(st, "_status", lambda sock: _speaking("77"))
+    st.register_session(os.getpid(), "a", None, ctx.base)      # a live chat: the pill is shown
+    clock = [500.0]
+    monkeypatch.setattr(vp, "_monotonic", lambda: clock[0])
+    assert vp.gather(ctx)["phase"] == "speaking"
+    clock[0] += vp.ORB_LEVEL_SILENCE_S
+    vp.gather(ctx)
+    clock[0] += 5
+    vp.gather(ctx)
+    err = capsys.readouterr().err
+    assert err.count("no audio level") == 1 and "77" in err

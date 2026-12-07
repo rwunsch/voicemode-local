@@ -109,6 +109,7 @@ class Context:
         self.preview_thread = None
         self.preview_proc = None          # the child playing the sample, while it plays
         self.preview_cut = False          # the guard stopped it: a turn began
+        self.level_watch = LevelWatch()   # warns once per process if the Orb never gets a level
 
     base = property(lambda self: Path(self._base) if self._base else st.default_base(),
                     lambda self, v: setattr(self, "_base", v), doc="pill state dir")
@@ -411,11 +412,87 @@ def _stuck(status) -> bool:
 STILL_LISTENING_DEFAULT = 30.0
 
 
+# The pill's two looks (Robert, 2026-11-29): the classic pill by default, the Orb on request
+# (owner's decision, review 2026-12-04: the Orb is opt-in).
+APPEARANCES = ("orb", "classic")
+APPEARANCE_DEFAULT = {"value": "classic", "locked": False}
+
+
+def appearance(setting, ui) -> dict:
+    """Which look the pill shows. A valid VOICEMODE_PILL_APPEARANCE ("orb" or "classic") wins
+    and locks the switch in the pill's settings; anything else counts as unset. Then the
+    choice saved with the pill's UI state (save_ui's "appearance"), then the classic pill."""
+    pinned = (setting or "").strip().lower()
+    if pinned in APPEARANCES:
+        return {"value": pinned, "locked": True}
+    chosen = ui.get("appearance") if isinstance(ui, dict) else None
+    return {"value": chosen if chosen in APPEARANCES else APPEARANCE_DEFAULT["value"], "locked": False}
+
+
+def pill_appearance(ctx) -> dict:
+    return appearance(st.setting("VOICEMODE_PILL_APPEARANCE", "", ctx.home), st.load_ui(ctx.base))
+
+
+# A silent dead Orb (review 2026-12-04): while the Orb speaks, the server's status should carry
+# a speaking level (patch_voice_orb measures playback). None for this long means the Orb shows
+# the still and never moves. The causes named are fixed install faults (patch not applied,
+# server not restarted), so the pill backend logs it at most once per process, and never once
+# any speaking level has been seen: a long reply's parts are generated with speaking on and a
+# fresh playback id but no level yet (tts_chunks), which is not that fault (review 2026-12-07).
+ORB_LEVEL_SILENCE_S = 3.0
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+class LevelWatch:
+    """Watches speaking phases for audio levels. observe() returns the warning to log (at most
+    once per process, and only if no speaking level was ever seen) or None. It sees only the
+    phase, the playback id and whether a level came, never what is said."""
+
+    def __init__(self):
+        self.key = None          # the playback being watched (its id, else this speaking stretch)
+        self.since = None
+        self.done = False        # a level was seen, or the warning was given: never warn again
+
+    def observe(self, phase, status, orb, now):
+        if self.done:
+            return None
+        if phase != "speaking" or not orb:
+            self.key = None
+            return None
+        status = status if isinstance(status, dict) else {}
+        pid = status.get("pill_playback_id")
+        key = pid if isinstance(pid, str) and pid else (self.key or ("stretch", now))
+        if key != self.key:
+            self.key, self.since = key, now
+        levels = status.get("pill_levels")
+        level = levels.get("speaking") if isinstance(levels, dict) else None
+        if type(level) in (int, float) and 0 <= level <= 1:
+            self.done = True
+            return None
+        if now - self.since < ORB_LEVEL_SILENCE_S:
+            return None
+        self.done = True
+        name = key if isinstance(key, str) else "without an id"
+        if "pill_levels" not in status:
+            why = ("the voice server's status has no pill_levels at all, so its voice-mode "
+                   "install runs without patch_voice_orb")
+        else:
+            why = "the voice server reports pill_levels but no speaking level for this playback"
+        return (f"voice_pill: the Orb got no audio level for {ORB_LEVEL_SILENCE_S:g} s of speaking "
+                f"(playback {name}); it shows the still image instead of moving. {why}. Likely "
+                "causes: patch_voice_orb is not applied to the voice-mode install (run apply.sh), "
+                "or the MCP server was not restarted after apply (/mcp, reconnect voicemode).")
+
+
 def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=False,
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
-                   german=True, ptt_listener=None, german_list=None, voices=None,
-                   still_after_s=STILL_LISTENING_DEFAULT, now=None, voice_per_chat=True) -> dict:
+                   german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
+                   mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None,
+                   voice_per_chat=True) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -425,13 +502,16 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
         phase = "not_responding"
     elif paused:
         phase = "paused"
-    elif status.get("holding"):
+    elif status.get("holding") and not mic_muted:
         # The push-to-talk key is down (patch_ptt_instant's status field): the press
         # has cut the reply, so this outranks speaking and listening.
         phase = "holding"
     elif status.get("speaking"):
         phase = "speaking"
-    elif status.get("listening"):
+    elif mic_muted and (status.get("holding") or status.get("listening") or
+                        (is_holder and status.get("state") == "running")):
+        phase = "mic-muted"
+    elif status.get("listening") and not mic_muted:
         phase = "listening"
     elif floor and any(s["pid"] == floor["pid"] and s.get("stopped") for s in sessions):
         phase = "stopped"
@@ -475,7 +555,16 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
     choices = [{"id": v, "in_use_by": in_use.get(v)}
                for v in (voices or {}).get((floor or {}).get("language") or language, [])]
     platform = platform or detect_platform()
+    levels = status.get("pill_levels")
+    level = levels.get(phase) if isinstance(levels, dict) and phase in ("speaking", "listening") else None
+    if type(level) not in (int, float) or not 0 <= level <= 1:
+        level = None
+    playback_id = status.get("pill_playback_id") if phase == "speaking" else None
     return {"visible": visible, "phase": phase, "floor": floor, "sessions": rows,
+            "orb": (appearance or APPEARANCE_DEFAULT)["value"] == "orb",
+            "appearance": dict(appearance or APPEARANCE_DEFAULT),
+            "mic_muted": mic_muted, "audio_level": level,
+            "playback_id": playback_id if isinstance(playback_id, str) else None,
             "still_listening": bool(still),
             "voice": voice, "language": language,
             "barge": barge or {"enabled": False, "available": False, "count": 0},
@@ -587,9 +676,9 @@ def gather(ctx) -> dict:
     platform = detect_platform()
     status, paused = st._status(ctx.sock), st.is_paused(ctx.base)
     note_turn(ctx, status, paused, conch, sessions)
-    return build_snapshot(
+    snap = build_snapshot(
         status, sessions, conch, paused=paused,
-        ptt=ptt, closed=st.pill_closed(ctx.base),
+        ptt=ptt, closed=st.pill_closed(ctx.base), mic_muted=st.mic_muted(ctx.base),
         last_floor=_remember_floor(ctx, conch),
         # The choice in force, as the voice and the recognition language resolve it: without
         # an override, the remembered one (Talos on FELIX #1910). A turn whose caller voice of
@@ -600,7 +689,14 @@ def gather(ctx) -> dict:
         play={"label": play.label} if play else None, wake=wake_view(ctx), platform=platform,
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
+        appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
+    # The Orb on screen, not just chosen: a closed or minimized (dot) pill shows no Orb.
+    orb_shown = snap["orb"] and snap["visible"] and not (snap.get("ui") or {}).get("minimized")
+    warning = ctx.level_watch.observe(snap["phase"], status, orb_shown, _monotonic())
+    if warning:
+        print(warning, file=sys.stderr, flush=True)
+    return snap
 
 
 TURN_WRITE_S = 10.0
@@ -878,15 +974,31 @@ def _set_barge(ctx, on: bool) -> None:
             ctx.barge_thread.start()
 
 
-def _aimed_elsewhere(msg, ctx) -> bool:
-    """A pick or click names the floor pid the page saw ("pid"). True when it names another
-    session than the one holding the floor now: it was aimed before the floor moved. A message
-    without "pid" (an older page, FELIX's own) is never refused."""
+def _aimed_elsewhere_why(msg, ctx):
+    """A pick or click names the floor pid the page saw ("pid"). Why it must be refused, or None:
+    no floor now, a pid that is not a number, or another session than the one holding the floor
+    now (it was aimed before the floor moved). A message without "pid" (an older page, FELIX's
+    own) is never refused."""
     if "pid" not in msg:
-        return False
+        return None
     floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                       st._read_json(ctx.base / "last_floor.json"))
-    return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
+    if not floor:
+        return "no chat to change"
+    if type(msg["pid"]) is not int:
+        return "the page named no chat; try again"
+    if msg["pid"] != floor["pid"]:
+        return "the speaking chat changed; try again"
+    return None
+
+
+def _aimed_elsewhere(msg, ctx) -> bool:
+    return _aimed_elsewhere_why(msg, ctx) is not None
+
+
+def _another_voice_none(detail):
+    """The page's answer when Another voice changed nothing (shown under the voice settings)."""
+    return {"window": {"another_voice": "none", "detail": detail}}
 
 
 def handle_command(msg, ctx=None):
@@ -898,9 +1010,16 @@ def handle_command(msg, ctx=None):
     cmd = msg.get("cmd")
     if cmd == "interrupt":
         st.send_control(ctx.sock, "skip_forward")
+    elif cmd == "interrupt_playback":
+        # The server checks this playback ID under the state lock before cutting audio.
+        playback_id = msg.get("playback_id")
+        if isinstance(playback_id, str) and playback_id.isascii() and playback_id.isdecimal() and len(playback_id) <= 32:
+            st.send_control(ctx.sock, "pill_interrupt", message=playback_id)
+    elif cmd == "set_mic_muted" and type(msg.get("on")) is bool:
+        st.set_mic_muted(msg["on"], ctx.base)
     elif cmd == "done":
         if _aimed_elsewhere(msg, ctx):
-            return  # a late Done must not end the next session's turn (review 2026-11-30)
+            return  # a late Done must not end the next session's turn (PR #8 review)
         # The pill's Done (FELIX #2094): ends the user's turn and sends what was said
         # (skip_forward while recording). Only while the server is listening: skip_forward is
         # sticky, so a Done landing just after listening ended would skip the next reply.
@@ -919,10 +1038,10 @@ def handle_command(msg, ctx=None):
         st.set_paused(False, os.getpid(), ctx.base)
         st.send_control(ctx.sock, "resume")
     elif cmd == "stop":
-        if _aimed_elsewhere(msg, ctx):
-            return  # a late Voice off must not end the next session (review 2026-11-30)
         floor, is_holder = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                                   st._read_json(ctx.base / "last_floor.json"))
+        if "pid" in msg and (not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]):
+            return  # a late Voice off must not end the next session (PR #8 review)
         if floor:
             # A live socket belongs to the holder's turn; only a holder may be cut by it.
             st.mark_stopped(floor["pid"], True, ctx.base)  # first: the cut turn's result reads it
@@ -961,13 +1080,19 @@ def handle_command(msg, ctx=None):
                                        default if voice_language(default) == "English" else st.FALLBACK_VOICE)
             _set_override(ctx, floor, **change)
     elif cmd == "random_voice":
-        # Per chat: another random free voice of the floor's language; a no-op when none is free.
-        if _aimed_elsewhere(msg, ctx):
-            return
+        # Per chat: another random free voice of the floor's language. When nothing changes the
+        # page is told why (Orb live try 2026-12-05: the click was a silent no-op).
+        why = _aimed_elsewhere_why(msg, ctx)
+        if why:
+            return _another_voice_none(why)
         floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                           st._read_json(ctx.base / "last_floor.json"))
-        if floor:
-            st.reroll_voice(floor["pid"], ctx.base, ctx.home, pool=voices_by_language(ctx.home, wait=False))
+        if not floor:
+            return _another_voice_none("no chat to change")
+        if st.reroll_voice(floor["pid"], ctx.base, ctx.home,
+                           pool=voices_by_language(ctx.home, wait=False)) is None:
+            voice, language = st.session_voice(floor["pid"], ctx.base, ctx.home)
+            return _another_voice_none(f"no other free {language or ''} voice; still {voice}".replace("  ", " "))
     elif cmd in ("wake", "play"):   # "play" is the old name; keep it working
         if sw is not None:
             _play(ctx)

@@ -38,13 +38,14 @@
   var HINTS = { pause: "Pause: hold voice; the mic closes and the reply waits",
     resume: "Resume: continue the voice turn", done: "Done: send what you said now",
     voiceoff: "Voice off: continue in text", resumevoice: "Resume voice: listen to you again",
-    pausemic: "Pause mic: close the mic and discard what was said; voice stays on" };
+    mute: "Mute mic: keep the microphone closed; replies still play",
+    unmute: "Unmute mic: listen to you again" };
   function closeHint(platform) {
     return platform === "mac" ? "Minimize; click the dot to quit"
       : "Minimize; right-click the icon to quit";
   }
   var LABELS = { speaking: "Speaking", listening: "Listening", holding: "Holding\u2026", working: "Between turns",
-    idle: "Not in a voice turn", paused: "Paused",
+    idle: "Not in a voice turn", paused: "Paused", "mic-muted": "Waiting with microphone muted",
     stopped: "Voice off", disconnected: "Disconnected", not_responding: "Not responding" };
   // The status line's longer text where the short label would leave the user guessing.
   // FELIX #2107: the backend sets still_listening after N s of listening (VOICEMODE_PILL_STILL_LISTENING_S).
@@ -104,6 +105,81 @@
     return [{ keys: ["Ctrl", "Space"], text: "tap: voice off, hold: talk" }];
   }
 
+  // The classic pill's window shape from the saved UI state.
+  function presentation(ui) {
+    if (ui.minimized) return "dot";
+    return ui.docked ? (ui.tucked ? "tab" : ui.dockOpen ? "docked" : "rail") : ui.expanded ? "expanded" : "pill";
+  }
+
+  // Which look the page shows (Robert, 2026-11-29). The backend's appearance {value, locked}
+  // resolves VOICEMODE_PILL_APPEARANCE (wins when set, locked) and the saved choice; the
+  // page's own ui.appearance wins while not locked, so a switch shows at once. An older
+  // backend without the field: its orb flag; neither: classic.
+  var APPEARANCES = ["orb", "classic"];
+  function appearanceOf(snapshot, ui) {
+    var a = snapshot && snapshot.appearance;
+    var value = a && APPEARANCES.indexOf(a.value) >= 0 ? a.value : snapshot && snapshot.orb === true ? "orb" : "classic";
+    var locked = !!(a && a.locked && APPEARANCES.indexOf(a.value) >= 0);
+    var chosen = ui && ui.appearance;
+    if (!locked && a && APPEARANCES.indexOf(chosen) >= 0) value = chosen;
+    return { orb: value === "orb", value: value, locked: locked };
+  }
+
+  // The 500 ms click guard (v1.2.26) for any page: seen() each render with what a button
+  // means now, allows() at a click. First sight counts as a change, as in app.js setSpot.
+  function createGuard(ms) {
+    var wait = ms == null ? GUARD_MS : ms, kinds = {}, at = {};
+    return {
+      seen: function (which, kind, now) {
+        if (kinds[which] !== kind || !(which in kinds)) { kinds[which] = kind; at[which] = now; }
+      },
+      allows: function (which, now) { return !(which in at) || now - at[which] >= wait; },
+    };
+  }
+
+  function orbLevel(snapshot, phase, lastSeenMs, nowMs) {
+    var level = snapshot && snapshot.audio_level;
+    return (phase === "speaking" || phase === "listening") && lastSeenMs != null &&
+      nowMs - lastSeenMs <= 500 && Number.isFinite(level) && level >= 0 && level <= 1 ? level : null;
+  }
+
+  // Whether the Orb animates (app.js render; pure so node tests it, review 2026-12-04).
+  // The surface counts as shown when the backend says visible, the native window or the
+  // page is not hidden, and the page has not been dismissed.
+  function orbSurfaceVisible(visible, surfaceVisible, hidden) {
+    return !!(visible && surfaceVisible && !hidden);
+  }
+  // o: {orbEnabled, visible, surfaceVisible, hidden, mode, tone}.
+  function orbMotion(o) {
+    return !!(o.orbEnabled && orbSurfaceVisible(o.visible, o.surfaceVisible, o.hidden) &&
+      o.mode !== "dot" && o.mode !== "tab" && (o.tone === "speaking" || o.tone === "listening"));
+  }
+  // The approved still shows until this reply has produced audio, then the FELIX frames
+  // (felixFrames); a pause keeps them, anything else but speaking resets.
+  function felixStep(prev, orbEnabled, phase, playbackId, level) {
+    var playback = prev.playback, hasSignal = prev.hasSignal;
+    if (orbEnabled && phase === "speaking") {
+      if (playback !== playbackId) hasSignal = false;
+      playback = playbackId;
+      if (level > 0) hasSignal = true;
+    } else if (!orbEnabled || phase !== "paused") {
+      playback = null;
+      hasSignal = false;
+    }
+    return { playback: playback, hasSignal: hasSignal };
+  }
+  // The --level CSS value for an orbLevel result, and when the timer zeroes it (501 ms
+  // after the snapshot came, as orbLevel stops trusting it after 500).
+  function orbLevelCss(level) { return level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8); }
+  function levelResetMs(nowMs, lastSeenMs) { return Math.max(0, 501 - (nowMs - lastSeenMs)); }
+  // The surface after a signal: {native: v} from the wrapper's pillSurfaceVisible, or
+  // {documentHidden: h} from visibilitychange. The last signal wins either way.
+  function surfaceVisibleAfter(current, signal) {
+    if (signal && "native" in signal) return signal.native;
+    if (signal && "documentHidden" in signal) return !signal.documentHidden;
+    return current;
+  }
+
   function viewModel(snapshot, lastSeenMs, nowMs, extra) {
     var connected = !!snapshot && lastSeenMs != null && nowMs - lastSeenMs <= STALE_MS;
     var off = { enabled: false };
@@ -144,7 +220,8 @@
       base = german && language === "German" ? germanList : VOICES;
     }
     var voices = s.voice && base.indexOf(s.voice) < 0 ? base.concat([s.voice]) : base;
-    var inTurn = phase === "speaking" || phase === "listening" || phase === "holding" || phase === "paused";
+    var inTurn = phase === "speaking" || phase === "listening" || phase === "holding" ||
+      phase === "paused" || phase === "mic-muted";
     var wakeable = !!s.play && (phase === "idle" || phase === "working" || phase === "stopped");
     var floorOn = !!s.floor;
     var wakeTitle = "Wake " + (s.play && s.play.label || "the last session");
@@ -161,14 +238,15 @@
     var end = endShown ? button("voiceoff", "stop", "Voice off", STOP, floorOn) : HIDDEN;
     var wakeText = s.wake && s.wake.text ? s.wake.text : "";
     var interrupted = !!(extra && extra.interruptedUntil != null && nowMs < extra.interruptedUntil);
-    var mode = ui.minimized ? "dot" : ui.docked ? (ui.tucked ? "tab" : ui.dockOpen ? "docked" : "rail") : ui.expanded ? "expanded" : "pill";
+    var mode = presentation(ui);
     return {
       connected: true, phase: phase, inTurn: inTurn, label: LABELS[phase] || LABELS.idle, mode: mode,
       side: mode === "docked" || mode === "rail" || mode === "tab" ? (ui.side === "left" ? "left" : "right") : null,
       primary: primary,
       end: end,
-      // Panel only (Robert 2026-11-27): while you talk, Pause is the mute for an interruption.
-      mic: phase === "listening" ? button("pausemic", "pause", "Pause mic", PAUSE, floorOn) : HIDDEN,
+      // Panel only: the Orb's one Mute, same words and command (Robert's review 2026-11-29:
+      // "keep Pause and one clearly named Mute"; it replaced the old mic pause).
+      mic: muteButton(s, true),
       // The close button shrinks to the tray / menu bar; Quit is in that icon's menu.
       close: { action: "minimize", hint: closeHint(s.platform) },
       indicator: indicatorFor(phase, name, interrupted),
@@ -194,6 +272,27 @@
     };
   }
 
+  // Mute mic / Unmute mic, the one Mute of both looks: a toggle of the persistent input-only
+  // mute (set_mic_muted). on = the state a click asks for. Disabled until the backend says
+  // whether the mic is muted (an older backend has no mute).
+  function muteButton(s, connected) {
+    var known = typeof s.mic_muted === "boolean", muted = s.mic_muted === true;
+    return button(muted ? "unmute" : "mute", "set_mic_muted", muted ? "Unmute mic" : "Mute mic", "",
+      !!connected && known, { on: !muted, toggle: true, pressed: muted });
+  }
+
+  // The message a button sends. Voice off and Done carry the floor pid the page saw, so a
+  // click that lands after the floor moved to another chat is dropped (voice_pill.py). The
+  // Mute carries the state it asks for (b.on).
+  function commandFor(cmd, snapshot, b) {
+    if (cmd === "set_mic_muted") {
+      return b && typeof b.on === "boolean" ? { cmd: cmd, on: b.on } : { cmd: cmd };
+    }
+    var floor = snapshot && snapshot.floor;
+    return (cmd === "stop" || cmd === "done") && floor && typeof floor.pid === "number"
+      ? { cmd: cmd, pid: floor.pid } : { cmd: cmd };
+  }
+
   // A voice, language or Another voice message names the session its menu showed (the floor
   // pid of that render), so one landing after the floor moved to another chat is dropped by
   // voice_pill.py (review 2026-11-29). No number, no pid: the backend then acts as before.
@@ -202,6 +301,60 @@
     Object.keys(msg).forEach(function (k) { out[k] = msg[k]; });
     if (typeof pid === "number") out.pid = pid;
     return out;
+  }
+
+  // The Orb's controls and texts: the classic pill's, under the same words (PR #8 review,
+  // Robert 2026-11-28/29). Left spot = the classic primary (Pause, Done, Resume, Wake, Resume
+  // voice); right spot = Voice off; one Mute beside them, the classic panel's Mute (muteButton).
+  function orbView(vm, snapshot) {
+    var s = snapshot || {};
+    var mute = muteButton(s, vm.connected);
+    var floating = !!(s.ui && s.ui.orbDocked === false);
+    return {
+      primary: vm.primary, end: vm.end, mute: mute,
+      stateText: vm.stateText, session: vm.session, waitingText: vm.waitingText,
+      queue: vm.queue, queueMore: vm.queueMore, barge: vm.barge, beeps: vm.beeps, keys: vm.keys,
+      // Shown even with the controls folded away: they need the person now.
+      attention: !!vm.connected && ((vm.phase === "listening" && !!s.still_listening) || vm.phase === "not_responding"),
+      menu: {
+        settings: { text: "Voice settings" },
+        dock: { text: floating ? "Dock" : "Undock" },
+        tray: { text: s.platform === "mac" ? "Minimize to menu bar" : "Minimize to system tray",
+          visible: s.platform !== "mac" },
+        keyboard: { text: "Keyboard controls" },
+        quit: { text: "Quit pill", hint: "Hide the pill until voice starts again" },
+      },
+      panels: { close: "Close" },
+    };
+  }
+
+  // The voice menu for the speaking session (docs/voice-pill/per-chat-interface.md). With the
+  // per-chat fields (voice_per_chat, voice_choices, floor.voice) it lists the floor language's
+  // voices, names the session using each taken one, and offers Another voice; without them
+  // (an older backend) it is today's list, and set_voice acts as before.
+  function voiceMenu(vm, snapshot) {
+    var s = snapshot || {}, floor = s.floor || {};
+    var current = floor.voice || vm.voice || null;
+    var perChat = s.voice_per_chat === true && Array.isArray(s.voice_choices) && s.voice_choices.length > 0;
+    var names = {};
+    (s.sessions || []).forEach(function (r) { names[r.pid] = r.label || "session " + r.pid; });
+    var items;
+    if (perChat) {
+      items = s.voice_choices.filter(function (c) { return c && typeof c.id === "string"; }).map(function (c) {
+        var by = c.in_use_by != null && c.in_use_by !== floor.pid ? names[c.in_use_by] || "session " + c.in_use_by : null;
+        return { id: c.id, takenBy: by, label: by ? c.id + " (" + by + ")" : c.id };
+      });
+      if (current && !items.some(function (i) { return i.id === current; })) {
+        items.push({ id: current, takenBy: null, label: current });
+      }
+    } else {
+      items = (vm.voices || []).map(function (id) { return { id: id, takenBy: null, label: id }; });
+    }
+    var free = items.some(function (i) { return i.id !== current && !i.takenBy; });
+    return { session: vm.session, pid: typeof floor.pid === "number" ? floor.pid : null,
+      current: current, language: floor.language || vm.language, items: items,
+      another: { visible: perChat, enabled: perChat && !!vm.connected && !!vm.pickersEnabled && free,
+        text: "Another voice", cmd: "random_voice" } };
   }
 
   // Whether a dismissed page stays hidden after a snapshot. The wrapper hides from `visible`;
@@ -271,6 +424,26 @@
       title: inTurn ? "Preview works between voice turns" : "Hear a short sample of this voice" };
   }
 
+  // Another voice that changed nothing (voice_pill.py answers {"another_voice":"none"}): shown in
+  // the voice settings' status line for PREVIEW_SHOW_MS, so a click is never a silent no-op.
+  // The answer keeps the floor it was given for (anotherVoiceFloor); once the floor or its voice
+  // changed, or a new Another voice was sent (anotherAnswerAfterSend), it is no longer true.
+  function anotherVoiceFloor(snapshot) {
+    var f = (snapshot && snapshot.floor) || {};
+    return { pid: typeof f.pid === "number" ? f.pid : null, voice: typeof f.voice === "string" ? f.voice : null };
+  }
+
+  function anotherVoiceText(answer, now, floor) {
+    var a = answer || {};
+    if (a.another_voice !== "none" || now - (a.at || 0) >= PREVIEW_SHOW_MS) return "";
+    if (a.floor && floor && (a.floor.pid !== floor.pid || a.floor.voice !== floor.voice)) return "";
+    return "No other voice" + (a.detail ? ": " + a.detail : "");
+  }
+
+  function anotherAnswerAfterSend(answer, msg) {
+    return msg && msg.cmd === "random_voice" ? null : answer;
+  }
+
   // What an incoming message is: the tray's "restore", a command the window could not
   // deliver ("dropped": the backend is restarting), another window message, or a snapshot.
   function incomingKind(s) {
@@ -279,13 +452,18 @@
     if (s.cmd === "quit") return "quit";   // "Quit pill" in the tray / menu bar icon's menu
     if (s.window && typeof s.window === "object") {
       if ("dropped" in s.window) return "dropped";
+      if ("another_voice" in s.window) return "another_voice";
       return "preview" in s.window ? "preview" : "window";
     }
     return "snapshot";
   }
 
-  var api = { previewView: previewView, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
-    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, viewModel: viewModel, languageOf: languageOf, voiceForLanguage: voiceForLanguage, aimedAt: aimedAt, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
+  var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, anotherVoiceFloor: anotherVoiceFloor,
+    anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
+    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
+    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelCss: orbLevelCss, levelResetMs: levelResetMs, surfaceVisibleAfter: surfaceVisibleAfter,
+    orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
+    LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;
 })();

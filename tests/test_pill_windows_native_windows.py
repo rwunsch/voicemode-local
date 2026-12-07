@@ -251,6 +251,15 @@ def window_owner(hwnd):
     return owner.value, image, title.value
 
 
+def test_native_window_helper_compiles_on_windows_powershell(tmp_path):
+    pill = Pill(tmp_path, "compile")
+    result = subprocess.run([*pill.command, "-CompileOnly"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=120, env=pill.env)
+    assert result.returncode == 0 and "Voice Pill C# compiled" in result.stdout, (
+        result.stdout + result.stderr + pill.log())
+    assert not pill.runs()  # compiling must not start a backend
+
+
 NO_FOREGROUND = ("no window has the foreground, not even this test's helper (a locked screen or no "
                  "interactive desktop): the pill has no focus to keep")
 

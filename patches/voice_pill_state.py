@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
 import importlib.util
 import json
@@ -580,6 +581,165 @@ async def wait_while_paused(until=None, poll: float = 0.25, base=None) -> None:
     """Sleep until resume, or until the optional until() says to stop waiting."""
     while is_paused(base) and not (until is not None and until()):
         await asyncio.sleep(poll)
+
+
+def mic_mute_state(base=None) -> tuple[bool, int]:
+    """Mute only VoiceMode's input. The revision invalidates audio captured across a toggle."""
+    value, status = _read_json_state(_base(base) / "mic-mute.json")
+    if status == "missing":
+        return False, 0
+    if status != "ok" or type(value.get("on")) is not bool or type(value.get("revision")) is not int:
+        return True, -1  # don't reopen a microphone when a saved mute cannot be read
+    return value["on"], value["revision"]
+
+
+def set_mic_muted(on: bool, base=None) -> None:
+    root = _base(base)
+    before, revision = mic_mute_state(root)
+    if before != on or revision < 0:
+        _write_json(root / "mic-mute.json", {"on": on, "revision": time.time_ns()})
+    if on:
+        _unlink(root / "barge_preroll.bin")
+
+
+def mic_muted(base=None) -> bool:
+    return mic_mute_state(base)[0]
+
+
+MIC_MUTED_NOTE = "Microphone muted in the voice pill."
+
+
+def mute_control(action: str = "status", base=None) -> str:
+    """Shared status and recovery for the pill, MCP tool and CLI."""
+    if action not in ("status", "on", "off"):
+        raise ValueError("Use mute status, on or off.")
+    if action != "status":
+        set_mic_muted(action == "on", base)
+    on, revision = mic_mute_state(base)
+    if revision < 0:
+        return f"{MIC_MUTED_NOTE} The saved mute setting is unreadable or invalid; input stays closed."
+    return MIC_MUTED_NOTE if on else "VoiceMode microphone is unmuted."
+
+
+# A muted listen gives up the voice floor (Robert, 2026-11-29). converse sets its turn's Conch here
+# (patch_mic_mute.py) right after building it; listen_and_transcribe, awaited in the same task,
+# reads it back. A context variable: every MCP call is a task of its own, so a turn never sees
+# another call's Conch. That the floor did not come back is marked on the Conch itself
+# (_vml_floor_lost): a value set in a context variable would not reach a caller in another task.
+_TURN_CONCH = contextvars.ContextVar("vml_turn_conch", default=None)
+MUTE_FLOOR_NOTE = ("The microphone was unmuted, but the voice floor did not come back in time: "
+                   "another session kept it. Call converse again to continue.")
+
+
+def set_turn_conch(conch) -> None:
+    """This turn's upstream Conch (None: the turn holds no floor, e.g. skip_conch)."""
+    _TURN_CONCH.set(conch)
+
+
+def _upstream_number(name: str, default: float) -> float:
+    """voice_mode.config.<name> when the server has loaded it, else default."""
+    value = getattr(sys.modules.get("voice_mode.config"), name, None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return default
+
+
+def mute_wait_timeout() -> float:
+    """How long a listen waits on a muted mic: upstream's pause bound (VM-1697,
+    VOICEMODE_CONTROL_PAUSE_TIMEOUT, 300 s; 0 = no bound, as upstream)."""
+    return _upstream_number("CONTROL_PAUSE_TIMEOUT", 300.0)
+
+
+def floor_wait_timeout() -> float:
+    """How long an unmuted listen waits to get the floor back: upstream's own wait for the
+    conch (VOICEMODE_CONCH_TIMEOUT, 300 s)."""
+    return _upstream_number("CONCH_TIMEOUT", 300.0)
+
+
+def mute_stop_note(base=None) -> str:
+    """For a turn the mute ended: the muted note, or that the floor did not come back."""
+    if mic_muted(base):
+        return MIC_MUTED_NOTE
+    return MUTE_FLOOR_NOTE if getattr(_TURN_CONCH.get(), "_vml_floor_lost", False) is True else ""
+
+
+async def _take_floor_back(conch, until, timeout, interval) -> bool:
+    """Upstream's wait for the conch, as converse does it: try_acquire; else join the waiter
+    queue (ConchQueue.register, visible in `voicemode conch status`) and poll try_acquire, which
+    is grant-aware (FIFO) and deregisters on success. A Stop or the timeout ends it."""
+    if conch.try_acquire():
+        return True
+    if conch.session_id is None:
+        conch.session_id = f"converse-{os.getpid()}"
+    queue = None
+    try:
+        from voice_mode.conch_queue import ConchQueue
+        ConchQueue.register(conch.session_id, agent=conch.agent_name, project_path=conch.project_path,
+                            voice=getattr(conch, "voice", None), pid=os.getpid())
+        queue = ConchQueue
+    except Exception as e:  # noqa: BLE001 - as converse: the queue must never break the lock
+        _warn_once(f"mic mute: conch queue register failed ({e}); polling without a queue entry")
+    started = time.monotonic()
+    try:
+        while not until() and not (timeout and time.monotonic() - started >= timeout):
+            await asyncio.sleep(interval)
+            if conch.try_acquire():
+                return True
+        return False
+    finally:
+        if queue is not None and not conch._acquired:
+            try:
+                queue.deregister(conch.session_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout=None,
+                       floor_timeout=None, interval=None) -> str:
+    """Wait until the mic may open: neither muted nor paused, or until() (a Stop) says stop.
+    Returns "open", "stopped", "timeout" (muted past mute_wait_timeout()) or "no_floor".
+
+    While the listen waits only because of mute (muted, not paused), the turn's conch, if it
+    holds one, is released with upstream's Conch.release (the next waiter is granted), so other
+    sessions can speak. Once unmuted it is taken back through upstream's queue before the mic
+    opens; not back within floor_wait_timeout() gives "no_floor". Pause keeps the floor, as before.
+    conch / timeout / floor_timeout / interval default to the turn's Conch and upstream's values."""
+    conch = conch if conch is not None else _TURN_CONCH.get()
+    timeout = mute_wait_timeout() if timeout is None else timeout
+    released, muted_since, result = False, None, "open"
+    while True:
+        if until():
+            result = "stopped"
+            break
+        muted, paused = mic_muted(base), is_paused(base)
+        if not (muted or paused):
+            break
+        if muted:
+            muted_since = time.monotonic() if muted_since is None else muted_since
+            if timeout and time.monotonic() - muted_since >= timeout:
+                logger.info("mic mute: muted for %.0f s; ending the turn", timeout)
+                result = "timeout"
+                break
+            if not paused and not released and conch is not None and getattr(conch, "_acquired", False):
+                try:
+                    conch.release(hold=False)
+                    released = True
+                    logger.info("mic mute: the voice floor is released while the mic is muted")
+                except Exception as e:  # noqa: BLE001 - keeping the floor is the old behaviour
+                    _warn_once(f"mic mute: could not release the voice floor: {e}")
+        else:
+            muted_since = None
+        await asyncio.sleep(poll)
+    if released and result == "open":
+        back = await _take_floor_back(
+            conch, until, floor_wait_timeout() if floor_timeout is None else floor_timeout,
+            _upstream_number("CONCH_CHECK_INTERVAL", 0.5) if interval is None else interval)
+        if not back:
+            result = "stopped" if until() else "no_floor"
+            if result == "no_floor":
+                conch._vml_floor_lost = True
+                logger.info("mic mute: the voice floor did not come back; ending the turn")
+    return result
 
 
 # -- per-session voice/language override ------------------------------------
@@ -1567,14 +1727,17 @@ def assign_voice(pid, voice, base=None, home=None):
 
 def reroll_voice(pid, base=None, home=None, pool=None):
     """Another random free voice of the session's language, kept as its override (no question:
-    the user asked for it). None, and nothing changed, when no other voice is free."""
+    the user asked for it). None, and nothing changed, when no other voice is free.
+
+    Stored as the user's choice, not assigned="random": the user asked for it, and a chat that
+    passes its own voice ignores a random override (_choice), so the pick was written and never
+    spoken (Orb live try 2026-12-05: five clicks, dm_martin kept)."""
     voice, language = session_voice(pid, base, home)
     ids = (pool if pool is not None else speakable_pool(home)).get(language) or []
     with _pick_lock(base):
         pick = pick_voice(ids, voices_in_use(base, exclude=pid), current=voice)
         if pick:
-            set_override(pid, pick, pill_choice(pid, base, home).get("language"), base,
-                         assigned="random", ask=False)
+            set_override(pid, pick, pill_choice(pid, base, home).get("language"), base)
     return pick
 
 
@@ -1899,12 +2062,15 @@ def request_done(path: Path):
     return None
 
 
-def send_control(path: Path, command: str) -> bool:
+def send_control(path: Path, command: str, *, message: str | None = None) -> bool:
     """Fire-and-forget control command. True if it was delivered to a live socket."""
     if not _use_pipe() and not path.exists():
         return False
     try:
-        _exchange(path, {"command": command}, want_reply=False)
+        payload = {"command": command}
+        if message is not None:
+            payload["message"] = message
+        _exchange(path, payload, want_reply=False)
     except OSError:
         return False
     return True

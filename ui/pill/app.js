@@ -4,16 +4,21 @@
 // {"window":{"drag":true}}. "hidden" is sent once on Dismiss; the wrapper then hides the window.
 (function () {
   var M = window.PillModel, $ = function (id) { return document.getElementById(id); };
+  var orbButton = $("orbAction"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
+  var lastVisible = false, surfaceVisible = true, levelTimer = null;
+  var orbPress = null, orbMoved = false;
+  var orbPalette = null;
+  var felix = { playback: null, hasSignal: false };   // model.js felixStep
   var bargePending = null, bargeLastShown = null;
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
+  var anotherAnswer = null;   // the backend's answer to an Another voice that changed nothing
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
   var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
+  var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
 
   function send(obj) {
+    anotherAnswer = M.anotherAnswerAfterSend(anotherAnswer, obj);   // a new Another voice: the old answer is moot
     try { if (window.pillTransport) window.pillTransport.send(JSON.stringify(obj)); } catch (e) { /* no transport */ }
-  }
-  function modeOf(u) {
-    return u.minimized ? "dot" : u.docked ? (u.tucked ? "tab" : u.dockOpen ? "docked" : "rail") : u.expanded ? "expanded" : "pill";
   }
   function saveUi(patch) {
     ui = Object.assign({}, ui, patch);
@@ -46,7 +51,10 @@
     var shown = b.visible ? b.kind : null;   // appearing counts as a change for the click guard
     if (shownKind.mic !== shown) { shownKind.mic = shown; changedAt.mic = Date.now(); }
     el.hidden = !b.visible; el.disabled = !b.enabled;
+    el.dataset.kind = b.kind || "";
     el.dataset.hint = b.hint || ""; el.title = b.hint || ""; el.setAttribute("aria-label", b.hint || b.text || "");
+    if (b.toggle) el.setAttribute("aria-pressed", String(!!b.pressed)); else el.removeAttribute("aria-pressed");
+    $("ctlMicText").textContent = b.text || "";
   }
   function setSpot(icon, ctl, ctlIcon, ctlText, b) {
     var which = icon.id === "main" ? "primary" : "end";
@@ -75,15 +83,53 @@
   }
   function render() {
     var vm = M.viewModel(snapshot, lastSeen, Date.now(), { interruptedUntil: interruptedUntil });
+    // Orb or classic (Robert, 2026-11-29): the page's own choice wins at once unless
+    // VOICEMODE_PILL_APPEARANCE pins it (model.js appearanceOf).
+    var look = M.appearanceOf(snapshot, ui), orbEnabled = look.orb;
     if (ui) { // local ui wins: it is what the user just chose, and the backend echoes it back
-      var mode = modeOf(ui);
+      var mode = M.presentation(ui);
       vm.mode = mode; vm.side = mode === "docked" || mode === "rail" || mode === "tab" ? (ui.side || "right") : null;
     }
+    // Migrate old presentations to the compact/strip surface. On Mac this
+    // also recovers a Pill saved in the menu bar before that action was removed.
+    if (orbEnabled && (snapshot.platform === "mac" || vm.mode !== "dot")) vm.mode = "pill";
     document.body.dataset.mode = vm.mode;
     document.body.dataset.phase = vm.phase;
     document.body.dataset.tone = vm.indicator.tone;
+    document.body.dataset.orb = orbEnabled ? "animated" : "classic";
+    if (vm.indicator.tone === "speaking" || vm.indicator.tone === "listening") orbPalette = vm.indicator.tone;
+    else if (vm.phase !== "paused") orbPalette = null;
+    document.body.dataset.orbPalette = orbPalette || "";
+    document.body.dataset.orbMotion = String(M.orbMotion({ orbEnabled: orbEnabled, visible: lastVisible,
+      surfaceVisible: surfaceVisible, hidden: hidden, mode: vm.mode, tone: vm.indicator.tone }));
+    var interruptible = vm.phase === "speaking" && snapshot && snapshot.playback_id;
+    var orbText = interruptible ? (snapshot.mic_muted ? "Interrupt speech" : "Interrupt speech and listen") : "Toggle voice controls";
+    var orbState = [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": ");
+    if (snapshot && snapshot.mic_muted) orbState += " — microphone muted";
+    orbButton.setAttribute("aria-label", orbText + " — " + orbState);
+    orbButton.title = orbText + (orbEnabled && ui && ui.orbDocked === false ? " · Drag to move" : "");
+    // Classic: the dot is only an indicator (#orb role=img keeps its label), not a control.
+    orbButton.tabIndex = orbEnabled ? 0 : -1;
+    if (orbEnabled) orbButton.removeAttribute("role"); else orbButton.setAttribute("role", "presentation");
+    [["orb", $("appearanceOrb")], ["classic", $("appearanceClassic")]].forEach(function (p) {
+      p[1].setAttribute("aria-checked", String(look.value === p[0]));
+      p[1].disabled = look.locked;
+    });
+    $("appearanceNote").textContent = look.locked ? "Set by VOICEMODE_PILL_APPEARANCE" : "";
+    if (levelTimer !== null) clearTimeout(levelTimer);
+    var level = orbEnabled && document.body.dataset.orbMotion === "true" ?
+      M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
+    // Keep the approved still until this reply has actually produced audio.
+    felix = M.felixStep(felix, orbEnabled, vm.phase, vm.phase === "speaking" ? snapshot.playback_id : null, level);
+    document.body.dataset.felixFrames = String(felix.hasSignal);
+    orbBubble.style.setProperty("--level", M.orbLevelCss(level));
+    if (level !== null) levelTimer = setTimeout(function () {
+      orbBubble.style.setProperty("--level", 0);
+      levelTimer = null;
+    }, M.levelResetMs(Date.now(), lastSeen));
     $("orb").setAttribute("aria-label", [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": "));
     $("label").textContent = hoverHint() || vm.stateText;
+    $("classicUnmute").hidden = orbEnabled || !vm.connected || !(snapshot && snapshot.mic_muted);
     $("waiting").textContent = vm.waitingText;
     $("sub").textContent = vm.session || "Voice pill";
     var pid = snapshot && snapshot.floor ? snapshot.floor.pid : null;
@@ -103,7 +149,7 @@
     // #pause and #ctlMain the right one.
     setSpot($("main"), $("ctlPause"), $("ctlPauseIcon"), $("ctlPauseText"), vm.primary);
     setSpot($("pause"), $("ctlMain"), $("ctlMainIcon"), $("ctlMainText"), vm.end);
-    setPanelOnly($("ctlMic"), vm.mic);   // Pause mic while listening, panel only
+    setPanelOnly($("ctlMic"), vm.mic);   // Mute mic / Unmute mic, panel only (the Orb's Mute)
     $("minimize").dataset.hint = vm.close.hint; $("minimize").title = vm.close.hint;
     $("minimize").setAttribute("aria-label", vm.close.hint);
     $("expand").setAttribute("aria-expanded", String(vm.mode === "expanded" || vm.mode === "docked"));
@@ -120,7 +166,7 @@
     $("preview").disabled = !pv.enabled || !$("voice").value;
     $("preview").title = pv.title;
     $("preview").setAttribute("aria-busy", String(pv.pending));
-    $("previewStatus").textContent = pv.text;
+    $("previewStatus").textContent = pv.text || M.anotherVoiceText(anotherAnswer, Date.now(), M.anotherVoiceFloor(snapshot));
     $("bargeRow").style.display = vm.barge.visible ? "" : "none";
     var bs = M.bargeShown(vm.barge.on, bargePending, Date.now());
     bargePending = bs.keep;
@@ -146,7 +192,12 @@
     }
     $("keys").replaceChildren.apply($("keys"), vm.keys.map(keysNode));
     if (vm.phase !== lastPhase) { lastPhase = vm.phase; send({ window: { phase: vm.phase } }); } // tray colour
-    if (vm.mode !== lastMode) { lastMode = vm.mode; window.pillHover(-1, -1); send({ window: { mode: vm.mode, side: vm.side } }); }
+    orbPill.update(vm, snapshot, ui, orbEnabled && vm.mode !== "dot" && !hidden, M.orbSurfaceVisible(lastVisible, surfaceVisible, hidden));
+    if (orbPill.active) lastMode = null;
+    else if (vm.mode !== lastMode) {
+      lastMode = vm.mode; window.pillHover(-1, -1);
+      send({ window: { mode: vm.mode, side: vm.side } });
+    }
   }
 
   window.pillReceive = function (json) {
@@ -156,11 +207,12 @@
     if (kind === "restore") { saveUi({ minimized: false }); return; } // the tray icon was clicked
     if (kind === "quit") { quitPill(); return; }                       // "Quit pill" in the tray menu
     if (kind === "dropped") { lastSeen = null; render(); return; }    // backend restarting: say so now
+    if (kind === "another_voice") { anotherAnswer = Object.assign({ at: Date.now(), floor: M.anotherVoiceFloor(snapshot) }, s.window); render(); return; }
     if (kind === "preview") { previewAnswer = Object.assign({ at: Date.now() }, s.window); render(); return; }
     if (kind === "window") return;
     var wasStale = lastSeen === null || Date.now() - lastSeen > M.STALE_MS;
     var prevVisible = snapshot ? snapshot.visible : null;
-    snapshot = s; lastSeen = Date.now();
+    snapshot = s; lastSeen = Date.now(); lastVisible = s.visible === true;
     var count = s.barge && typeof s.barge.count === "number" ? s.barge.count : null;
     interruptedUntil = M.interruptFlash(wasStale ? null : lastBargeCount, count, lastSeen, interruptedUntil);
     lastBargeCount = count;
@@ -171,6 +223,10 @@
     if (hidden && !h) lastMode = null; // resend the mode so the wrapper shows the window again
     hidden = h;
     if (ui === null) ui = Object.assign({}, s.ui); // restore once; afterwards the page owns it
+    if (M.appearanceOf(s, ui).orb && s.platform === "mac" && ui.minimized === true) {
+      ui = Object.assign({}, ui, { minimized: false });
+      send({ cmd: "save_ui", ui: ui });
+    }
     render();
   };
 
@@ -183,26 +239,30 @@
       var b = M.viewModel(snapshot, lastSeen, Date.now())[which];
       if (!b.visible || !b.enabled || !b.cmd) return;
       if (Date.now() - (changedAt[which] || 0) < M.GUARD_MS) return;
-      send(M.aimedAt({ cmd: b.cmd }, floorPid));
+      send(M.commandFor(b.cmd, snapshot, b));   // Voice off and Done name the floor; Mute its state
     };
   }
   $("main").onclick = press("primary"); $("ctlPause").onclick = press("primary");
   $("pause").onclick = press("end"); $("ctlMain").onclick = press("end");
   $("ctlMic").onclick = press("mic");
+  $("classicUnmute").onclick = function () {
+    if (!this.hidden && snapshot && snapshot.mic_muted) send({ cmd: "set_mic_muted", on: false });
+  };
   // Close shrinks to the tray / menu bar (Robert 2026-11-27); quitting the pill is in that
   // icon's menu, whose wrapper sends {"cmd":"quit"}: the backend writes the close and
   // ends the pill's process (hides it where nothing could start it again), and the pill stays away
   // until voice restarts from scratch or it is asked for.
-  // Quit is only reachable from the tray, so ui.minimized is true then; left so, the next voice
-  // session would come back as a tray icon only (code review of 33d87cb). Un-minimize first,
+  // If quitting from the tray, the next voice session would come back as a tray icon only
+  // if ui.minimized stayed true (code review of 33d87cb). Un-minimize first,
   // without showing the window now: lastMode is set so render does not send the mode.
   function quitPill() {
     ui = Object.assign({}, ui, { minimized: false });
     send({ cmd: "save_ui", ui: ui });
     quitting = true; send({ cmd: "dismiss" }); hidden = true; send({ window: { mode: "hidden" } });
-    lastMode = modeOf(ui);
+    lastMode = M.appearanceOf(snapshot, ui).orb ? "pill" : M.presentation(ui);
     render();
   }
+  window.pillQuit = quitPill;   // the Orb's Quit pill (its gear menu)
   // Hear the voice shown in the list; one at a time (the button waits for the answer).
   $("preview").onclick = function () {
     if (!$("voice").value) return;
@@ -229,8 +289,61 @@
   $("beeps").onclick = function () { send({ cmd: "set_beeps", on: !(snapshot && snapshot.beeps) }); };
   $("expand").onclick = function () { if (ui && ui.docked) { saveUi({ dockOpen: true }); return; } saveUi({ expanded: !(ui && ui.expanded) && !(ui && ui.docked), docked: false }); };
   $("minimize").onclick = function () { saveUi({ minimized: true }); };
+  // Appearance (classic's settings, beside Interrupt by voice and Beeps): switches at once.
+  $("appearanceOrb").onclick = function () {
+    if (!this.disabled && !M.appearanceOf(snapshot, ui).locked) saveUi({ appearance: "orb" });
+  };
+  $("appearanceClassic").onclick = function () {
+    if (!this.disabled && !M.appearanceOf(snapshot, ui).locked) saveUi({ appearance: "classic" });
+  };
+  // The host calls this once the keyboard really is here (Windows, Mac): then the Orb opens
+  // its keyboard help. pillKeyboardRefused: Windows refused the foreground.
+  window.pillFocusControls = function () {
+    card.dataset.keyboard = "true";
+    orbButton.focus();
+    orbPill.keyboardFocused();
+    orbPill.reveal();
+  };
+  window.pillKeyboardRefused = function () { orbPill.keyboardRefused(); };
+  window.addEventListener("blur", function () {
+    if (card.dataset.keyboard === "true") {
+      delete card.dataset.keyboard;
+      orbPill.closeKeyboardHelp();
+    }
+    orbPill.reveal();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && e.target.tagName !== "SELECT" && !e.target.open) {
+      delete card.dataset.keyboard;
+      document.activeElement.blur();
+      orbPill.reveal();
+      send({ window: { keyboard: false } });
+    }
+  });
+  window.pillOrbDragging = function (moving) {
+    if (moving) orbMoved = true;
+    card.toggleAttribute("data-dragging", moving);
+    orbPill.reveal();
+  };
+  orbButton.onpointerdown = function (e) {
+    orbPress = null;
+    orbMoved = false;
+    if (orbPill.active && e.button === 0 && ui && ui.orbDocked === false) {
+      orbPress = [e.screenX, e.screenY];
+      send({ window: { drag: true, fromOrb: true } });
+    }
+  };
+  orbButton.onclick = function (e) {
+    if (!orbPill.active) return;   // classic: the dot is an indicator only
+    if (e.detail && orbPress) {
+      var travelled = Math.max(Math.abs(e.screenX - orbPress[0]), Math.abs(e.screenY - orbPress[1]));
+      orbPress = null;
+      if (orbMoved || travelled >= 5) return;
+    }
+    orbPill.orbClick();
+  };
   $("dock").onclick = $("dockTop").onclick = function () { var d = !(ui && ui.docked); saveUi({ docked: d, expanded: false, tucked: false, dockOpen: false, side: (ui && ui.side) || "right" }); };
-  $("drag").onmousedown = $("label").onmousedown = function (e) { if (e.button === 0) send({ window: { drag: true } }); };
+  $("drag").onmousedown = $("label").onmousedown = function (e) { if (e.button === 0 && !(orbPill.active && e.target.closest(".orb-action"))) send({ window: { drag: true } }); };
   // The wrapper moves the window off the edge; the page swaps to the tab once it has gone.
   $("tuck").onclick = function () {
     if (ui && ui.dockOpen) { saveUi({ dockOpen: false }); return; } // full panel: back to the rail
@@ -250,8 +363,18 @@
   }
   window.pillHover = function (x, y) {
     var el = x < 0 ? null : document.elementFromPoint(x, y);
+    orbPill.point(el);
     setHovered(el && el.closest(".btn,.tab,.edge"));
   };
+  card.addEventListener("pointerover", function (e) { orbPill.point(e.target); });
+  card.addEventListener("pointerleave", function () { orbPill.point(null); });
+  card.addEventListener("focusin", function () { orbPill.reveal(); });
+  card.addEventListener("focusout", function () { setTimeout(function () { orbPill.reveal(); }, 0); });
+  window.pillSurfaceVisible = function (visible) { surfaceVisible = M.surfaceVisibleAfter(surfaceVisible, { native: visible }); render(); };
+  document.addEventListener("visibilitychange", function () {
+    surfaceVisible = M.surfaceVisibleAfter(surfaceVisible, { documentHidden: document.hidden });
+    render();
+  });
   document.addEventListener("mouseover", function (e) {
     setHovered(e.target && e.target.closest ? e.target.closest(".btn,.tab,.edge") : null);
   });

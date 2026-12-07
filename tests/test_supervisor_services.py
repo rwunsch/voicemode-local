@@ -22,6 +22,7 @@ import signal
 import socket
 import subprocess
 import sys
+from pathlib import Path
 import threading
 import time
 from types import SimpleNamespace
@@ -200,7 +201,9 @@ def test_services_use_own_run_folder_and_stop_with_the_last_connector(world):
     assert chosen == {"tts": world.ports["tts"][0], "stt": world.ports["stt"][0]}
     state = read_state(profile)
     assert (profile.run_dir / "clients" / str(world.connector.pid)).exists()
-    assert all(entry["log"] == str(profile.run_dir / f"{kind}.log") for kind, entry in state.items())
+    for kind, entry in state.items():   # this start's own raw output file (vml_supervisor.output)
+        log = Path(entry["log"])
+        assert log.parent == profile.run_dir / "output" and log.name.startswith(f"{kind}-") and log.is_file()
     for kind, entry in state.items():
         assert set(entry) == {"pid", "port", "marker", "log", "command", "runtime"}
         assert entry["runtime"] == str(profile.runtime_dir)
@@ -856,7 +859,7 @@ def test_a_detach_failure_is_a_service_and_watchdog_start_failure(world, monkeyp
     assert read_state(profile) == {}
     # what was asked: the profile's commands, in the working folder, logging to the service's log
     tts = next(c for c in calls if "tts" in c[0])
-    assert tts[1] == str(profile.working_dir) and tts[2].endswith("tts.log") and tts[3]["NO_PROXY"]
+    assert tts[1] == str(profile.working_dir) and Path(tts[2]).parent.name == "output" and tts[3]["NO_PROXY"]
     release(profile, world.connector.pid)
 
 

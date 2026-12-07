@@ -69,6 +69,7 @@ import traceback
 from pathlib import Path
 
 from . import hooks as hook_calls
+from . import output as raw_output
 from .helpers import PLATFORM, read_mode, running_commands, start_helper, stop_helper
 from .hooks import Hooks, load_hooks
 from .procs import (WINDOWS, background_options, detach, kill_tree, owned, port_free, powershell_env,
@@ -174,11 +175,12 @@ def restart_dead_services(profile: HostProfile, hooks: Hooks, state: dict, watch
         env, problem = hook_calls.environment(hooks, profile, runtime, ports, {})
         if problem is not None:
             results.append(problem)
-        log = entry.get("log") if isinstance(entry.get("log"), str) else str(Path(profile.run_dir) / f"{kind}.log")
         watch.restarts[kind].append(now)
         with stop_signals_held():
+            log = None
             try:
                 working_dir.mkdir(parents=True, exist_ok=True)
+                log = str(raw_output.fresh(profile.run_dir, kind))   # this start's own file
                 if WINDOWS:
                     with open(log, "a") as output:
                         process, spawned = spawn([str(a) for a in entry["command"]], job,
@@ -204,12 +206,13 @@ def restart_dead_services(profile: HostProfile, hooks: Hooks, state: dict, watch
             pid = process.pid if process is not None else spawned.data["pid"]
             if process is not None and spawned.code not in ("no_job", "breakaway"):
                 results.append(spawned)
-            entry["pid"] = pid
+            old_log = entry.get("log")
+            entry["pid"], entry["log"] = pid, log
             if not write_state(profile, state, results):
                 failed = kill_tree(pid, profile.stop_timeout)
                 if failed is not None:
                     results.append(failed)
-                entry["pid"] = old
+                entry["pid"], entry["log"] = old, old_log
                 continue
         results.append(Result("service_restarted", f"restarted {kind} on port {port}: process {pid} "
                               f"(was {old})", {"service": kind, "port": port, "pid": pid, "was": old}))
