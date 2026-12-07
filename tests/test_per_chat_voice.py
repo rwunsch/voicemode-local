@@ -502,6 +502,39 @@ def test_an_assigned_voice_is_in_use_before_its_session_registers(base, others):
     assert same == 0
 
 
+# Talos on FELIX #2219: a chat given a random voice that later passes a voice of its own speaks
+# its own (its own voice beats random, _choice), but voices_in_use still counted the random one:
+# the voice it really speaks looked free, so the next new chat could be given the same.
+
+@pytest.mark.parametrize("assigned", ["random", "kept"])
+def test_a_superseded_override_does_not_hide_the_voice_a_chat_speaks(base, others, assigned):
+    enter(ME, None, base)                           # first: the default af_sky
+    a, c = others(2)
+    if assigned == "random":
+        enter(a, None, base)                        # second: a random free English voice
+    else:
+        enter(a, None, base)
+        st.set_override(a, st.get_override(a, base)["voice"], None, base, assigned="kept")
+    given = st.get_override(a, base)["voice"]
+    own = next(v for v in POOL["English"] if v not in ("af_sky", given))
+    enter(a, own, base)                             # later turns pass a voice of its own
+    assert st._read_json(st._session_path(a, base))["voice"] == own   # and speak it
+    in_use = st.voices_in_use(base)
+    assert in_use.get(own) == a and given not in in_use
+    enter(c, None, base)                            # a new chat: own is taken, given is free
+    assert st.get_override(c, base)["voice"] == given
+
+
+def test_a_user_pick_still_counts_over_a_chats_own_voice(base, others):
+    """A voice picked in the pill for this chat beats even the voice it passes (precedence 1)."""
+    enter(ME, None, base)
+    a, = others(1)
+    enter(a, "bf_emma", base)
+    st.set_override(a, "am_puck", None, base)       # a user pick (Another voice, the pill)
+    enter(a, "bf_emma", base)
+    assert st.voices_in_use(base).get("am_puck") == a
+
+
 def test_an_override_of_a_dead_process_is_not_in_use(base, others):
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     st.set_override(p.pid, "am_puck", None, base, assigned="random")

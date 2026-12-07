@@ -834,15 +834,23 @@ def get_last_choice(base=None) -> dict:
     return {k: data[k] for k in ("voice", "language") if isinstance(data.get(k), str) and data[k]}
 
 
+def _override_in_force(pid, base, own: bool) -> dict:
+    """pid's override, or {} when the session passes a voice of its own (own) and the override
+    was not chosen for it: one kept by keep_other_chats or a random one (see _choice)."""
+    override = get_override(pid, base)
+    if own and override and _read_json(_override_path(pid, base)).get("assigned") in ("kept", "random"):
+        return {}
+    return override
+
+
 def _choice(pid, base, home, own: bool) -> dict:
     """own: per chat, the session passes a voice of its own (Robert, 2026-11-29). Then only a
     choice made for it counts: an override kept for it by keep_other_chats (a copy of what it
     followed) is not, a random voice it got while it passed none is not (its own voice beats
     random), and the pill's last choice is not."""
-    override = get_override(pid, base)
+    override = _override_in_force(pid, base, own)
     if own:
-        assigned = override and _read_json(_override_path(pid, base)).get("assigned")
-        return {} if assigned in ("kept", "random") else override
+        return override
     if override or not _setting_on(REMEMBER_LAST_SETTING, home):
         return override
     return get_last_choice(base)
@@ -1611,7 +1619,9 @@ def speakable_pool(home=None) -> dict:
 def voices_in_use(base=None, exclude=None) -> dict:
     """{voice: pid} of the live sessions other than exclude: each one's override (assigned or
     chosen), else the voice its last turn spoke with (none: the install's default, which
-    upstream then speaks). Also the override of a live process that
+    upstream then speaks). An override the session's own voice supersedes (random or kept, see
+    _choice) does not count: the voice it speaks does (Talos on FELIX #2219). Also the override
+    of a live process that
     is not registered (yet): a session is given its voice before it registers, so a second one
     starting meanwhile must not be given the same (review, 2026-11-29)."""
     out, seen = {}, set()
@@ -1619,7 +1629,9 @@ def voices_in_use(base=None, exclude=None) -> dict:
         seen.add(s["pid"])
         if s["pid"] == exclude:
             continue
-        voice = get_override(s["pid"], base).get("voice") or s.get("voice") or _install_default()
+        own = voice_per_chat() and own_voice(s["pid"], base) is not None
+        voice = (_override_in_force(s["pid"], base, own).get("voice") or s.get("voice")
+                 or _install_default())
         if voice:
             out.setdefault(voice, s["pid"])
     for path in sorted(_base(base).glob("override-*.json")):
