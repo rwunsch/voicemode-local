@@ -153,6 +153,21 @@ body[data-phase=paused][data-orb=animated]:not([data-orb-palette=""]) :is(.orb-p
 
 .foot { flex-wrap: wrap; }
 .windows { background: var(--bg); }   /* the Orb's layout makes it transparent (orb-pill.css) */
+/* Dictation (Task 6, model.js dictationView). Look A, classic: the pill grows in place under its
+   top row while the words show there (the window follows the card's height). Look B: the same
+   page in the host's box window (?view=dictation) shows nothing but the words. */
+.dictation{display:none}
+body[data-dictation=pill]:not([data-orb-layout]) .dictation{display:block;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.dictation-title{font-size:12px;font-weight:600;color:var(--listen)}
+.dictation[data-state=problem] .dictation-title{color:var(--interrupt)}
+.dictation-text{margin-top:2px;font-size:13px;line-height:1.35;color:var(--t);overflow-wrap:anywhere;user-select:none}
+.dictation-text:empty{display:none}
+body[data-view=dictation] #card > :not(#dictation),body[data-view=dictation] :is(#tab,.edge){display:none!important}
+body[data-view=dictation] .card{padding:12px 18px;border-radius:16px}
+body[data-view=dictation] .dictation{display:block}
+body[data-view=dictation] .dictation-title{font-size:13px}
+body[data-view=dictation] .dictation-text{font-size:15px;line-height:1.4}
+
 @media (prefers-reduced-motion: reduce) {
   .orb-pigment, .orb-stars { animation: none; }
   .orb-bubble { transition: none; }

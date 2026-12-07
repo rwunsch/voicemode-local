@@ -742,3 +742,147 @@ test("the page shows the Another voice answer in the status line", () => {
   assert.match(app, /kind === "another_voice"/);
   assert.match(app, /anotherVoiceText\(/);
 });
+
+// -- Dictation (Task 6): where the words show, and what the view says ----------------------
+// Look A: the classic Pill grows in place, or the Orb gets a bubble beside it (place "pill").
+// Look B: a box at the bottom of the screen when the pill is not on screen as a pill: closed
+// (quit), minimized, slid out of view (tab) or the narrow strip (rail) (place "box").
+const dsnap = (dictation, o = {}) => ({
+  visible: true, phase: "working", floor: { pid: 1, label: "a" }, sessions: [], voice: "af_sky",
+  language: "English", barge: {}, platform: "windows", ui: {}, dictation, ...o,
+});
+const listening = { state: "listening", text: "hello there", message: "" };
+
+test("dictationView titles are exactly Listening, Writing and the problem message", () => {
+  const { dictationView } = model;
+  assert.equal(dictationView(dsnap(listening)).title, "Listening");
+  assert.equal(dictationView(dsnap({ state: "writing", text: "hello", message: "" })).title, "Writing");
+  const p = dictationView(dsnap({ state: "problem", text: "", message: "No microphone" }));
+  assert.equal(p.title, "No microphone");
+  assert.equal(p.text, "");
+  assert.equal(dictationView(dsnap(listening)).text, "hello there");
+});
+
+test("dictationView shows the last 230 characters, whole characters only", () => {
+  const { dictationView } = model;
+  const long = "a".repeat(100) + "b".repeat(230);
+  assert.equal(dictationView(dsnap({ ...listening, text: long })).text, "b".repeat(230));
+  const emoji = "x" + "\u{1F600}".repeat(230);               // surrogate pairs: never cut in half
+  const shown = dictationView(dsnap({ ...listening, text: emoji })).text;
+  assert.equal(Array.from(shown).length, 230);
+  assert.equal(shown, "\u{1F600}".repeat(230));
+  assert.equal(dictationView(dsnap({ ...listening, text: "short" })).text, "short");
+});
+
+test("dictationView place: pill for pill, expanded and docked; box for closed, minimized, tab and rail", () => {
+  const { dictationView } = model;
+  const place = (ui, o) => dictationView(dsnap(listening, { ui, ...o })).place;
+  assert.equal(place({}), "pill");
+  assert.equal(place({ expanded: true }), "pill");
+  assert.equal(place({ docked: true, dockOpen: true }), "pill");
+  assert.equal(place({}, { visible: false }), "box");                   // closed (quit), or no session
+  assert.equal(place({ minimized: true }), "box");
+  assert.equal(place({ docked: true, tucked: true }), "box");           // slid out of view
+  assert.equal(place({ docked: true }), "box");                         // the narrow strip
+  assert.equal(dictationView(dsnap(listening), { hidden: true }).place, "box");   // the page was quit
+});
+
+test("dictationView place is null when idle, with no dictation, or when the backend is gone", () => {
+  const { dictationView } = model;
+  assert.equal(dictationView(dsnap(null)).place, null);
+  assert.equal(dictationView(dsnap(undefined)).place, null);
+  assert.equal(dictationView(dsnap({ state: "idle", text: "", message: "" })).place, null);
+  assert.equal(dictationView(null).place, null);
+  assert.equal(dictationView(dsnap(listening), { connected: false }).place, null);   // never a stale Listening
+});
+
+test("the Orb: a bubble beside it (pill) unless minimized to the tray; a Mac Orb never minimizes", () => {
+  const { dictationView } = model;
+  const orb = { appearance: { value: "orb", locked: false }, orb: true };
+  assert.equal(dictationView(dsnap(listening, orb)).place, "pill");
+  // The Orb ignores the classic shapes: a saved tab or rail is still the Orb on screen.
+  assert.equal(dictationView(dsnap(listening, { ...orb, ui: { docked: true, tucked: true } })).place, "pill");
+  assert.equal(dictationView(dsnap(listening, { ...orb, ui: { minimized: true } })).place, "box");
+  assert.equal(dictationView(dsnap(listening, { ...orb, ui: { minimized: true }, platform: "mac" })).place, "pill");
+  assert.equal(dictationView(dsnap(listening, { ...orb, visible: false })).place, "box");
+  // The page's own choice of look wins at once (appearanceOf), as everywhere else.
+  assert.equal(dictationView(dsnap(listening, { ui: { docked: true }, appearance: { value: "classic", locked: false } }),
+    { ui: { appearance: "orb", docked: true } }).place, "pill");
+});
+
+test("minimized during a dictation: the words move to the box, and back on restore", () => {
+  const { dictationView } = model;
+  const s = dsnap(listening);
+  assert.equal(dictationView(s, { ui: {} }).place, "pill");
+  assert.equal(dictationView(s, { ui: { minimized: true } }).place, "box");
+  assert.equal(dictationView(s, { ui: { minimized: false } }).place, "pill");
+});
+
+test("the box never shows together with the grown pill: one place for every shape", () => {
+  const { dictationView } = model;
+  const shapes = [{}, { expanded: true }, { docked: true }, { docked: true, dockOpen: true },
+    { docked: true, tucked: true }, { minimized: true }];
+  for (const appearance of [{ value: "classic", locked: false }, { value: "orb", locked: false }]) {
+    for (const ui of shapes) {
+      for (const visible of [true, false]) {
+        for (const hidden of [true, false]) {
+          const v = dictationView(dsnap(listening, { appearance, visible }), { ui, hidden });
+          assert.ok(v.place === "pill" || v.place === "box", JSON.stringify({ ui, visible, hidden }));
+        }
+      }
+    }
+  }
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  // The page grows (data-dictation) and asks for the box from the same view, never apart.
+  assert.match(app, /document\.body\.dataset\.dictation = dv\.place \|\| ""/);
+  assert.match(app, /send\(\{ window: \{ dictation: dv\.place \|\| "none" \} \}\)/);
+});
+
+test("dictationView changes nothing it is given: the saved UI state stays as it was", () => {
+  const { dictationView } = model;
+  const ui = Object.freeze({ expanded: true, docked: false, tucked: false, minimized: false });
+  const s = Object.freeze(dsnap(Object.freeze({ ...listening }), { ui }));
+  dictationView(s, { ui });
+  assert.deepEqual(ui, { expanded: true, docked: false, tucked: false, minimized: false });
+});
+
+test("R17: an idle helper's message, or a lasting problem, is shown in the pill between turns", () => {
+  const { dictationView, viewModel } = model;
+  const bad = { state: "idle", text: "", message: "'banana' is not a key name; using Ctrl+Alt+Space" };
+  const v = dictationView(dsnap(bad));
+  assert.equal(v.place, null);                                   // no box, no growing for a setting
+  assert.equal(v.note, "Dictation: 'banana' is not a key name; using Ctrl+Alt+Space");
+  const taken = { state: "problem", text: "", message: "Ctrl+Alt+Space is used by another program", lasting: true };
+  assert.equal(dictationView(dsnap(taken)).place, null);
+  assert.equal(dictationView(dsnap(taken)).note, "Dictation: Ctrl+Alt+Space is used by another program");
+  // Between turns the status line says it; in a voice turn the turn's state wins.
+  assert.equal(viewModel(dsnap(bad), 1000, 1000).stateText, v.note);
+  assert.equal(viewModel(dsnap(bad, { phase: "idle" }), 1000, 1000).stateText, v.note);
+  assert.equal(viewModel(dsnap(bad, { phase: "speaking" }), 1000, 1000).stateText, "Speaking");
+  assert.equal(viewModel(dsnap(bad), 1000, 1000).dictationNote, v.note);
+  assert.equal(viewModel(dsnap(null), 1000, 1000).dictationNote, "");
+  // A turn's own problem ("Voice is listening") is shown where the words go, not as a note.
+  const turn = dictationView(dsnap({ state: "problem", text: "", message: "Voice is listening" }));
+  assert.equal(turn.note, "");
+  assert.equal(turn.place, "pill");
+});
+
+test("the dictation words reach the page as text, never as markup", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  const orb = fs.readFileSync(path.join(UI, "orb-pill.js"), "utf8");
+  for (const src of [app, orb]) assert.doesNotMatch(src, /innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
+  assert.match(app, /\$\("dictationTitle"\)\.textContent = dv\.title/);
+  assert.match(app, /\$\("dictationText"\)\.textContent = dv\.text/);
+  // The page's own trace lines ({window:{log}}) never carry the dictation.
+  for (const m of app.matchAll(/log: ([^}]*)\}/g)) assert.doesNotMatch(m[1], /dictation|dv\./);
+});
+
+test("the box page (?view=dictation) only shows the words and sends no command", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  const box = app.slice(app.indexOf("function dictationBox("), app.indexOf("// end dictationBox"));
+  assert.ok(box.length > 0, "app.js has no dictationBox");
+  assert.match(app, /view === "dictation"/);
+  assert.doesNotMatch(box, /cmd:/);
+  assert.match(box, /textContent = dv\.title/);
+  assert.match(box, /textContent = dv\.text/);
+});

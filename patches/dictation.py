@@ -623,11 +623,41 @@ class _View:
     def answer(self) -> dict:
         s = dict(self._dictation.status())
         s["key"] = self._key
-        if self._problem:
-            s.update(state="problem", text="", message=self._problem)
+        if self._problem:   # the helper's own: lasting, shown in the pill, never as a dictation
+            s.update(state="problem", text="", message=self._problem, lasting=True)
         elif self._key_problem and s.get("state") == "idle" and not s.get("message"):
             s["message"] = self._key_problem
         return s
+
+
+def _pill_autostart():
+    """pill_autostart, beside this module (voice_mode) or in patches/."""
+    try:
+        from . import pill_autostart
+    except ImportError:
+        import pill_autostart
+    return pill_autostart
+
+
+def pill_shower(base):
+    """Dictation's show() (Task 6): at each press, bring the pill window up for the words, on its
+    own thread so the turn never waits for a window. A closed (quit) pill stays closed: the window
+    then shows only the box. pill_autostart.start_for_dictation decides; a failure is logged by
+    its kind only and dictation goes on without the pill."""
+    pill = Path(base) / "pill"
+
+    def start():
+        try:
+            result, _why = _pill_autostart().start_for_dictation(pill)
+        except Exception as exc:  # noqa: BLE001 - the words are typed anyway
+            log.warning("dictation: pill_start_failed %s", type(exc).__name__)
+            return
+        if result == "failed":
+            log.warning("dictation: pill_start_failed")
+
+    def show():
+        threading.Thread(target=start, name="dictation-pill", daemon=True).start()
+    return show
 
 
 _DEFAULT = object()
@@ -654,7 +684,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         log.warning("dictation: no_local_stt")
     if dictation is None:
         dictation = Dictation(mic or sounddevice_mic(), recognise, keys.Keyboard(),
-                              voice_state or voice_state_reader(), show=lambda: None)
+                              voice_state or voice_state_reader(), show=pill_shower(base))
     view = _View(dictation, label, key_problem)
     endpoint = Endpoint(dictation_client.socket_path(base), view.answer)
     try:

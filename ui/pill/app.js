@@ -4,6 +4,11 @@
 // {"window":{"drag":true}}. "hidden" is sent once on Dismiss; the wrapper then hides the window.
 (function () {
   var M = window.PillModel, $ = function (id) { return document.getElementById(id); };
+  // The same page in the dictation box, the window host's second window (?view=dictation,
+  // look B): it only shows the words. The main page decides whether the box is on screen.
+  var view = null;
+  try { view = new URLSearchParams(window.location.search).get("view"); } catch (e) { /* no URL */ }
+  if (view === "dictation") { dictationBox(); return; }
   var orbButton = $("orbAction"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
   var lastVisible = false, surfaceVisible = true, levelTimer = null;
   var orbPress = null, orbMoved = false;
@@ -15,6 +20,7 @@
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
   var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
   var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
+  var lastDictationPlace = null;   // what the window host was last told: "pill", "box" or "none"
 
   function send(obj) {
     anotherAnswer = M.anotherAnswerAfterSend(anotherAnswer, obj);   // a new Another voice: the old answer is moot
@@ -191,6 +197,23 @@
       var more = document.createElement("div"); more.className = "q m"; more.textContent = vm.queueMore; q.appendChild(more);
     }
     $("keys").replaceChildren.apply($("keys"), vm.keys.map(keysNode));
+    if (vm.dictationNote) { // ruling R17: why the dictation shortcut is not what was set
+      var note = document.createElement("div"); note.textContent = vm.dictationNote; $("keys").appendChild(note);
+    }
+    // Dictation (model.js dictationView): the classic pill grows in place (CSS data-dictation),
+    // the Orb gets its bubble (orb-pill.js, vm.dictation), or the host shows the box. One view
+    // decides all three, so the box never shows beside the grown pill. Words only as text.
+    var dv = M.dictationView(snapshot, { ui: ui || (snapshot && snapshot.ui) || {}, hidden: hidden || quitting,
+      connected: vm.connected });
+    vm.dictation = dv;
+    document.body.dataset.dictation = dv.place || "";
+    $("dictation").dataset.state = dv.state;
+    $("dictationTitle").textContent = dv.title;
+    $("dictationText").textContent = dv.text;
+    if ((dv.place || "none") !== lastDictationPlace) {
+      lastDictationPlace = dv.place || "none";
+      send({ window: { dictation: dv.place || "none" } });   // the place only, never the words
+    }
     if (vm.phase !== lastPhase) { lastPhase = vm.phase; send({ window: { phase: vm.phase } }); } // tray colour
     orbPill.update(vm, snapshot, ui, orbEnabled && vm.mode !== "dot" && !hidden, M.orbSurfaceVisible(lastVisible, surfaceVisible, hidden));
     if (orbPill.active) lastMode = null;
@@ -384,4 +407,28 @@
   document.addEventListener("mouseout", function (e) { if (!e.relatedTarget) setHovered(null); });
   setInterval(render, 1000);
   render();
+
+  // The box page: snapshots in, the words out, nothing sent back but its height (the host's
+  // bridge measures #card). A snapshot older than STALE_MS shows nothing.
+  function dictationBox() {
+    var last = null, at = null;
+    document.body.dataset.view = "dictation";
+    function show() {
+      var connected = at !== null && Date.now() - at <= M.STALE_MS;
+      var dv = M.dictationView(last, { connected: connected });
+      $("dictation").dataset.state = dv.state;
+      $("dictationTitle").textContent = dv.title;
+      $("dictationText").textContent = dv.text;
+      document.body.dataset.dictation = dv.title ? "box" : "";
+    }
+    window.pillReceive = function (json) {
+      var s; try { s = JSON.parse(json); } catch (e) { return; }
+      if (M.incomingKind(s) !== "snapshot") return;
+      last = s; at = Date.now();
+      show();
+    };
+    setInterval(show, 1000);
+    show();
+  }
+  // end dictationBox
 })();

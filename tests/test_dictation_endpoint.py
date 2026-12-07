@@ -496,3 +496,68 @@ def test_a_dictation_failure_is_news_only_while_dictation_is_on(base, monkeypatc
     assert st._helper_wanted("dictation")
     monkeypatch.setenv("VOICEMODE_DICTATE", "off")
     assert not st._helper_wanted("dictation")
+
+
+# -- Task 6: the pill shows it ------------------------------------------------------------
+
+class FakeAutostart:
+    def __init__(self, block=None):
+        self.calls = []
+        self.block = block
+
+    def start_for_dictation(self, base):
+        self.calls.append(Path(base))
+        if self.block is not None:
+            self.block.wait(WAIT)
+        return ("started", "")
+
+
+def test_show_starts_the_pill_window_for_the_box_without_waiting(base, monkeypatch):
+    gate = threading.Event()
+    fake = FakeAutostart(block=gate)
+    monkeypatch.setattr(dictation, "_pill_autostart", lambda: fake)
+    show = dictation.pill_shower(base)
+    began = time.monotonic()
+    show()                                                      # the turn never waits for a window
+    assert time.monotonic() - began < 0.2
+    _wait(lambda: fake.calls, "the pill start")
+    assert fake.calls == [base / "pill"]
+    gate.set()
+
+
+def test_a_pill_that_cannot_start_is_logged_without_words_and_dictation_goes_on(base, monkeypatch, caplog):
+    class Broken:
+        def start_for_dictation(self, b):
+            raise OSError("no powershell here")
+    monkeypatch.setattr(dictation, "_pill_autostart", lambda: Broken())
+    caplog.set_level(logging.WARNING, logger="voice_mode.dictation")
+    dictation.pill_shower(base)()
+    _wait(lambda: "pill_start_failed" in caplog.text, "the log line")
+    assert "OSError" in caplog.text
+
+
+@posix
+def test_the_helper_shows_the_pill_at_each_press(base, monkeypatch):
+    fake = FakeAutostart()
+    monkeypatch.setattr(dictation, "_pill_autostart", lambda: fake)
+    with Helper(base) as h:                                     # a real Dictation (recognise=None)
+        _wait(h.keys.looping.is_set, "the loop")
+        h.keys.handlers[0]()                                    # press
+        h.keys.handlers[1]()                                    # release
+        _wait(lambda: fake.calls, "the pill start")
+    assert fake.calls[0] == base / "pill"
+
+
+@posix
+def test_a_problem_of_the_helper_itself_is_marked_lasting(base):
+    keys = FakeKeys(reason="Ctrl+Alt+Space is used by another program")
+    with Helper(base, keys):
+        _wait(lambda: dictation_client.status(base).get("state") == "problem", "the problem")
+        assert dictation_client.status(base)["lasting"] is True   # the pill shows it, not the box
+
+
+@posix
+def test_a_turn_and_an_idle_helper_are_not_lasting(base):
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert dictation_client.status(base).get("lasting", False) is False

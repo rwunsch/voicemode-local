@@ -1,13 +1,15 @@
 /* The Orb's surfaces. Each drawn shape fills its native window edge to edge, so the hosts
    size the window to the shape and nothing transparent takes clicks (PR #8: DWM
    transparency on Windows has no region). Sizes, in CSS px, shared with the hosts:
-   row 56 (the orb's square), status 34, strip 328 x 90, menu 328 x 340, settings 328 x 650. */
+   row 56 (the orb's square), status 34, strip 328 x 90, menu 328 x 340, settings 328 x 650.
+   Dictation's bubble beside the Orb (Task 6): dictation 328 x 140. */
 #pillTheme { display: block; }
 #orbStrip, #orbStatus { display: none; }
 body[data-orb-layout] {
   --orb-row: 56px;
   --orb-status: 34px;
   --orb-strip-inset: 12px;
+  --orb-dictation: 140px;
 }
 body[data-orb-layout] #pillTheme {
   --orb-panel-bg: var(--spectrum-background-elevated-color, var(--bg));
@@ -170,6 +172,19 @@ body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) .orb {
   background: radial-gradient(ellipse at 42% 25%, #9a9db3, #5e627f 46%, #252838 88%);
 }
 body[data-orb-layout][data-mic-muted=true]:not([data-tone=speaking]) :is(.orb-pigment, .orb-stars) { opacity: 0; }
+/* Dictation's look A in the Orb (Robert, 2026-12-03): a bubble beside the Orb, the newest words
+   at its foot. Its own window shape (orb-pill.js surface "dictation"); the strip and the panels
+   wait until it has gone. */
+body[data-orb-layout][data-dictation=pill] .dictation {
+  display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden;
+  position: absolute; z-index: 3; top: 0; bottom: 0; left: 0; right: calc(var(--orb-row) + 4px);
+  padding: 10px 14px; border-radius: 18px;
+  background: var(--orb-panel-bg); border: 1px solid var(--orb-panel-border);
+}
+body[data-orb-layout][data-orb-side=left][data-dictation=pill] .dictation { left: calc(var(--orb-row) + 4px); right: 0; }
+body[data-orb-layout][data-orb-surface=dictation] :is(#orbStrip, #orbStatus, .orb-panel) { display: none; }
+body[data-orb-layout][data-orb-surface=dictation] .top::before { opacity: 0; }
+
 @media (prefers-reduced-motion: reduce) {
   body[data-orb-layout] .orb-pigment:not(.orb-blue)::after { display: none; }
   body[data-orb-layout] :is(#orbStrip, #orbStatus, .orb-pigment, .orb-shade),

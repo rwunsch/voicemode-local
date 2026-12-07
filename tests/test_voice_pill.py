@@ -6,6 +6,7 @@ State goes to tmp_path only. The control socket is a fake in a short /tmp dir
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -303,7 +304,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
                       "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
-                      "still_listening", "voice_per_chat", "voice_choices"}
+                      "still_listening", "voice_per_chat", "voice_choices", "dictation"}
     assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
@@ -2078,3 +2079,211 @@ def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
     vp.gather(ctx)
     err = capsys.readouterr().err
     assert err.count("no audio level") == 1 and "77" in err
+
+
+# -- Dictation (Task 6): the helper's words in the snapshot -------------------------------------
+# The dictation helper answers status on its own endpoint (dictation_client). Its words stay in
+# memory: in the snapshot line to the window, never on disk or in a log. A real Endpoint serves a
+# fake answer here, in the short sock_dir (AF_UNIX paths are short); no microphone, no shortcut.
+
+dc = _load("dictation_client")
+
+
+class FakeHelper:
+    """The dictation helper's endpoint with an answer the test sets."""
+
+    def __init__(self, home, answer=None):
+        self.answer = answer if answer is not None else {"state": "idle", "text": "", "message": "",
+                                                         "seq": 0, "key": "Ctrl+Alt+Space"}
+        self.endpoint = dc.Endpoint(dc.socket_path(home), lambda: dict(self.answer))
+        self.endpoint.start()
+
+    def set(self, **kw):
+        self.answer = {**self.answer, **kw}
+
+    def close(self):
+        self.endpoint.close()
+
+
+@pytest.fixture
+def helper(ctx, sock_dir):
+    ctx.dictation_home = sock_dir
+    h = FakeHelper(sock_dir)
+    yield h
+    h.close()
+
+
+WORDS = "the quick brown fox jumps"
+
+
+def test_snapshot_has_no_dictation_without_a_helper_or_with_nothing_to_say():
+    assert snap()["dictation"] is None
+    assert snap(dictation={})["dictation"] is None
+    assert snap(dictation={"state": "idle", "text": "", "message": "", "seq": 3})["dictation"] is None
+    assert snap(dictation={"state": "dancing", "text": WORDS})["dictation"] is None
+    assert snap(dictation="garbage")["dictation"] is None
+
+
+@pytest.mark.parametrize("state", ["listening", "writing", "problem"])
+def test_snapshot_carries_the_dictation_state_text_and_message(state):
+    d = {"state": state, "text": WORDS, "message": "m", "seq": 9, "key": "Ctrl+Alt+Space"}
+    assert snap(dictation=d)["dictation"] == {"state": state, "text": WORDS, "message": "m", "lasting": False}
+
+
+def test_an_idle_helper_message_is_kept_for_the_pill():
+    # Ruling R17: an invalid key leaves the helper idle with the reason in "message".
+    d = {"state": "idle", "text": "", "message": "'banana' is not a key name; using Ctrl+Alt+Space"}
+    assert snap(dictation=d)["dictation"] == {**d, "lasting": False}
+    lasting = {"state": "problem", "text": "", "message": "taken", "lasting": True}
+    assert snap(dictation=lasting)["dictation"] == lasting
+
+
+@pytest.mark.parametrize("state,interval", [
+    ("listening", 0.1), ("writing", 0.1), ("problem", 0.1), ("idle", None)])
+def test_snapshots_come_every_0_1_s_while_a_dictation_runs(monkeypatch, state, interval):
+    import io
+    assert vp.DICTATION_INTERVAL_S == 0.1
+    d = {"state": state, "text": "", "message": "x", "lasting": False}
+    monkeypatch.setattr(vp, "gather", lambda ctx: {"phase": "working", "dictation": d})
+    assert vp._emit(None, io.StringIO()) == (interval if interval is not None else vp.IDLE_INTERVAL_S)
+    # A lasting problem (the shortcut is taken) is no running dictation.
+    d = {"state": "problem", "text": "", "message": "taken", "lasting": True}
+    monkeypatch.setattr(vp, "gather", lambda ctx: {"phase": "working", "dictation": d})
+    assert vp._emit(None, io.StringIO()) == vp.IDLE_INTERVAL_S
+
+
+def test_gather_reads_the_dictation_helper(ctx, helper):
+    assert vp.gather(ctx)["dictation"] is None                  # idle, nothing to say
+    helper.set(state="listening", text=WORDS)
+    assert vp.gather(ctx)["dictation"] == {"state": "listening", "text": WORDS, "message": "", "lasting": False}
+
+
+def test_the_dictation_home_is_the_base_folder_above_the_pill_state(tmp_path):
+    c = vp.Context(base=tmp_path / "pill")
+    assert c.dictation_home == tmp_path                         # <base>/dictation.sock, as the helper
+
+
+def test_a_dictation_changes_neither_the_close_nor_the_saved_ui(ctx, helper):
+    st.set_pill_closed(True, ctx.base)
+    ui = {"expanded": True, "docked": True, "tucked": True, "side": "left", "minimized": False}
+    st.save_ui(ui, ctx.base)
+    before = (ctx.base / "ui.json").read_bytes()
+    helper.set(state="listening", text=WORDS)
+    snap_ = vp.gather(ctx)
+    assert snap_["visible"] is False and snap_["dictation"]["state"] == "listening"
+    helper.set(state="writing")
+    vp.gather(ctx)
+    helper.set(state="idle", text="")
+    vp.gather(ctx)
+    assert st.pill_closed(ctx.base)
+    assert (ctx.base / "ui.json").read_bytes() == before
+
+
+def test_the_backend_stays_up_hidden_while_the_dictation_helper_runs(ctx, helper, monkeypatch):
+    st.set_pill_closed(True, ctx.base)                         # quit earlier; no voice session
+    value, lines = _run(ctx, monkeypatch, start_grace=0.0, quit_grace=0.2, keep_open_s=1.0)
+    assert value is None and {"quit": True} not in lines
+    assert lines and all(x["visible"] is False for x in lines if "phase" in x)
+    assert st.pill_closed(ctx.base)
+
+
+def test_the_backend_quits_once_the_helper_has_gone_too(ctx, helper, monkeypatch):
+    helper.close()
+    value, lines = _run(ctx, monkeypatch, start_grace=0.0, quit_grace=0.2)
+    assert value == vp.EXIT_DONE
+
+
+def test_a_dictation_start_is_seen_between_idle_snapshots(ctx, helper, monkeypatch):
+    """The full snapshot comes every 1 s between turns; while a helper is there, its status alone
+    is asked every DICTATION_WATCH_S, so "Listening" shows at once, not up to a second late."""
+    import io
+    monkeypatch.setattr(vp, "IDLE_INTERVAL_S", 5.0)
+    r, w = os.pipe()
+    out = io.StringIO()
+    t = threading.Thread(target=lambda: vp.run_stdio(ctx, stdin_fd=r, out=out), daemon=True)
+    t.start()
+    time.sleep(0.3)
+    started = time.monotonic()
+    helper.set(state="listening", text=WORDS)
+    seen = None
+    while time.monotonic() - started < 2.0 and seen is None:
+        for line in out.getvalue().splitlines():
+            x = json.loads(line)
+            if (x.get("dictation") or {}).get("state") == "listening":
+                seen = time.monotonic() - started
+        time.sleep(0.02)
+    os.close(w)
+    t.join(5)
+    os.close(r)
+    assert seen is not None and seen < vp.DICTATION_WATCH_S + 0.35
+
+
+def test_no_dictated_word_reaches_stderr_or_a_file(ctx, helper, capfd):
+    st.register_session(os.getpid(), "a", None, ctx.base)
+    helper.set(state="listening", text=WORDS)
+    import io
+    out = io.StringIO()
+    vp._emit(ctx, out)
+    assert WORDS in out.getvalue()                              # the window gets the words
+    _, err = capfd.readouterr()
+    assert "quick brown" not in err
+    for path in Path(ctx.base).rglob("*"):
+        if path.is_file():
+            assert b"quick brown" not in path.read_bytes(), path
+
+
+# -- the Windows box window (pill-windows.ps1, look B) ----------------------------------------
+
+PS1_TEXT = (PATCHES.parent / "pill-windows.ps1").read_text(encoding="utf-8")
+
+
+def _cs_member(signature):
+    start = PS1_TEXT.index(signature)
+    body = PS1_TEXT.index("{", start)
+    depth = 0
+    for i in range(body, len(PS1_TEXT)):
+        depth += PS1_TEXT[i] == "{"
+        depth -= PS1_TEXT[i] == "}"
+        if depth == 0:
+            return PS1_TEXT[start:i + 1]
+    raise AssertionError(signature)
+
+
+def test_the_box_is_a_second_window_of_the_same_page():
+    init = _cs_member("void InitBox(")
+    assert 'Navigate("https://" + HOST + "/index.html?view=dictation")' in init
+    assert "BOX_W = 640" in PS1_TEXT
+    # never active, not in Alt+Tab, click-through, no taskbar button
+    assert "0x08000000 | 0x80 | 0x20 | 0x80000" in init          # NOACTIVATE | TOOLWINDOW | TRANSPARENT | LAYERED
+    assert "ShowInTaskbar = false, ShowActivated = false, Topmost = true" in init
+    assert "SetLayeredWindowAttributes(boxHwnd, 0, 255, 2)" in init
+    assert "AddHook(WndProc)" in init                            # WM_MOUSEACTIVATE: MA_NOACTIVATE
+    assert "PermissionRequested" in init and "NavigationStarting" in init
+
+
+def test_the_box_sits_at_the_bottom_centre_of_the_screen_with_the_active_window():
+    place = _cs_member("void PlaceBox(")
+    assert "MonitorFromWindow(GetForegroundWindow(), 2)" in place
+    assert "a.left + (a.right - a.left - w) / 2" in place
+    assert "a.bottom - h - Scale(BOX_MARGIN, boxHwnd)" in place
+    assert "SW_SHOWNOACTIVATE" in place or "ShowWindow(boxHwnd, 4)" in place
+
+
+def test_the_page_decides_the_box_and_the_host_logs_no_words():
+    window = _cs_member("void OnWindowMessage(")
+    assert 'w.TryGetValue("dictation", out v)' in window
+    show = _cs_member("void ShowBox(")
+    on_line = _cs_member("void OnLine(")
+    box_msg = _cs_member("void OnBoxMessage(")
+    assert "boxCtl.CoreWebView2.PostWebMessageAsString(line)" in on_line
+    for body in (show, on_line, box_msg):
+        for call in re.findall(r"Log\(([^;]*)\);", body):
+            assert re.fullmatch(r'"[^"]*"', call.strip()), call    # fixed words only
+    # A box message is only its height: nothing it sends reaches the backend or the log.
+    assert "Send(stdin" not in box_msg and "OnWindowMessage" not in box_msg
+
+
+def test_every_page_command_logged_by_the_host_is_its_name_only():
+    page = _cs_member("void OnPageMessage(")
+    for call in re.findall(r"Log\(([^;]*)\);", page):
+        assert call.strip().endswith("+ v") and "text" not in call, call

@@ -97,3 +97,12 @@ def test_no_dead_mini_or_region_code_is_left():
     assert "orbRegion" not in PS1 and "orbRegion" not in app
     assert "data-mode=mini" not in pill_css and "data-conceal" not in pill_css
     assert "miniPointer" not in app
+
+
+def test_the_dictation_bubble_has_the_same_size_on_the_page_and_in_the_host():
+    """Dictation's look A in the Orb (Robert, 2026-12-03): a bubble beside the Orb, its own shape."""
+    m = re.search(r"dictation (\d+) x (\d+)", CSS)
+    assert m, "orb-pill.css states no dictation size"
+    assert (int(m.group(1)), int(m.group(2))) == (ps1_const("ORB_OPEN_WIDTH"), ps1_const("ORB_DICTATION_H"))
+    assert f"--orb-dictation: {m.group(2)}px" in CSS
+    assert 'orbSurface == "dictation"' in PS1
