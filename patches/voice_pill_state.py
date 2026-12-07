@@ -1623,7 +1623,9 @@ def voices_in_use(base=None, exclude=None) -> dict:
     _choice) does not count: the voice it speaks does (Talos on FELIX #2219). Also the override
     of a live process that
     is not registered (yet): a session is given its voice before it registers, so a second one
-    starting meanwhile must not be given the same (review, 2026-11-29)."""
+    starting meanwhile must not be given the same (review, 2026-11-29). The override of a process
+    that has exited is removed: voice_stop unregisters a session but keeps it, so live_sessions
+    never prunes it once the chat exits."""
     out, seen = {}, set()
     for s in live_sessions(base):
         seen.add(s["pid"])
@@ -1639,7 +1641,14 @@ def voices_in_use(base=None, exclude=None) -> dict:
             pid = int(path.stem.split("-", 1)[1])
         except ValueError:
             continue
-        if pid == exclude or pid in seen or process_start(pid) is None:
+        if pid == exclude or pid in seen:
+            continue
+        if process_start(pid) is None:
+            # Gone (both checks: ps or OpenProcess failing for a moment is not gone): remove it,
+            # or every later pick probes it again, one ps spawn each on macOS (Talos on FELIX
+            # #2219). A dead process cannot come back for it; a reused pid has another start.
+            if not pid_exists(pid):
+                _unlink(path)
             continue
         voice = get_override(pid, base).get("voice")
         if voice:

@@ -542,6 +542,32 @@ def test_an_override_of_a_dead_process_is_not_in_use(base, others):
     assert "am_puck" not in st.voices_in_use(base)
 
 
+# Talos on FELIX #2219: an override of an exited chat (voice_stop unregisters but keeps it; the
+# chat then exits, so live_sessions never prunes it) was skipped but never removed, so every later
+# pick probed it again: one ps spawn each on macOS, for ever more files.
+
+def test_an_override_of_a_dead_process_is_removed_once_seen(base, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    st.set_override(p.pid, "am_puck", None, base, assigned="random")
+    p.wait()
+    st.voices_in_use(base)
+    assert not st._override_path(p.pid, base).exists()
+    probed = []
+    real = st.process_start
+    monkeypatch.setattr(st, "process_start", lambda pid: probed.append(pid) or real(pid))
+    st.voices_in_use(base)
+    assert p.pid not in probed                      # not probed again
+
+
+def test_an_override_is_kept_when_the_start_cannot_be_read_but_the_process_lives(base, others, monkeypatch):
+    """ps (or OpenProcess) failing for a moment is not "gone": the user's choice must stay."""
+    b, = others(1)
+    st.set_override(b, "am_puck", None, base)
+    monkeypatch.setattr(st, "process_start", lambda pid: None)
+    st.voices_in_use(base)
+    assert st._override_path(b, base).exists()
+
+
 def test_two_sessions_starting_together_do_not_both_count_as_first(base, others, monkeypatch):
     import threading
     real = st.register_session
