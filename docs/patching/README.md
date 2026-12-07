@@ -103,6 +103,8 @@ we):
 | `VOICEMODE_ECHO_ASSISTANT_LABEL` | `Claude` | the agent's name in the line; a plain default, the client is not detected |
 | `VOICEMODE_ECHO_USER_LABEL` | `User` | the user's name in the line |
 
+A label has `*` and backticks removed, whitespace collapsed to single spaces, matching surrounding quotes stripped (also from the environment), is cut at 40 characters; empty after that, it is the default.
+
 Each is read from the environment, else `~/.voicemode/voicemode.env`
 (`voice_pill_state.setting`), **once, when voice-mode starts**: the description is built when
 the tool is registered, so a change needs a reconnect (`/mcp` in Claude Code). Line breaks,

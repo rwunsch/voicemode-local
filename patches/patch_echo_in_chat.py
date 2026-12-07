@@ -25,7 +25,9 @@ a reconnect, /mcp in Claude Code), each from the environment, else ~/.voicemode/
                                   the description is upstream's to the byte. Default on.
   VOICEMODE_ECHO_ASSISTANT_LABEL  the agent's name in the line, default Claude
   VOICEMODE_ECHO_USER_LABEL       the user's name in the line, default User
-Line breaks, * and ` are removed from a label; blank after that is the default.
+A label: * and ` removed, any whitespace (tab, no-break space ...) collapsed to single spaces,
+matching surrounding quotes stripped (also from the environment), at most 40 characters; empty
+after that is the default.
 Independent of VOICEMODE_SAVE_CONVERSATION_TEXT, which is about text stored on disk.
 
 Idempotent (marker); on drift prints ANCHOR DRIFT, exits 1 and leaves the file untouched.
@@ -54,8 +56,11 @@ def _vml_echo_in_chat(fn):
             return os.environ.get(name)
 
     def label(name, default):
-        value = re.sub(r"[\\r\\n*`]", "", setting(name) or "").strip()
-        return value or default
+        value = re.sub(r"[*`]", "", str(setting(name) or ""))
+        value = re.sub(r"\\s+", " ", value).strip()
+        if len(value) > 1 and value[0] == value[-1] and value[0] in "\\"'":
+            value = value[1:-1].strip()
+        return value[:40].strip() or default
 
     switch = str(setting("VOICEMODE_ECHO_IN_CHAT") or "").strip().strip("\\"'").strip().lower()
     if switch in ("false", "0", "no", "off") or not fn.__doc__:

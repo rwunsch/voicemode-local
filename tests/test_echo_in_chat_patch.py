@@ -144,8 +144,34 @@ def test_a_label_cannot_break_the_markdown(env, patched, monkeypatch):
     monkeypatch.setenv("VOICEMODE_ECHO_ASSISTANT_LABEL", "  **Fe`lix**\r\nx  ")
     monkeypatch.setenv("VOICEMODE_ECHO_USER_LABEL", " * ` ")
     doc = _describe(patched)
-    assert "`> **Felixx (voicemode):** <message>`" in doc
+    assert "`> **Felix x (voicemode):** <message>`" in doc   # the line break becomes one space
     assert "`> **User (voicemode):** <reply>`" in doc   # blank after cleaning: the default
+
+
+def test_label_whitespace_collapses_to_single_spaces(env, patched, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_ECHO_ASSISTANT_LABEL", "Fe\tlix \u00a0 \u2003 Bot")
+    doc = _describe(patched)
+    assert "`> **Fe lix Bot (voicemode):** <message>`" in doc
+
+
+@pytest.mark.parametrize("raw", ['"Felix"', "'Felix'", ' "Felix" '])
+def test_matching_quotes_around_a_label_are_stripped_from_the_environment(env, patched, monkeypatch, raw):
+    monkeypatch.setenv("VOICEMODE_ECHO_ASSISTANT_LABEL", raw)
+    assert "`> **Felix (voicemode):** <message>`" in _describe(patched)
+
+
+def test_a_label_is_capped_at_40_characters(env, patched, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_ECHO_ASSISTANT_LABEL", "A" * 39 + "B" * 30)
+    doc = _describe(patched)
+    assert "`> **" + "A" * 39 + "B (voicemode):** <message>`" in doc
+    assert "BB" not in doc
+
+
+@pytest.mark.parametrize("raw", ["", "   ", '""', "\t\u00a0", "''"])
+def test_an_empty_label_falls_back_to_the_default(env, patched, monkeypatch, raw):
+    monkeypatch.setenv("VOICEMODE_ECHO_ASSISTANT_LABEL", raw)
+    monkeypatch.setenv("VOICEMODE_ECHO_USER_LABEL", raw)
+    assert DEFAULT_LINE in _describe(patched)
 
 
 def test_a_broken_settings_reader_falls_back_to_the_environment(env, patched, monkeypatch, tmp_path):
