@@ -246,10 +246,9 @@ def test_services_answer_on_loopback_only_then_stop(install):
         # The CUDA build, started as the service, runs on the GPU: its own line says so.
         stt_log = json.loads((install["root"] / "run" / "state.json").read_text(encoding="utf-8"))["stt"]["log"]
         if (install["runtime"] / "services" / "whisper" / "ggml-cuda.dll").is_file():
-            backend = [line for line in Path(stt_log).read_text(errors="replace").splitlines()
-                       if "whisper_backend_init_gpu" in line]
-            print(f"[serve] stt backend: {backend}")
-            assert any("using CUDA" in line for line in backend), backend
+            found = vn_devices().whisper_device(stt_log)
+            print(f"[serve] stt: {found}")
+            assert found.device == "card" and found.name.startswith("CUDA"), found
         others = _other_addresses()
         print(f"[serve] other addresses tried: {others}")
         assert others, "no non-loopback address to try: the check would prove nothing"
@@ -837,6 +836,11 @@ def test_gpu_detection_on_this_machine(monkeypatch):
     monkeypatch.setenv("VOICEMODE_WHISPER_GPU", "auto")
     choice = vn.whisper_choice()
     assert choice["build"] == "cuda" and found["gpu"] in choice["reason"]
+
+
+def vn_devices():
+    from vml_supervisor import devices
+    return devices
 
 
 def _seeded(item):

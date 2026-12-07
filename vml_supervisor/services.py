@@ -59,6 +59,7 @@ from .hooks import Hooks, load_hooks
 from .ports import choose_port, port_candidates, requested_port
 from .procs import (LOOPBACK, WINDOWS, alive, background_options, detach, kill_tree, listener_pids, owned,
                     process_command, process_tree, require_psutil, stop_signals_held)
+from . import output as raw_output
 from .profile import HostProfile, blocking
 from .result import Result
 from .state import atomic_json, live_leases, read_json, read_state, service_lock, write_lease, write_state
@@ -351,7 +352,11 @@ def _start(profile, hooks, kind, port, runtime, env, working_dir, job, state, re
     if unusable is not None:
         results.append(Result(*unusable, {"service": kind, "command": list(command), "marker": marker}))
         return None
-    log = run_dir / f"{kind}.log"
+    try:
+        log = raw_output.fresh(run_dir, kind)   # this start's own file
+    except OSError as error:
+        results.append(Result("service_start_failed", f"{kind}: no output file: {error}", {"service": kind}))
+        return None
     with stop_signals_held():
         if WINDOWS:
             try:
@@ -468,10 +473,11 @@ def wait_until_ready(profile: HostProfile, started: dict | None = None, deadline
     results: list[Result] = []
     for kind in (profile.services if kinds is None else kinds):
         spec = profile.services[kind]
-        log = str(run_dir / f"{kind}.log")
         while True:
             state, _ = read_json(run_dir / "state.json", {})
             entry = state.get(kind) if isinstance(state, dict) else None
+            log = entry.get("log") if isinstance(entry, dict) else None
+            log = log if isinstance(log, str) else str(run_dir / raw_output.FOLDER)
             if isinstance(entry, dict) and isinstance(entry.get("failed"), str):
                 # The Windows host could not start it: said at once, not after start_timeout.
                 data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
@@ -507,7 +513,6 @@ def wait_until_ready(profile: HostProfile, started: dict | None = None, deadline
                 break
             if usable and not owned(entry):
                 # Recorded, not answering, and the recorded process is gone: it died after its record.
-                log = entry.get("log") if isinstance(entry.get("log"), str) else log
                 results.append(Result("service_exited", f"{kind} (process {entry['pid']}) is gone; see {log}",
                                       {"service": kind, "pid": entry["pid"], "log": log}))
                 break
