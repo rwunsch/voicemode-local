@@ -520,3 +520,19 @@ def test_another_voice_aimed_elsewhere_says_so(ctx, other):
     _floor(ctx)
     reply = vp.handle_command({"cmd": "random_voice", "pid": other}, ctx)
     assert reply["window"]["another_voice"] == "none"
+    assert reply["window"]["detail"] == "the speaking chat changed; try again"
+
+
+# Review 2026-12-07: every refusal said "the speaking chat changed", also with no floor at all
+# or a pid that is not a number. Each case gets its own reason.
+def test_another_voice_aimed_with_no_floor_says_there_is_no_chat(ctx):
+    reply = vp.handle_command({"cmd": "random_voice", "pid": PID}, ctx)
+    assert reply["window"] == {"another_voice": "none", "detail": "no chat to change"}
+
+
+def test_another_voice_with_a_pid_that_is_not_a_number_says_so(ctx):
+    _floor(ctx)
+    for bad in ("123", None, 1.5, True):
+        reply = vp.handle_command({"cmd": "random_voice", "pid": bad}, ctx)
+        assert reply["window"]["another_voice"] == "none"
+        assert reply["window"]["detail"] == "the page named no chat; try again", bad

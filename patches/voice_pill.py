@@ -972,15 +972,26 @@ def _set_barge(ctx, on: bool) -> None:
             ctx.barge_thread.start()
 
 
-def _aimed_elsewhere(msg, ctx) -> bool:
-    """A pick or click names the floor pid the page saw ("pid"). True when it names another
-    session than the one holding the floor now: it was aimed before the floor moved. A message
-    without "pid" (an older page, FELIX's own) is never refused."""
+def _aimed_elsewhere_why(msg, ctx):
+    """A pick or click names the floor pid the page saw ("pid"). Why it must be refused, or None:
+    no floor now, a pid that is not a number, or another session than the one holding the floor
+    now (it was aimed before the floor moved). A message without "pid" (an older page, FELIX's
+    own) is never refused."""
     if "pid" not in msg:
-        return False
+        return None
     floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                       st._read_json(ctx.base / "last_floor.json"))
-    return not floor or type(msg["pid"]) is not int or msg["pid"] != floor["pid"]
+    if not floor:
+        return "no chat to change"
+    if type(msg["pid"]) is not int:
+        return "the page named no chat; try again"
+    if msg["pid"] != floor["pid"]:
+        return "the speaking chat changed; try again"
+    return None
+
+
+def _aimed_elsewhere(msg, ctx) -> bool:
+    return _aimed_elsewhere_why(msg, ctx) is not None
 
 
 def _another_voice_none(detail):
@@ -1069,8 +1080,9 @@ def handle_command(msg, ctx=None):
     elif cmd == "random_voice":
         # Per chat: another random free voice of the floor's language. When nothing changes the
         # page is told why (Orb live try 2026-12-05: the click was a silent no-op).
-        if _aimed_elsewhere(msg, ctx):
-            return _another_voice_none("the speaking chat changed; try again")
+        why = _aimed_elsewhere_why(msg, ctx)
+        if why:
+            return _another_voice_none(why)
         floor, _ = _floor(st.live_sessions(ctx.base), read_conch(ctx.home),
                           st._read_json(ctx.base / "last_floor.json"))
         if not floor:
