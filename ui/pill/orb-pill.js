@@ -310,9 +310,14 @@
     lang.addEventListener("change", function () {
       if (panel !== "settings" || lang.value === rendered.language) return;
       rendered.language = lang.value;
-      var classic = $("language");
-      classic.value = lang.value;
-      classic.onchange();
+      $("language").value = lang.value;   // classic shows it too
+      // As classic's handler (app.js), but aimed at the chat this menu showed (rendered.pid), as
+      // the voice picks are: classic's floorPid has already moved to a new floor, so a late pick
+      // went out for the new chat and the backend applied it there (Talos on FELIX #2219).
+      var current = snapshot && snapshot.voice;
+      var next = M.voiceForLanguage(snapshot && snapshot.voices_by_language, lang.value, current);
+      if (next && next !== current) send(M.aimedAt({ cmd: "set_voice", voice: next }, rendered.pid));
+      send(M.aimedAt({ cmd: "set_language", language: lang.value }, rendered.pid));
     });
     voice.addEventListener("change", function () {
       if (panel !== "settings" || voice.value === rendered.voice) return;
