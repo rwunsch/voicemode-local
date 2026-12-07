@@ -29,7 +29,15 @@ Labels: `label` is the resolved name, including the override.
 - `{"cmd": "set_voice", "voice": <id>}` and `{"cmd": "set_language", "language": <name>}`: unchanged; act on the floor's session.
 - Optional `"pid"` on `set_voice`, `set_language` and `random_voice`: the floor pid the window showed. A command naming another
   session than the floor now is dropped (a late pick); without `"pid"` it applies as before.
-- NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language, among the voices the pill shows (never one it hides, such as dm_martin without its model). A no-op when there is none.
+- NEW `{"cmd": "random_voice"}`: give the floor's session another random free voice of its language, among the voices the pill shows (never one it hides, such as dm_martin without its model).
+  The pick is stored as the user's choice (as `set_voice`), not as a server-assigned random voice: it wins over a voice the chat
+  passes itself, then and later (2026-12-05; before, a chat that passed its own voice ignored it). The same holds for
+  `voice_session_voice("random")`.
+- Answer (2026-12-07): when `random_voice` changes nothing, the backend replies to the window with
+  `{"window": {"another_voice": "none", "detail": <why>}}`; `detail` is one of "no chat to change" (no floor),
+  "the page named no chat; try again" (`pid` not a number), "the speaking chat changed; try again" (`pid` is not the floor),
+  or "no other free <language> voice; still <voice>". The window shows it in the voice settings' status line for a few
+  seconds, and drops it once the floor or its voice changes or a new `random_voice` is sent. Nothing is sent when it worked.
 
 ## MCP tools (registered in voice_barge_tool, so FELIX's VOICEMODE_TOOLS_ENABLED needs no change)
 - `voice_session_voice(action: "status" | "random" | <voice id>)`: the calling session's voice.

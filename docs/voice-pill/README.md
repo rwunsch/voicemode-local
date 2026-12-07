@@ -943,8 +943,11 @@ now begins with the name.
 
 **Pill** (`voice_pill.py`): `sessions[i].voice` / `.language`, `floor.voice` / `.language`,
 `voice_per_chat`, `voice_choices` (the floor's language, each id with `in_use_by`), and the command
-`{"cmd": "random_voice"}` (no-op when no other voice is free). The pill's random pick is not
-written as the remembered last choice.
+`{"cmd": "random_voice"}` (when nothing changes, e.g. no other voice is free, it answers
+`{"window": {"another_voice": "none", "detail": ...}}` and the window shows why; see
+`per-chat-interface.md`). The pill's random pick is not written as the remembered last choice, but
+it counts as the user's pick for that chat, as does `voice_session_voice` "random": it beats a
+voice the chat passes later.
 
 Tests: `tests/test_per_chat_voice.py`, `test_per_chat_tools.py`, `test_per_chat_pill.py`,
 `test_per_chat_patches.py` (fake voice lists and sleeping child processes as other sessions).
