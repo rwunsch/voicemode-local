@@ -568,6 +568,70 @@ def test_an_override_is_kept_when_the_start_cannot_be_read_but_the_process_lives
     assert st._override_path(b, base).exists()
 
 
+# Review minor 5 (2026-12-07): on Windows process_start and pid_exists both go through the same
+# OpenProcess call and both read an exception from the transport as "gone", so one transient error
+# deleted a live chat's saved choice. Only a positive "no such process" may remove it.
+
+class _BrokenTransport:
+    def __getattr__(self, name):
+        def fail(*a, **k):
+            raise OSError("OpenProcess failed for a moment")
+        return fail
+
+
+@pytest.mark.parametrize("transport", ["raises", "method_raises", "no_process_gone"])
+def test_on_windows_an_error_from_the_transport_never_removes_an_override(base, monkeypatch, transport):
+    st.set_override(424242, "am_puck", None, base)
+    monkeypatch.setattr(st, "_on_windows", lambda: True)
+    if transport == "raises":
+        def broken():
+            raise OSError("no kernel32")
+        monkeypatch.setattr(st, "_control_transport", broken)
+    elif transport == "method_raises":
+        monkeypatch.setattr(st, "_control_transport", lambda: _BrokenTransport())
+    else:   # an older installed transport: process_start_time None, process_alive False, no more
+        class Old:
+            def process_start_time(self, pid):
+                return None
+
+            def process_alive(self, pid):
+                return False
+        monkeypatch.setattr(st, "_control_transport", lambda: Old())
+    st.voices_in_use(base)
+    assert st._override_path(424242, base).exists()
+
+
+def test_on_windows_an_override_is_removed_when_the_transport_says_the_process_is_gone(base, monkeypatch):
+    class Gone:
+        def process_start_time(self, pid):
+            return None
+
+        def process_alive(self, pid):
+            return False
+
+        def process_gone(self, pid):
+            return pid == 424242
+    st.set_override(424242, "am_puck", None, base)
+    st.set_override(424243, "bf_emma", None, base)
+    monkeypatch.setattr(st, "_on_windows", lambda: True)
+    monkeypatch.setattr(st, "_control_transport", lambda: Gone())
+    st.voices_in_use(base)
+    assert not st._override_path(424242, base).exists()
+    assert st._override_path(424243, base).exists()        # unknown: kept
+
+
+def test_on_posix_an_error_that_is_not_no_such_process_keeps_the_override(base, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    st.set_override(p.pid, "am_puck", None, base)
+    p.wait()
+
+    def kill(pid, sig):
+        raise OSError("EINVAL for a moment")
+    monkeypatch.setattr(st.os, "kill", kill)
+    st.voices_in_use(base)
+    assert st._override_path(p.pid, base).exists()
+
+
 def test_two_sessions_starting_together_do_not_both_count_as_first(base, others, monkeypatch):
     import threading
     real = st.register_session

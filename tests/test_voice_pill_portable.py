@@ -415,6 +415,71 @@ def test_transport_liveness_is_windows_only():
         ct.process_alive(os.getpid())
 
 
+class _FakeKernel:
+    """Just enough of ct._api() for process_gone: OpenProcess, the last error, the wait and the
+    exit code (review minor 5, 2026-12-07)."""
+
+    def __init__(self, opens, last_error=0, wait=0, exit_code=None):
+        import types
+        self.opens, self.last_error, self.wait, self.exit_code = list(opens), last_error, wait, exit_code
+        self.closed = []
+        self.ctypes = types.SimpleNamespace(get_last_error=lambda: self.last_error,
+                                            byref=lambda x: x)
+        self.w = types.SimpleNamespace(DWORD=lambda: types.SimpleNamespace(value=0))
+
+    def OpenProcess(self, access, inherit, pid):
+        return self.opens.pop(0) if self.opens else None
+
+    def WaitForSingleObject(self, h, ms):
+        return self.wait
+
+    def GetExitCodeProcess(self, h, code):
+        if self.exit_code is None:
+            return 0
+        code.value = self.exit_code
+        return 1
+
+    def CloseHandle(self, h):
+        self.closed.append(h)
+
+
+@pytest.mark.parametrize("kernel,gone", [
+    (dict(opens=[None, None], last_error=87), True),          # ERROR_INVALID_PARAMETER: no such pid
+    (dict(opens=[None, None], last_error=5), False),          # access denied: it exists
+    (dict(opens=[None, None], last_error=8), False),          # out of memory etc.: unknown
+    (dict(opens=[7], wait=0), True),                          # signalled: it has exited
+    (dict(opens=[7], wait=0x102), False),                     # timeout: running
+    (dict(opens=[7], wait=0xFFFFFFFF), False),                # WAIT_FAILED: unknown
+    (dict(opens=[None, 7], exit_code=0), True),               # no SYNCHRONIZE, exit code 0
+    (dict(opens=[None, 7], exit_code=259), False),            # STILL_ACTIVE
+    (dict(opens=[None, 7], exit_code=None), False),           # GetExitCodeProcess failed
+])
+def test_process_gone_is_true_only_for_a_positive_answer(monkeypatch, kernel, gone):
+    api = _FakeKernel(**kernel)
+    monkeypatch.setattr(ct, "_api", lambda: api)
+    assert ct.process_gone(4242) is gone
+    assert api.closed == ([7] if 7 in kernel["opens"] else [])
+
+
+def test_pid_gone_on_windows_is_false_on_any_error(monkeypatch, windows):
+    def broken():
+        raise OSError("no kernel32")
+    monkeypatch.setattr(st, "_control_transport", broken)
+    assert st.pid_gone(42) is False
+    monkeypatch.setattr(st, "_control_transport", lambda: FakeTransport({}))   # no process_gone
+    assert st.pid_gone(42) is False
+
+
+def test_pid_gone_on_posix_only_for_no_such_process(monkeypatch):
+    monkeypatch.setattr(st, "_on_windows", lambda: False)
+    assert st.pid_gone(os.getpid()) is False
+    for exc, want in ((ProcessLookupError(), True), (PermissionError(), False), (OSError(), False)):
+        def kill(pid, sig, exc=exc):
+            raise exc
+        monkeypatch.setattr(st.os, "kill", kill)
+        assert st.pid_gone(42) is want
+
+
 def test_filetime_token_is_stable_text():
     assert ct.filetime_token(0x01DB, 0x12345678) == str((0x01DB << 32) | 0x12345678)
 

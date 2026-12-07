@@ -285,6 +285,7 @@ _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _SYNCHRONIZE = 0x00100000
 _STILL_ACTIVE = 259
 _ERROR_ACCESS_DENIED = 5
+_ERROR_INVALID_PARAMETER = 87  # what OpenProcess sets for a pid no process has
 _LABEL_SECURITY_INFORMATION = 0x10
 _WAIT_FAILED = 0xFFFFFFFF
 _SE_KERNEL_OBJECT = 6
@@ -429,6 +430,26 @@ def process_alive(pid: int) -> bool:
         return can_wait == _ERROR_ACCESS_DENIED
     try:
         return _still_running(api, h, can_wait)
+    finally:
+        api.CloseHandle(h)
+
+
+def process_gone(pid: int) -> bool:
+    """True only on a positive answer that pid is not a running process: OpenProcess says no
+    such pid (ERROR_INVALID_PARAMETER), or the process opened has exited. Any other failure
+    (access denied, a wait or exit-code call that fails) is "don't know" and gives False, so a
+    caller may delete state on True alone. Windows only; raises OSError elsewhere."""
+    api = _api()
+    if int(pid) <= 0:
+        return True
+    h, can_wait = _open_for_query(api, pid)
+    if h is None:
+        return can_wait == _ERROR_INVALID_PARAMETER
+    try:
+        if can_wait:
+            return api.WaitForSingleObject(h, 0) == _WAIT_OBJECT_0
+        code = api.w.DWORD()
+        return bool(api.GetExitCodeProcess(h, api.ctypes.byref(code))) and code.value != _STILL_ACTIVE
     finally:
         api.CloseHandle(h)
 
