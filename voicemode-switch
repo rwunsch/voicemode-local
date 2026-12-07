@@ -1048,6 +1048,21 @@ cmd_barge() {
 # the file must not match, as `pkill -f` matches the whole line.
 PILL_BACKEND_RE='^[^ ]*python[^ ]* (-m voice_mode\.voice_pill|[^ ]*/voice_pill\.py)( |$)'
 
+cmd_mute() {
+    local action="${1:-status}"
+    case "$action" in status|on|off) ;; *) echo "usage: voicemode-switch mute [on|off|status]" >&2; return 2 ;; esac
+    local voice_python="$SCRIPT_DIR/.venv/bin/python"
+    [ -x "$voice_python" ] || { fail "VoiceMode is not installed in $SCRIPT_DIR"; return 1; }
+    PYTHONPATH="$SCRIPT_DIR/patches" "$voice_python" -c '
+import sys
+from voice_pill_state import mute_control
+try:
+    print(mute_control(sys.argv[1]))
+except OSError as exc:
+    sys.exit(f"Could not write the microphone mute setting: {exc}")
+' "$action"
+}
+
 env_value() { sed -n "s/^$1=//p" "$HOME/.voicemode/voicemode.env" 2>/dev/null | tail -1; }
 
 set_env_value() { with_env_lock _set_env_value "$@"; }
@@ -1096,13 +1111,34 @@ setup_pill_venv() {
 # for early failures, as the Windows path does.
 start_pill_window_mac() {
     setup_pill_venv || return 1
+    # The window venv only has WebKit bindings. The voice runtime also has the
+    # audio modules used by the backend to play a voice sample.
+    local backend_python="${VOICEMODE_PILL_BACKEND_PYTHON:-$SCRIPT_DIR/.venv/bin/python}"
+    local backend
+    [ -x "$backend_python" ] || { fail "VoiceMode's backend Python was not found. Run ./install-mac.sh --pill first."; return 1; }
+    backend="$("$backend_python" -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' \
+        "$backend_python" "$SCRIPT_DIR/patches/voice_pill.py" --stdio)" || return 1
     mkdir -p "$HOME/.voicemode/logs"
     local log="$HOME/.voicemode/logs/pill-window.log" pid
-    nohup "$PILL_VENV/bin/python" "$SCRIPT_DIR/patches/voice_pill_mac.py" >> "$log" 2>&1 < /dev/null &
+    nohup "$PILL_VENV/bin/python" "$SCRIPT_DIR/patches/voice_pill_mac.py" --backend "$backend" >> "$log" 2>&1 < /dev/null &
     pid=$!; disown 2>/dev/null || true
     sleep 3
     if kill -0 "$pid" 2>/dev/null; then return 0; fi
     if wait "$pid" 2>/dev/null; then PILL_ALREADY=1; else fail "The pill window did not stay up. See $log"; return 1; fi
+}
+
+# powershell.exe from WSL with PSModulePath empty: a WSL session started from PowerShell 7 hands
+# Windows children 7's module path, and Windows PowerShell 5.1 then lacks Start-Process and
+# Get-FileHash. Empty through WSLENV, 5.1 builds its own (measured 2026-12-04; the same rule as
+# vml_supervisor.procs.powershell_env).
+win_powershell() {
+    local names="" name
+    local IFS=:
+    for name in ${WSLENV:-}; do
+        case "${name%%/*}" in [Pp][Ss][Mm][Oo][Dd][Uu][Ll][Ee][Pp][Aa][Tt][Hh]|"") ;; *) names="${names:+$names:}$name" ;; esac
+    done
+    unset IFS
+    PSModulePath= WSLENV="${names:+$names:}PSModulePath" powershell.exe "$@"
 }
 
 # Windows is the only other platform whose window this script can open. The window takes
@@ -1112,7 +1148,7 @@ start_pill_window() {
     [ "$(uname -s)" = "Darwin" ] && { start_pill_window_mac; return; }
     [ -n "${WSL_DISTRO_NAME:-}" ] && command -v powershell.exe >/dev/null 2>&1 || return 0
     local script result; script="$(wslpath -w "$SCRIPT_DIR/pill-windows.ps1")"
-    result="$(powershell.exe -NoProfile -Command "\$p=Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"$script\"'; \$h=\$p.Handle; if (\$p.WaitForExit(15000)) { \$p.ExitCode } else { 'running' }" 2>/dev/null | tr -d '\r' | tail -1)" || result=""
+    result="$(win_powershell -NoProfile -Command "\$p=Start-Process powershell.exe -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','\"$script\"'; \$h=\$p.Handle; if (\$p.WaitForExit(15000)) { \$p.ExitCode } else { 'running' }" 2>/dev/null | tr -d '\r' | tail -1)" || result=""
     case "$result" in
         running) ;;
         0) PILL_ALREADY=1 ;;
@@ -1124,7 +1160,7 @@ start_pill_window() {
 # Stops a window that has no backend for pkill to find.
 signal_pill_window() {
     [ -n "${WSL_DISTRO_NAME:-}" ] && command -v powershell.exe >/dev/null 2>&1 || return 0
-    powershell.exe -NoProfile -Command "\$e=\$null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\\VoiceModePillStop',[ref]\$e)) { [void]\$e.Set() }" >/dev/null 2>&1 || true
+    win_powershell -NoProfile -Command "\$e=\$null; if ([Threading.EventWaitHandle]::TryOpenExisting('Local\\VoiceModePillStop',[ref]\$e)) { [void]\$e.Set() }" >/dev/null 2>&1 || true
 }
 
 cmd_pill() {
@@ -1755,6 +1791,7 @@ case "${1:-}" in
     compute) cmd_compute "${2:-}" "${3:-}" ;;
     barge) cmd_barge "${2:-}" ;;
     pill) cmd_pill "${2:-}" ;;
+    mute) cmd_mute "${2:-}" ;;
     queue)
         # Upstream's conch queue (8.8.0 epic VM-1610) replaced our voice_queue.py.
         # `voicemode conch status` shows the floor holder + the FIFO waiter list.
@@ -1861,6 +1898,7 @@ PY
         echo "  queue-log Tail the per-session queue event log (debug)"
         echo "  sysaudio  Fold system output into voice input: on|off|status|setup|teardown"
         echo "  pill      Small on-screen status window: pill [on|off|status]"
+        echo "  mute      VoiceMode microphone: mute [on|off|status]"
         echo "  diagnose  Read-only stall snapshot (run during a stall, before /mcp); report in ~/.voicemode/logs"
         echo ""
         echo "After switching modes, restart Claude Code for changes to take effect."

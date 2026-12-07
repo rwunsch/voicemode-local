@@ -11,6 +11,14 @@ CLAUDE_CONFIG_DIR was unset and the lookup fell back to the real ~/.claude.
 conftest now points CLAUDE_CONFIG_DIR at a session-wide temp dir when it is
 imported, before any test module. These checks fail if any of those places
 resolves a path outside that temp tree.
+
+The same for the user's home (2026-12-04). A Windows VM run found blocked.json written into
+the real %USERPROFILE%\\.voicemode\\pill: a test child set HOME, which Windows' Path.home()
+ignores, and on Linux a threading.Timer could write after a test's monkeypatches were undone.
+conftest now also points HOME and USERPROFILE at the isolation tree and drops
+VOICEMODE_BASE_DIR at import time, so the pill's state (voice_pill_state: VOICEMODE_BASE_DIR,
+else Path.home()/.voicemode) can only land inside it. The checks below fail if any of those
+places resolves the pill's home or base outside the tree. They never look at the real home.
 """
 import importlib.util
 import os
@@ -24,6 +32,9 @@ REPO = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location("_isolation_session_wake", REPO / "patches" / "session_wake.py")
 sw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(sw)
+_st_spec = importlib.util.spec_from_file_location("_isolation_voice_pill_state", REPO / "patches" / "voice_pill_state.py")
+st = importlib.util.module_from_spec(_st_spec)
+_st_spec.loader.exec_module(st)
 
 ROOT_VAR = "VML_TEST_ISOLATION_ROOT"
 
@@ -40,7 +51,12 @@ def _inside(path, root):
 
 
 def _claude_paths():
-    return {"claude_dir": sw.claude_dir(), "sessions": sw._sessions_dir()}
+    return {"claude_dir": sw.claude_dir(), "sessions": sw._sessions_dir(),
+            "Path.home()": Path.home(), "~": Path(os.path.expanduser("~")),
+            "pill home": st.upstream_home(), "voicemode base": st.voicemode_base(),
+            "pill base": st.default_base(),
+            **{name: Path(os.environ[name]) for name in ("HOME", "USERPROFILE", "VOICEMODE_BASE_DIR")
+               if os.environ.get(name)}}
 
 
 AT_IMPORT = {"root": os.environ.get(ROOT_VAR), "paths": _claude_paths()}
@@ -97,3 +113,93 @@ def test_this_process_has_no_claude_session_to_find():
     # the real registry this would name it. Isolated, there is no registry to find.
     assert sw.claude_pid_for(os.getpid()) is None
     assert not list(sw._sessions_dir().glob("*.json"))
+
+
+def test_a_pill_note_written_after_a_teardown_stays_isolated(monkeypatch):
+    # tests/test_voice_pill_tool.py's timers called st.set_blocked() with no base; one that
+    # fired after the teardown wrote into the real ~/.voicemode/pill.
+    root = _root()
+    monkeypatch.undo()
+    # Checked before the write: a failing check must never itself write outside the tree.
+    assert _inside(st.default_base() / "blocked.json", root), st.default_base()
+    st.set_blocked("isolation check")
+    try:
+        assert st.blocked()["reason"] == "isolation check"
+    finally:
+        st.set_blocked(None)
+
+
+def test_a_child_process_resolves_the_pill_base_inside_the_tree():
+    # Windows' Path.home() reads USERPROFILE, not HOME: a child given only HOME used the real one.
+    root = _root()
+    code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('s', sys.argv[1]); "
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(m.default_base())")
+    out = subprocess.run([sys.executable, "-c", code, str(REPO / "patches" / "voice_pill_state.py")],
+                         capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert _inside(out.stdout.strip(), root), out.stdout
+
+
+# -- what a run inherits from the shell (conftest alone, in a scratch folder) -------------------
+
+PROBE = '''
+import ntpath, os
+from pathlib import Path
+
+ROOT = Path(os.environ["VML_TEST_ISOLATION_ROOT"]).resolve()
+AT_IMPORT = dict(os.environ)
+
+
+def _inside(path):
+    path = Path(path).resolve()
+    return path == ROOT or ROOT in path.parents
+
+
+def _check(env):
+    names = [n for n in NAMES if env.get(n)]
+    bad = [n for n in names if n not in ("HOMEDRIVE", "HOMEPATH")]
+    assert not bad, {n: env[n] for n in bad}
+    drive, path = env.get("HOMEDRIVE"), env.get("HOMEPATH")
+    if drive or path:   # where Windows' expanduser falls back to without USERPROFILE
+        assert drive and path and _inside(drive + path), (drive, path)
+
+
+def test_at_import():
+    _check(AT_IMPORT)
+
+
+def test_inside_a_test():
+    _check(os.environ)
+'''
+
+
+def _run_probe(tmp_path, names, **env):
+    import shutil
+    shutil.copy(REPO / "tests" / "conftest.py", tmp_path / "conftest.py")
+    (tmp_path / "test_probe.py").write_text(f"NAMES = {names!r}\n" + PROBE, encoding="utf-8")
+    run_env = {**os.environ, **env}
+    run_env.pop(ROOT_VAR, None)   # the probe's own conftest makes its own tree
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           f"--rootdir={tmp_path}", str(tmp_path)],
+                          capture_output=True, text=True, env=run_env, cwd=tmp_path, timeout=120)
+
+
+def test_a_windows_home_drive_and_path_cannot_lead_to_the_real_profile(tmp_path):
+    # Windows' expanduser uses HOMEDRIVE + HOMEPATH when USERPROFILE is missing: a child given an
+    # environment without USERPROFILE would otherwise land in the real profile.
+    done = _run_probe(tmp_path, ["HOMEDRIVE", "HOMEPATH"], HOMEDRIVE="C:", HOMEPATH="\\Users\\real")
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+# Every VOICEMODE_* setting whose value is a place: state files, the control socket, the install
+# root, the interpreters a start runs (grep of patches/, scripts/, vml_supervisor/, vml_profiles/,
+# voicemode-switch, voicemode-mcp, lib/, 2026-12-04). A shell's value would send a test there.
+PATH_SETTINGS = ["VOICEMODE_BASE_DIR", "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_CONTROL_SOCKET_PATH",
+                 "VOICEMODE_PILL_DATA_DIR", "VOICEMODE_HELPER_FAILURES_DIR", "VOICEMODE_PTT_TOKEN_PATH",
+                 "VOICEMODE_NATIVE_ROOT", "VOICEMODE_PILL_PYTHON", "VOICEMODE_PILL_BACKEND_PYTHON",
+                 "VOICEMODE_BARGE_PYTHON", "VOICEMODE_UV"]
+
+
+def test_no_path_setting_of_the_shell_reaches_a_test(tmp_path):
+    done = _run_probe(tmp_path, PATH_SETTINGS, **{name: "/real/place" for name in PATH_SETTINGS})
+    assert done.returncode == 0, done.stdout + done.stderr

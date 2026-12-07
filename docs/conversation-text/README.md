@@ -30,6 +30,10 @@ at the next exchange. A value that was already in voicemode.env when the voice s
 started is in its environment, and the environment wins: changing it then needs a voice
 server restart (`/mcp` reconnect).
 
+It does not touch the chat: converse's request to echo each turn there
+(`VOICEMODE_ECHO_IN_CHAT`, default on; see `docs/patching/README.md`, "Echo in chat") is a
+separate setting, and off here leaves it on.
+
 ## What off removes
 
 - **Exchanges log:** no record is written, so no `exchanges_<date>.jsonl` file is created.

@@ -2,6 +2,7 @@
 import asyncio
 import importlib.util
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -13,6 +14,7 @@ PATCHES = Path(__file__).resolve().parent.parent / "patches"
 @pytest.fixture()
 def tool(monkeypatch, tmp_path):
     """(module, state, fake autostart, registered tools), the state under a throwaway HOME."""
+    before = set(threading.enumerate())
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("VOICEMODE_BASE_DIR", raising=False)
     monkeypatch.setenv("VOICEMODE_PILL", "true")
@@ -65,7 +67,14 @@ def tool(monkeypatch, tmp_path):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     mod.SHOW_WAIT_S = 0.0
-    return mod, st, pa, tools
+    yield mod, st, pa, tools
+    # A test's timers (st.set_blocked with no base) must end here, before the monkeypatches are
+    # undone: one that ran on afterwards resolved the real ~/.voicemode/pill (2026-12-04).
+    started = [t for t in threading.enumerate() if t not in before]
+    for t in started:
+        t.join(10)
+    left = [t for t in started if t.is_alive()]
+    assert not left, f"threads still running at teardown: {left}"
 
 
 def run(mod, action="status"):
@@ -76,6 +85,29 @@ def test_registered_on_mcp(tool):
     mod, _, _, tools = tool
     assert mod.voice_pill in tools
     assert "pill" in mod.voice_pill.__doc__
+
+
+def test_voice_mute_recovers_an_invalid_file_and_voice_stop_preserves_mute(tool):
+    mod, st, _, tools = tool
+    assert mod.voice_mute in tools
+    assert "explicitly" in mod.voice_mute.__doc__
+    path = st.default_base() / "mic-mute.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("invalid JSON")
+    assert "unreadable or invalid" in asyncio.run(mod.voice_mute())
+    assert st.mic_muted()
+    assert "unmuted" in asyncio.run(mod.voice_mute("off"))
+    assert not st.mic_muted()
+    assert "muted in the voice pill" in asyncio.run(mod.voice_mute("on"))
+    asyncio.run(mod.voice_stop())
+    assert st.mic_muted()
+
+
+def test_voice_mute_reports_unreadable_state_without_unmuting(tool, monkeypatch):
+    mod, st, _, _ = tool
+    monkeypatch.setattr(st, "_read_policy", lambda path: (_ for _ in ()).throw(PermissionError(path)))
+    assert "unreadable" in asyncio.run(mod.voice_mute())
+    assert st.mic_muted()
 
 
 def test_show_clears_closed_and_starts_the_window(tool):

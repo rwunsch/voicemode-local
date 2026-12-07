@@ -838,12 +838,17 @@ def _upstream_loader():
             pytest.skip("no upstream voice_mode config.py (set VM_UPSTREAM_CONFIG)")
         path = Path(list(spec.submodule_search_locations)[0]) / "config.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    # _vml_env_key_allowed: patch_env_allowlist's helper, present in a patched install.
+    # _vml_* helpers and _VML_* constants: what our patches (patch_env_allowlist,
+    # patch_env_file_encoding, ...) add to a patched install's config.py.
     funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-             and n.name in ("find_voicemode_env_files", "load_voicemode_env", "_vml_env_key_allowed")]
+             and (n.name in ("find_voicemode_env_files", "load_voicemode_env")
+                  or n.name.startswith("_vml_"))]  # our helpers (env allowlist, UTF-8 read)
+    consts = [n for n in tree.body if isinstance(n, ast.Assign)
+              and all(isinstance(t, ast.Name) and t.id.startswith("_VML_") for t in n.targets)]
     names = {n.name for n in funcs}
     assert {"find_voicemode_env_files", "load_voicemode_env"} <= names, f"upstream {path} drifted"
-    ns = {"Path": Path, "os": os}
+    funcs = consts + funcs
+    ns = {"Path": Path, "os": os, "io": io}
     exec(compile(ast.Module(body=funcs, type_ignores=[]), str(path), "exec"), ns)
     return ns["load_voicemode_env"]
 

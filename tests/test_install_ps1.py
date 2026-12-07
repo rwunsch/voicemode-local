@@ -213,3 +213,18 @@ def test_native_mode_refuses_a_wsl_checkout_under_windows_powershell():
     assert done.returncode == 1, done.stdout + done.stderr
     assert "WSL path" in done.stdout and "-AllowWslCheckout" in done.stdout
     assert "Python:" not in done.stdout and "windows-native: setup" not in done.stdout
+
+
+def test_windows_powershell_started_by_the_native_install_gets_no_pwsh_7_module_path():
+    """install.ps1 also runs under PowerShell 7; the powershell.exe (5.1) it starts for uv's
+    installer must not inherit 7's PSModulePath, or it lacks Invoke-RestMethod
+    (tests/test_powershell_env.py). Each such start clears the variable and restores it after."""
+    native = _native()
+    starts = [m.start() for m in re.finditer(r"&\s*powershell\.exe\b", native)]
+    assert starts
+    for at in starts:
+        before = native[max(0, at - 600):at]
+        assert "$savedModulePath = $env:PSModulePath" in before, native[at - 200:at + 80]
+        assert "Remove-Item Env:PSModulePath" in before
+        after = native[at:at + 400]
+        assert "finally { $env:PSModulePath = $savedModulePath }" in after

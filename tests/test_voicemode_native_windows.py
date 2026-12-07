@@ -246,10 +246,9 @@ def test_services_answer_on_loopback_only_then_stop(install):
         # The CUDA build, started as the service, runs on the GPU: its own line says so.
         stt_log = json.loads((install["root"] / "run" / "state.json").read_text(encoding="utf-8"))["stt"]["log"]
         if (install["runtime"] / "services" / "whisper" / "ggml-cuda.dll").is_file():
-            backend = [line for line in Path(stt_log).read_text(errors="replace").splitlines()
-                       if "whisper_backend_init_gpu" in line]
-            print(f"[serve] stt backend: {backend}")
-            assert any("using CUDA" in line for line in backend), backend
+            found = vn_devices().whisper_device(stt_log)
+            print(f"[serve] stt: {found}")
+            assert found.device == "card" and found.name.startswith("CUDA"), found
         others = _other_addresses()
         print(f"[serve] other addresses tried: {others}")
         assert others, "no non-loopback address to try: the check would prove nothing"
@@ -812,8 +811,10 @@ def test_install_ps1_native_end_to_end_under_windows_powershell(install):
     done = _install_ps1(install, profile, "-Uninstall", "-RemoveData")
     assert done.returncode == 0 and not root.exists(), done.stdout
     assert (Path(os.environ["LOCALAPPDATA"]) / "voicemode-local").exists() == WSL_PILL_EXISTED
-    real = Path(os.environ["USERPROFILE"]) / ".claude.json"
-    assert str(root).lower() not in real.read_text(encoding="utf-8", errors="replace").lower()
+    # The user's real profile (conftest isolates USERPROFILE; VML_TEST_REAL_HOME is the real one).
+    real = Path(os.environ.get("VML_TEST_REAL_HOME") or os.environ["USERPROFILE"]) / ".claude.json"
+    if real.exists():
+        assert str(root).lower() not in real.read_text(encoding="utf-8", errors="replace").lower()
 
 
 WSL_PILL_EXISTED = sys.platform == "win32" and (Path(os.environ.get("LOCALAPPDATA", "")) / "voicemode-local").exists()
@@ -835,6 +836,11 @@ def test_gpu_detection_on_this_machine(monkeypatch):
     monkeypatch.setenv("VOICEMODE_WHISPER_GPU", "auto")
     choice = vn.whisper_choice()
     assert choice["build"] == "cuda" and found["gpu"] in choice["reason"]
+
+
+def vn_devices():
+    from vml_supervisor import devices
+    return devices
 
 
 def _seeded(item):

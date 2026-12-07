@@ -488,7 +488,9 @@ def test_help_lists_the_arguments():
 
 # --- the real GPU path (optional) ----------------------------------------------------
 
-GPU_VENV = Path(os.environ.get("VML_GPU_VENV", Path.home() / ".cache/voicemode-local/stt-gpu-venv"))
+# The real home (conftest isolates HOME): this venv is only read.
+GPU_VENV = Path(os.environ.get("VML_GPU_VENV", Path(os.environ.get("VML_TEST_REAL_HOME") or Path.home())
+                               / ".cache/voicemode-local/stt-gpu-venv"))
 
 
 def _free_port():

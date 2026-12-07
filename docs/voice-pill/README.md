@@ -41,8 +41,8 @@ killed and counts as "could not tell", and the window starts anyway.
 detect a failure after those 15 s. "Already running" only means a window holds the lock: that
 window may have no backend. `pill off` then `pill on` starts clean.
 
-Files are in `%LOCALAPPDATA%\voicemode-local`: `webview2\` (two DLLs), `webview2-data\`,
-`ui\` (copied at each start), `pill-position.txt` and `pill-window.log`.
+Files are in `%LOCALAPPDATA%\voicemode-local`: `webview2` (two DLLs), `webview2-data`,
+`ui` (copied at each start), `pill-position.txt` and `pill-window.log`.
 
 ## Who starts and stops the window (v1.1.1)
 
@@ -240,9 +240,13 @@ run: a native converse turn through Claude Code, and macOS.
   that never takes focus shows no native tooltip and a tooltip would be cut off by the small
   window: the Mac wrapper reports the pointer (`pillHover`), elsewhere `mouseover` does; the
   `title` stays for Windows and Linux. The push-to-talk hint reads "tap: voice off, hold: talk".
-  **Pause mic** (Robert 2026-11-27): while listening the expanded panel adds a third button
-  between Done and Voice off (compact stays at two): it sends `pause`, which closes the mic and
-  discards what was said, voice stays on (a phone call, someone walking in).
+  **Mute mic** / **Unmute mic**: the expanded panel has a third button between the left one
+  and Voice off (compact stays at two), the Orb's Mute under the same words and command
+  (`set_mic_muted`): it keeps the microphone closed, discards what it caught, and replies still
+  play (a phone call, someone walking in). **Behaviour change (2026-11-29, Robert's review:
+  "keep Pause and one clearly named Mute"):** this button was **Pause mic**, shown only while
+  listening, which sent `pause` for that turn; it is now the persistent Mute, shown in every
+  connected state. Pause itself is unchanged. There is no setting for the old button.
   **Minimize only, Quit is in the menu** (Robert 2026-11-27, Stefan's "discoverable resume
   path"): the pill has one window button, `_`, which minimizes to the tray (Windows) or menu
   bar (Mac). The ✕ is gone: it had come to do the same as `_` (Robert: "remove the X and keep
@@ -735,6 +739,96 @@ call, no restart; both settings come from the environment, else voicemode.env.
 
 Not checked on a real Mac or Windows run yet; the tests use fake state folders.
 
+## The Orb and the classic pill
+
+Two looks over the same backend and the same controls: the **Orb** (a quiet orb at the screen
+edge whose controls appear on hover) and the **classic** pill.
+
+The classic pill is the default. The Orb is available as an option: turn it on with
+**Appearance: Orb** in the classic pill's settings, or pin it with
+`VOICEMODE_PILL_APPEARANCE=orb` in `~/.voicemode/voicemode.env`.
+
+Which look shows, first match wins:
+
+1. `VOICEMODE_PILL_APPEARANCE=orb` or `=classic`, in the environment or
+   `~/.voicemode/voicemode.env`. It pins the look: the switch below is shown locked, with
+   "Set by VOICEMODE_PILL_APPEARANCE". Any other value counts as unset. FELIX can pin the
+   classic pill with `VOICEMODE_PILL_APPEARANCE=classic`.
+2. The person's choice: **Appearance: Orb / Classic**, in the Orb's Voice settings (behind the
+   gear) and in the expanded classic pill beside Interrupt by voice and Beeps. It switches at
+   once, with no restart, and is kept with the pill's other UI state (`ui.json`, `save_ui`).
+3. Otherwise the classic pill.
+
+Switching resizes the native window to the new look's frame: on Windows the classic pill gets
+its rounded region back and the Orb loses it (see Windows below); on the Mac the window frame
+follows.
+
+### Using the Orb
+
+- **The orb** shows who is speaking: violet, magenta and orange while the assistant speaks,
+  blue while it listens; the faint ring follows the measured microphone or speaker level (no
+  audio or words reach the pill). Idle shows the artwork dimmed. With the operating system's
+  animations off (Windows "Show animations", macOS "Reduce motion") it holds still and every
+  control stays usable.
+- **Hover or click the orb** to show the strip. While it offers **Interrupt speech and listen**,
+  a click interrupts that playback only; a click that lands after speech ended is ignored.
+- **The strip**: the same left button as the classic pill (**Pause** while speaking, **Done**
+  while listening, **Resume**, **Wake**, **Resume voice**), **Mute mic** / **Unmute mic**,
+  **Voice off** and the gear. Under them, in words: the session, its state and "+N waiting".
+  "Still listening, press Done" and "Voice server not responding" open the strip by themselves.
+- **The gear**: **Voice settings**, **Dock** / **Undock**, **Minimize to system tray**
+  (Windows), **Keyboard controls**, **Quit pill**.
+- **Voice settings**: language; the voice of the session that is speaking ("Voice for
+  <session>"), with voices other chats use marked by that chat's name; **Another voice** (a
+  free voice of the language, when the backend gives each chat its own voice: see
+  `per-chat-interface.md`); **Preview**; **Interrupt by voice** with today's count; **Beeps**;
+  **Appearance**; the chats and their places in the queue. Panels close with **Close**.
+- **Quit**: gear, then **Quit pill**, on Windows and the Mac. It hides the pill until voice
+  starts again, as the tray icon's Quit does. On Windows the tray icon's menu has Quit too,
+  after **Minimize to system tray**.
+- **Keyboard controls** (gear): the help opens once the window really has the keyboard (Windows
+  may refuse it to a window that never activates; that is logged). Tab moves, Enter or Space
+  uses a control, Escape returns to your app (on the Mac the app that had the keyboard is
+  activated again). The help lists the push-to-talk keys.
+- **Mute** closes the microphone only; replies still play. It is kept per install, across
+  sessions and a closed pill. **A muted listen gives up the voice floor** (Robert, 2026-11-29):
+  while a turn waits to listen only because of mute, it releases the conch (upstream's
+  `Conch.release`, which grants the next waiter), so other sessions can speak; once unmuted it
+  takes the floor back through upstream's queue (`ConchQueue.register` + `Conch.try_acquire`, as
+  converse waits) before the mic opens. Muted longer than upstream's pause bound
+  (`VOICEMODE_CONTROL_PAUSE_TIMEOUT`, 300 s; 0 = no bound) ends the turn as a control stop with
+  "Microphone muted in the voice pill."; a floor not back within `VOICEMODE_CONCH_TIMEOUT`
+  (300 s) ends it with a note saying so. Pause keeps the floor, as before. Tested against
+  upstream's real conch and queue with a second process (`tests/test_mic_mute_floor.py`); not
+  yet run live with two voice sessions. Without the Orb: **Mute mic** / **Unmute mic** in the classic panel (Unmute mic also in the compact pill while muted),
+  `voicemode-switch mute off`, or the `voice_mute` tool.
+- **Docking**: the Orb sits at the screen edge. **Undock** lets you drag it; dropping it at the
+  side edge of any display docks it there again, at that height.
+- The Orb has no mini, rail or tab form; those are the classic pill's.
+
+Clicks keep the classic pill's lessons: a button whose meaning changed in the last 500 ms
+ignores a click (Pause turning into Done as a reply ends); Voice off and Done carry the
+session they were aimed at and are dropped if another session holds the floor by then; the
+voice and language menus send only a person's choice, never a value the page itself showed
+(#1901).
+
+### Windows: smooth edges
+
+A window region (`SetWindowRgn`) is a 1-bit mask: it left a white ring and jagged edges (PR #8,
+on a Windows VM). The Orb's modes use no region; DWM blends the page's own anti-aliased edge
+(`DwmExtendFrameIntoClientArea` with -1 margins, a transparent WPF background and composition
+target, a transparent WebView2). `AllowsTransparency` stays off: that makes a layered window,
+where WebView2 renders badly. Without a region the transparent pixels would take clicks, so the
+window is sized to the drawn shape: the page draws each surface edge to edge (strip 328x90,
+menu 328x340, settings 328x650, the orb's 56 px square; the same sizes on the Mac,
+`tests/test_orb_hosts.py`). Left over: the corners outside a shape's rounded edge, a few pixels.
+The other choice, `WS_EX_TRANSPARENT` toggled from a cursor timer, passes clicks to other apps
+only together with `WS_EX_LAYERED`, the layered path again.
+
+Not run on a real Windows or Mac display yet: the edges, the click-through corners, other DPI
+scales, a second display, Escape on the Mac. `-CompileOnly` compiles the C# helper with
+Windows PowerShell 5.1, warnings as errors (`tests/test_pill_windows_native_windows.py`).
+
 ## Per-chat voices and names (2026-11-29)
 
 Decided by Robert; the contract with the pill window is `per-chat-interface.md` beside this file.
@@ -743,7 +837,7 @@ voice for all and no spoken names, as before).
 
 The classic pill's voice select acts on the session holding the floor (with its pid, below). It
 has no Another voice button and does not mark voices other chats use: the snapshot's
-`voice_choices` and the `random_voice` command are there for a pill window that shows them.
+`voice_choices` and the `random_voice` command are there for the Orb, which shows them.
 
 **Which voice a session speaks, per chat** (Robert, 2026-11-29: "The own session's voice, and
 the selector in the pill should change to that voice. If I switch the voice while the session
@@ -762,9 +856,9 @@ first match wins:
 
 The pill shows each session's actual voice: its override, else the voice it passes, else the one
 it was given. `floor.voice`, `sessions[i].voice` and the top-level `voice` all carry it, so the
-pill's voice select changes to that voice when the session takes the floor. The session file
-records the voice the session passed (`own_voice`, written every turn); the pill backend reads it
-to know a session does not follow the last pick.
+Orb's "Voice for <session>" list and classic's voice select change to that voice when the
+session takes the floor. The session file records the voice the session passed (`own_voice`,
+written every turn); the pill backend reads it to know a session does not follow the last pick.
 Per chat off: one voice for all, as before (the last pick replaces a caller voice of its
 language). Tests: `tests/test_per_chat_pill.py` "voice precedence per chat".
 
@@ -783,8 +877,8 @@ before its voice is resolved):
 - Only voices the pill would show are picked (`voice_pill_state.speakable`, the pill's own
   filter, moved there so the voice server uses it too): no dm_martin without the German Kokoro
   model, no experimental Japanese or Chinese voice unless `VOICEMODE_PILL_LANGUAGES` names its
-  language, only the languages that setting lists when it is set. The same holds for the pill's
-  `random_voice` command and for `voice_session_voice` "random" and its free-voice list; a voice
+  language, only the languages that setting lists when it is set. The same holds for the Orb's
+  Another voice (`random_voice`) and for `voice_session_voice` "random" and its free-voice list; a voice
   id named explicitly is checked against every installed voice and refused when it cannot speak
   here (dm_martin without its model); an experimental one stays allowed.
 - A language with one installed voice gets that voice. With every voice taken, a random one of
@@ -807,15 +901,17 @@ before its voice is resolved):
   `assigned: kept`). A session that passes its own voice is not followed by the last choice, so
   it is left alone, and a `kept` override never beats the voice it passes. Per chat off: one
   voice for all, as before.
-- **A late pick is dropped**: the classic pill's voice and language selects send the pid of the
-  session they showed at the last render (`model.aimedAt`); the backend drops `set_voice`,
-  `set_language` and `random_voice` aimed at another session than the floor. A message without
-  a pid (an older page) still applies. When the floor moves to another chat, a focused select
-  lets go, so a pick landing late names the old chat and is dropped.
-- **A late Voice off or Done is dropped too** (Robert, 2026-11-30): the pill's buttons send the
-  same pid, and the backend drops `stop` and `done` aimed at another session than the floor, so a
-  click landing after the floor moved never ends the next chat's turn. Without a pid (an older
-  page, FELIX's own) they act as before.
+- **A late pick is dropped**: the voice and language menus and Another voice send the pid of
+  the session the menu showed (`model.aimedAt`); the backend drops `set_voice`, `set_language`
+  and `random_voice` aimed at another session than the floor, as for Voice off and Done. A
+  message without a pid (an older page) still applies. When the floor moves to another chat
+  while the Orb's voice or language list is open, both lists close (classic lets go of a focused
+  select the same way), and the pid they send is moved on only after that, so a pick landing
+  late names the old chat and is dropped.
+- **A late Voice off or Done is dropped too** (Robert, 2026-11-30): Voice off and Done send the
+  same pid, in classic and in the Orb (`model.commandFor`), and the backend drops `stop` and
+  `done` aimed at another session than the floor, so a click landing after the floor moved never
+  ends the next chat's turn. Without a pid (an older page, FELIX's own) they act as before.
 
 **The one-time question.** The first converse result after a random assignment carries one line
 naming the voice and asking the model to ask the user whether it is good or another random one
@@ -847,8 +943,11 @@ now begins with the name.
 
 **Pill** (`voice_pill.py`): `sessions[i].voice` / `.language`, `floor.voice` / `.language`,
 `voice_per_chat`, `voice_choices` (the floor's language, each id with `in_use_by`), and the command
-`{"cmd": "random_voice"}` (no-op when no other voice is free). The pill's random pick is not
-written as the remembered last choice.
+`{"cmd": "random_voice"}` (when nothing changes, e.g. no other voice is free, it answers
+`{"window": {"another_voice": "none", "detail": ...}}` and the window shows why; see
+`per-chat-interface.md`). The pill's random pick is not written as the remembered last choice, but
+it counts as the user's pick for that chat, as does `voice_session_voice` "random": it beats a
+voice the chat passes later.
 
 Tests: `tests/test_per_chat_voice.py`, `test_per_chat_tools.py`, `test_per_chat_pill.py`,
 `test_per_chat_patches.py` (fake voice lists and sleeping child processes as other sessions).

@@ -110,6 +110,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from vml_profiles import claude as profile_values  # noqa: E402
+from vml_supervisor import devices as sv_devices  # noqa: E402
 from vml_supervisor import failures as sv_failures  # noqa: E402
 from vml_supervisor import gpu as sv_gpu  # noqa: E402
 from vml_supervisor import helpers as sv_helpers  # noqa: E402
@@ -393,7 +394,6 @@ WHISPER_GPU_SETTING = "VOICEMODE_WHISPER_GPU"
 WHISPER_SPECS = {"cpu": "whisper", "cuda": "whisper_cuda"}   # the build's entry in dependencies.json
 WHISPER_BUILD_NAMES = {"cpu": "CPU", "cuda": "CUDA"}
 WHISPER_CHECK_TIMEOUT = 60     # the CUDA server answered /health 1.6 s after its start (n=1)
-WHISPER_ON_GPU = "whisper_backend_init_gpu: using CUDA"   # whisper.cpp b5454's line once on the GPU
 WHISPER_GPU_OFF_STEP = ("Set VOICEMODE_WHISPER_GPU=off (in the environment or ~/.voicemode/voicemode.env) "
                         "and run setup again, then restart the voice connector.")
 
@@ -540,15 +540,18 @@ def check_whisper_gpu(runtime):
                 process.kill()
             process.wait()
         text = log.read_text(errors="replace")
+        found = sv_devices.whisper_device(log)
     finally:
         log.unlink(missing_ok=True)
-    line = next((line.strip() for line in text.splitlines() if WHISPER_ON_GPU in line), None)
-    if line is None:
+    if found.device == "unknown":
+        raise VoiceError(f"whisper_gpu_failed: whisper-server did not say what it runs on ({found.detail}; "
+                         f"{_tail(text)})", WHISPER_GPU_OFF_STEP)
+    if found.device != "card" or not found.name.startswith("CUDA"):
         said = [line.strip() for line in text.splitlines()
                 if "whisper_backend_init_gpu" in line or "ggml_cuda_init" in line]
         raise VoiceError("whisper_gpu_failed: whisper-server loaded the model on the CPU, not the GPU ("
                          + ("; ".join(said[-2:]) or _tail(text)) + ")", WHISPER_GPU_OFF_STEP)
-    return line
+    return found.detail
 
 
 def runtime_inputs(piper=None):
@@ -1204,6 +1207,13 @@ def failure(results, runtime):
                       "If this repeats, run setup again, then restart the voice connector.")
 
 
+def recorded_log(entry):
+    """The output file state.json names for a service, also one that could not be started."""
+    entry = entry if isinstance(entry, dict) else {}
+    data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+    return entry.get("log") or data.get("log")
+
+
 def ensure_speech(profile, helpers=True):
     """Lease this connector and make sure the speech services answer (vml_supervisor); with
     helpers, the trigger and the listener follow their modes too. Returns the services' ports."""
@@ -1219,7 +1229,8 @@ def ensure_speech(profile, helpers=True):
     if "piper" in profile.services and "piper" not in ports:
         # Piper is the second TTS server: without it Kokoro still speaks (a Piper voice too, with
         # an installed Kokoro voice of its language, patches/voice_fallback.py).
-        log = Path(profile.run_dir) / "piper.log"
+        recorded = (read_json(Path(profile.run_dir) / "state.json", {}) or {}).get("piper")
+        log = recorded_log(recorded) or Path(profile.run_dir) / "output"
         print(f"voicemode-local: Piper TTS did not start (see {log}); speech uses Kokoro only.",
               file=sys.stderr, flush=True)
     return {kind: ports[kind] for kind in (*SPEECH, "piper") if kind in ports}
@@ -1690,6 +1701,8 @@ def status(root):
             f"{kind} {LOOPBACK}:{e['port']}" if e.get("port") else kind for kind, e in running.items()) + ".")
     else:
         print("Not running; the services start with the voice connector.")
+    for line in device_lines(running):
+        print(line)
     print(f"Installed at {runtime}.")
     print(whisper_summary(whisper_record(runtime)))
     print(piper_summary(runtime))
@@ -1702,6 +1715,19 @@ def status(root):
         print("The runtime is out of date: run setup.")
         return 1
     return 0
+
+
+def device_lines(running):
+    """Where the running speech programs say they run; each in its own words, unknown said as such."""
+    lines = []
+    for kind, title in (("stt", "Speech recognition"), ("tts", "Speech")):
+        if kind in running:
+            entry = running[kind]
+            found = (sv_devices.whisper_service_device(entry) if kind == "stt"
+                     else sv_devices.speech_device(entry["port"]))
+            where = {"card": "the graphics card", "processor": "the processor"}.get(found.device, "unknown")
+            lines.append(f"{title} runs on: {where} ({found.detail}).")
+    return lines
 
 
 def pill_backend_alive():

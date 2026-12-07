@@ -1,5 +1,5 @@
-"""MCP tools any client can call: voice_barge, voice_stop, voice_pill, voice_sensitivity,
-voice_session_name and voice_session_voice.
+"""MCP tools any client can call: voice_barge, voice_stop, voice_pill, voice_mute,
+voice_sensitivity, voice_session_name and voice_session_voice.
 
 voice_sensitivity lives here so every install that already loads this module
 (VOICEMODE_TOOLS_ENABLED=...,voice_barge_tool) gets it without a settings change; it
@@ -58,6 +58,24 @@ async def voice_stop() -> str:
     """
     voice_pill_state.unregister_session(os.getpid())
     return "Voice mode stopped for this session."
+
+
+@mcp.tool()
+async def voice_mute(action: str = "status") -> str:
+    """Check or change VoiceMode's microphone mute without needing the pill.
+
+    This is the user's privacy control. Use "off" only when the user explicitly
+    asks to unmute. Mute never stops the assistant's playback or affects other apps.
+
+    Args:
+        action: "status", "on" to mute, or "off" to unmute.
+    """
+    try:
+        return await asyncio.to_thread(voice_pill_state.mute_control, action.strip().lower())
+    except (AttributeError, ValueError):
+        return "Unknown action: use status, on or off."
+    except OSError:
+        return "Could not write the microphone mute setting. Check its file permissions and try again."
 
 
 PILL_ACTIONS = "show, hide or status"

@@ -7,6 +7,7 @@
     "core.py",
     "control_socket.py",
     "streaming.py",
+    "audio_player.py",
     "server.py",
     "config.py",
     "tools/configuration_management.py",
@@ -42,6 +43,12 @@
     {"copy": "../ui/pill/app.js", "to": "ui/pill/app.js"},
     {"copy": "../ui/pill/model.js", "to": "ui/pill/model.js"},
     {"copy": "../ui/pill/pill.css", "to": "ui/pill/pill.css"},
+    {"copy": "../ui/pill/orb-pill.css", "to": "ui/pill/orb-pill.css"},
+    {"copy": "../ui/pill/orb-pill.js", "to": "ui/pill/orb-pill.js"},
+    {"copy": "../ui/pill/orb-felix.png", "to": "ui/pill/orb-felix.png"},
+    {"copy": "../ui/pill/orb-felix-motion.webp", "to": "ui/pill/orb-felix-motion.webp"},
+    {"copy": "../ui/pill/spectrum.js", "to": "ui/pill/spectrum.js"},
+    {"copy": "../ui/pill/spectrum.NOTICES.txt", "to": "ui/pill/spectrum.NOTICES.txt"},
     {"copy": "voice_pill.py", "to": "voice_pill.py", "why": "modules go in before the pill patch makes converse import them"},
     {"patch": "patch_voice_pill.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py"], "why": "pill state, session registration, Pause and Stop; needs voice barge first"},
     {"patch": "patch_ptt_instant.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py"], "why": "push-to-talk cuts TTS generation, records at once, a stop clears the hold; needs hold, barge and pill"},
@@ -80,8 +87,12 @@
     {"patch": "patch_heard_text_switch.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT=false keeps heard and spoken text out of the heard log; heard.py works without fcntl (native Windows)"},
     {"patch": "patch_heard_text_setting.py", "targets": ["heard.py"], "why": "VOICEMODE_SAVE_CONVERSATION_TEXT for the heard log read as conversation_text reads it: the environment, then voicemode.env, quotes ignored; needs patch_heard_text_switch"},
     {"patch": "patch_local_voice_discovery.py", "targets": ["provider_discovery.py", "voice_profiles.py"], "why": "the resolver accepts a voice a configured local endpoint lists at /audio/voices (Piper p_de_thorsten, dm_martin); asked only for a name the Kokoro seed lacks, once per endpoint"},
+    {"patch": "patch_voice_orb.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py", "audio_player.py", "core.py"],
+     "why": "measure speaker levels and bind Pill interrupt clicks to one playback"},
+    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},
     {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},
     {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session's name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},
+    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse's description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},
     {"patch": "patch_native_client_folder.py", "targets": ["tools/converse.py"], "why": "the session label uses the client's folder; voice-mode itself runs in the runtime folder"}
   ]
 }

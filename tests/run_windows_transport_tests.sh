@@ -27,6 +27,11 @@
 #                                            (another user's refused), its real shortcut
 #                                            ctrl+alt+shift+f19, one helper per install;
 #                                            no microphone, nothing typed
+#   tests/test_pill_takeover.py              the pill takeover's judging on Windows: the control
+#                                            channel is a named pipe there (its WSL-driven
+#                                            window tests skip: no wslpath)
+#   tests/test_powershell_env.py             no PowerShell 7 PSModulePath reaches a 5.1 we start:
+#                                            the Windows form of each check (the key dropped)
 #
 # Copies the modules they load and the test files into a fresh folder under the
 # Windows temp dir (same patches/ + tests/ layout as the repo), runs pytest there
@@ -68,6 +73,8 @@ cp "$REPO/vml_supervisor/"*.py "$DIR/vml_supervisor/"
 cp "$REPO/vml_profiles/"*.py "$DIR/vml_profiles/"
 # The pill window and its page, for its native mode; install.ps1 for its native mode.
 cp "$REPO/pill-windows.ps1" "$REPO/install.ps1" "$REPO/ptt-listener-windows.ps1" "$DIR/"
+# Read (not run) by test_pill_takeover.py: nothing but the voice server asks for a takeover.
+cp "$REPO/voicemode-switch" "$DIR/"
 mkdir -p "$DIR/ui"
 cp -r "$REPO/ui/pill" "$DIR/ui/"
 cp "$REPO/tests/pill_fake_backend.py" "$DIR/tests/"
@@ -97,8 +104,8 @@ TESTS_WIN=""
 for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply_windows.py \
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
-         test_supervisor_host_windows.py test_heard_text_switch_patch.py \
-         test_dictation_windows.py test_dictation_endpoint_windows.py; do
+         test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py \
+         test_powershell_env.py test_dictation_windows.py test_dictation_endpoint_windows.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done

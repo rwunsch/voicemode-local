@@ -222,7 +222,7 @@ DETACH_TIMEOUT_S = 10   # the middle answers in well under a second; a stalled o
 last_failure = ""       # why the last start in this process did not happen (spawn sets it)
 
 
-def _detach(command: list[str], log_path) -> tuple[int | None, str]:
+def _detach(command: list[str], log_path, env=None) -> tuple[int | None, str]:
     """POSIX: start command through a short-lived middle process, so it is no descendant of this
     server. (pid, "") or (None, the reason). The Copilot app kills a deleted chat's processes by
     ancestry: on a Mac (FELIX-MAC, 2026-11-13, n=1) a start_new_session child died within 1 s of
@@ -230,7 +230,7 @@ def _detach(command: list[str], log_path) -> tuple[int | None, str]:
     a threaded or asyncio process is unsafe on macOS."""
     try:
         done = subprocess.run([sys.executable, "-I", "-c", DETACH, os.getcwd(), str(log_path), *command],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env,
                               timeout=DETACH_TIMEOUT_S, check=False)
     except subprocess.TimeoutExpired:
         return None, f"the middle process timed out after {DETACH_TIMEOUT_S} s"
@@ -257,7 +257,10 @@ def spawn(command: list[str], kind: str, base=None):
         log.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S')} start: {json.dumps(command)}\n".encode())
         log.flush()
         if kind == "windows":
-            common = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True)
+            # Windows PowerShell 5.1 must not inherit PowerShell 7's PSModulePath: it then lacks
+            # Get-FileHash, which pill-windows.ps1 needs (voice_pill_state.powershell_env).
+            common = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True,
+                          env=st.powershell_env(windows=True))
             flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
             try:
                 return subprocess.Popen(command, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, **common)
@@ -271,7 +274,8 @@ def spawn(command: list[str], kind: str, base=None):
             log.flush()
         else:
             path = st._base(base) / "autostart.log"
-        pid, reason = _detach(command, path)
+        # From WSL the powershell.exe gets PSModulePath empty (voice_pill_state.powershell_env).
+        pid, reason = _detach(command, path, st.powershell_env(windows=False) if kind == "wsl" else None)
         if pid is None:
             global last_failure
             last_failure = reason

@@ -32,7 +32,7 @@ PATCHES = REPO / "patches"
 MARKER = "voicemode-local ptt instant"
 SOURCES = {"control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
            "core.py": "core.py", "simple_failover.py": "simple_failover.py",
-           "streaming.py": "streaming.py", "server.py": "server.py", "tools/converse.py": "converse.py",
+           "streaming.py": "streaming.py", "audio_player.py": "audio_player.py", "server.py": "server.py", "tools/converse.py": "converse.py",
            "conch_notify.py": "conch_notify.py", "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
            "config.py": "config.py", "tools/configuration_management.py": "configuration_management.py",
            "conversation_logger.py": "conversation_logger.py",
@@ -247,7 +247,9 @@ def _listen(converse_src, st, fakes):
 
     ns = {
         "asyncio": asyncio, "time": time, "threading": threading, "logger": logging.getLogger("t"),
-        "voice_pill_state": SimpleNamespace(wait_while_paused=wait_while_paused, is_paused=lambda: False),
+        "voice_pill_state": SimpleNamespace(wait_while_paused=wait_while_paused,
+                                            wait_for_mic=wait_while_paused, is_paused=lambda: False,
+                                            mic_mute_state=lambda: (False, 0)),
         "play_audio_feedback": fakes.play_audio_feedback, "openai_clients": {},
         "record_audio_with_silence_detection": fakes.record, "speech_to_text": fakes.speech_to_text,
         "ListenResult": lambda **kw: SimpleNamespace(**kw), "SAMPLE_RATE": 24000,

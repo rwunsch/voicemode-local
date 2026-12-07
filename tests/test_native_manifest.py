@@ -41,6 +41,7 @@ NATIVE_ONLY_COPIES = ["dictation_windows.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
+    "audio_player.py": "audio_player.py",
     "server.py": "server.py", "tools/converse.py": "converse.py", "conch_notify.py": "conch_notify.py",
     "conch_queue.py": "conch_queue.py", "conch.py": "conch.py",
     "config.py": "config.py",
@@ -128,13 +129,32 @@ def _steps(name):
 #   patches:    (script, targets), applied to the baseline's output
 #   copies:     "to" names of added copy steps
 #   edits:      (now, before) text edits those additions force on lines already there
-# Per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29): two converse steps, in both lists.
+# 2026-11-29: the Voice Orb (PR #8), re-anchored on 9.2.0. The same steps in both lists.
+ORB_COPIES = [f"ui/pill/{name}" for name in ("orb-pill.css", "orb-pill.js", "orb-felix.png",
+                                              "orb-felix-motion.webp", "spectrum.js",
+                                              "spectrum.NOTICES.txt")]
+ORB_STEP_LINES = [f'    {{"copy": "../{path}", "to": "{path}"}},\n'.encode() for path in ORB_COPIES] + [
+    b'    {"patch": "patch_voice_orb.py", "targets": ["control_channel.py", "control_socket.py", "tools/converse.py", "streaming.py", "audio_player.py", "core.py"],\n'
+    b'     "why": "measure speaker levels and bind Pill interrupt clicks to one playback"},\n',
+    b'    {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},\n',
+]
+ORB_PATCHES = [("patch_voice_orb.py", ["control_channel.py", "control_socket.py", "tools/converse.py",
+                                       "streaming.py", "audio_player.py", "core.py"]),
+               ("patch_mic_mute.py", ["tools/converse.py"])]
+# Per chat (docs/voice-pill/per-chat-interface.md, 2026-11-29): two converse steps, in both lists,
+# after the Orb's.
 PER_CHAT_LINES = [
     b'    {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},\n',
     b'    {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session\'s name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},\n',
 ]
 PER_CHAT_PATCHES = [("patch_session_label_override.py", ["tools/converse.py"]),
                     ("patch_spoken_name.py", ["tools/converse.py"])]
+# Owner 2026-12-07: converse's description asks for the echo lines again (9.2.0 dropped them,
+# VM-2442); right after patch_spoken_name in both lists.
+ECHO_LINES = [
+    b'    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse\'s description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},\n',
+]
+ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text
 # does; right after patch_heard_text_switch in both lists.
 HEARD_LINES = [
@@ -164,11 +184,15 @@ HOTKEYS_LINES = [
 WINDOWS_DICTATION_LINES = [
     b'    {"copy": "dictation_windows.py", "to": "dictation_windows.py", "why": "dictation on Windows: the shortcut through RegisterHotKey, its release through GetAsyncKeyState, typing through SendInput; native Windows only"},\n',
 ]
+ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
-    "manifest.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES, "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES,
-                      "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py"], "edits": []},
-    "manifest.windows.json": {"step_lines": PER_CHAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
-                              "patches": PER_CHAT_PATCHES + HEARD_PATCHES + ENV_ENCODING_PATCHES + SILENCE_PATCHES, "copies": ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_windows.py"], "edits": []},
+    # patches in the order the manifests apply them
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py"], "edits": ORB_EDITS},
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+                              "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_windows.py"], "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
