@@ -87,6 +87,31 @@ resolution time), conch_fairness (on `release(spoke=)`, VM-2045). New: heard_tex
 and local_voice_discovery. Step by step, with the upstream evidence:
 `docs/upstream/9.2.0-batches.md`.
 
+**Echo in chat (patch_echo_in_chat, 2026-12-07, owner's decision).** Both lists, right after
+patch_spoken_name. 9.2.0 dropped 8.12.0's request to echo each voice turn in the chat
+(VM-2442), so a client that collapses tool calls shows nothing of the conversation. A
+decorator applied before `@mcp.tool()` adds one paragraph to converse's description, before
+its `Resources:` line (8.12.0 had it in the description only, never in the result, and so do
+we):
+
+> Echo each turn in the chat, verbatim: `` `> **Claude (voicemode):** <message>` `` before
+> calling, and `` `> **User (voicemode):** <reply>` `` after a reply.
+
+| setting | default | effect |
+|---|---|---|
+| `VOICEMODE_ECHO_IN_CHAT` | on | `false`, `0`, `no`, `off` (any case, quotes ignored): no paragraph, the description is upstream's to the byte |
+| `VOICEMODE_ECHO_ASSISTANT_LABEL` | `Claude` | the agent's name in the line; a plain default, the client is not detected |
+| `VOICEMODE_ECHO_USER_LABEL` | `User` | the user's name in the line |
+
+Each is read from the environment, else `~/.voicemode/voicemode.env`
+(`voice_pill_state.setting`), **once, when voice-mode starts**: the description is built when
+the tool is registered, so a change needs a reconnect (`/mcp` in Claude Code). Line breaks,
+`*` and `` ` `` are removed from a label; blank is the default. It is independent of
+`VOICEMODE_SAVE_CONVERSATION_TEXT`, which decides what text is stored on disk
+(`docs/conversation-text/README.md`); the echo puts text into the chat, which that setting
+does not cover. It replaces the deleted patch_echo_labels (row 18), which only relabelled
+8.12.0's lines.
+
 Optional dependencies, so FELIX's tree (no hold or session-name patches) works:
 
 - **barge without the hold patches.** If `control_channel.py` has the hold marker, barge

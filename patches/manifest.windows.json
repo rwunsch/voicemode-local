@@ -87,6 +87,7 @@
     {"patch": "patch_mic_mute.py", "targets": ["tools/converse.py"], "why": "persistent input-only mute closes the microphone and discards audio captured across a toggle"},
     {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},
     {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session's name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},
+    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse's description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},
     {"patch": "patch_native_client_folder.py", "targets": ["tools/converse.py"], "why": "the session label uses the client's folder; voice-mode itself runs in the runtime folder"}
   ]
 }
