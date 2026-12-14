@@ -177,13 +177,20 @@ def resolution_fallback(voice, *, base_urls, configured, is_local, installed=Non
 
     Only a bare voice id whose language its name tells (language_from_id) qualifies; choose()
     picks among the voices the local servers list (installed_voices, never a cloud endpoint).
-    Records the note like with_fallback. Synchronous, as the resolver is. Never raises."""
+    A voice a local server lists after all (the resolver's list was stale) is returned as
+    itself, without a note. Records the note like with_fallback. Synchronous, as the resolver
+    is. Never raises."""
     if not isinstance(voice, str) or not language_from_id(voice):
         return None
     if voice.startswith(("/", "./", "../", "~")) or "/" in voice or "[" in voice:
         return None
     try:
         pairs = installed() if installed is not None else installed_voices(base_urls, is_local)
+        if any(v == voice for v, _ in pairs):
+            # The resolver's voice list was stale (a listing that failed once) but a local
+            # server lists the voice now: speak it as itself, no stand-in and no note.
+            logger.info(f"voice fallback: voice {voice} is listed by a local server; speaking it as is")
+            return voice
         fallback = choose(voice, pairs, configured)
     except Exception:  # noqa: BLE001 - the fallback must never make a refusal worse
         logger.warning("voice fallback: could not choose a voice", exc_info=True)

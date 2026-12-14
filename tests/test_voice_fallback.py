@@ -350,3 +350,14 @@ def test_resolution_fallback_asks_local_servers_only(servers):
         used = vf.resolution_fallback("dm_martin", base_urls=[remote, local], configured=[],
                                       is_local=lambda url: url == local)
     assert used == "p_de_thorsten" and notes == [vf.note("dm_martin", "p_de_thorsten")]
+
+
+def test_resolution_fallback_keeps_the_requested_voice_when_a_server_lists_it_again():
+    """Talos #2219 r2: the resolver refused dm_martin while its voice list was stale (a listing
+    that failed once), but the live listing has it again. choose() leaves the requested voice
+    out, so the German request was spoken with an English voice. A voice a local server lists
+    is spoken as itself, with no note."""
+    back = [("af_sky", "English"), ("bm_george", "English"), ("dm_martin", "German")]
+    with vf.notes_scope() as notes:
+        assert _resolution_fallback("dm_martin", installed=back) == "dm_martin"
+    assert notes == []
