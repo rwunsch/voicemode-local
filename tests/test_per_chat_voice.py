@@ -502,11 +502,134 @@ def test_an_assigned_voice_is_in_use_before_its_session_registers(base, others):
     assert same == 0
 
 
+# Talos on FELIX #2219: a chat given a random voice that later passes a voice of its own speaks
+# its own (its own voice beats random, _choice), but voices_in_use still counted the random one:
+# the voice it really speaks looked free, so the next new chat could be given the same.
+
+@pytest.mark.parametrize("assigned", ["random", "kept"])
+def test_a_superseded_override_does_not_hide_the_voice_a_chat_speaks(base, others, assigned):
+    enter(ME, None, base)                           # first: the default af_sky
+    a, c = others(2)
+    if assigned == "random":
+        enter(a, None, base)                        # second: a random free English voice
+    else:
+        enter(a, None, base)
+        st.set_override(a, st.get_override(a, base)["voice"], None, base, assigned="kept")
+    given = st.get_override(a, base)["voice"]
+    own = next(v for v in POOL["English"] if v not in ("af_sky", given))
+    enter(a, own, base)                             # later turns pass a voice of its own
+    assert st._read_json(st._session_path(a, base))["voice"] == own   # and speak it
+    in_use = st.voices_in_use(base)
+    assert in_use.get(own) == a and given not in in_use
+    enter(c, None, base)                            # a new chat: own is taken, given is free
+    assert st.get_override(c, base)["voice"] == given
+
+
+def test_a_user_pick_still_counts_over_a_chats_own_voice(base, others):
+    """A voice picked in the pill for this chat beats even the voice it passes (precedence 1)."""
+    enter(ME, None, base)
+    a, = others(1)
+    enter(a, "bf_emma", base)
+    st.set_override(a, "am_puck", None, base)       # a user pick (Another voice, the pill)
+    enter(a, "bf_emma", base)
+    assert st.voices_in_use(base).get("am_puck") == a
+
+
 def test_an_override_of_a_dead_process_is_not_in_use(base, others):
     p = subprocess.Popen([sys.executable, "-c", "pass"])
     st.set_override(p.pid, "am_puck", None, base, assigned="random")
     p.wait()
     assert "am_puck" not in st.voices_in_use(base)
+
+
+# Talos on FELIX #2219: an override of an exited chat (voice_stop unregisters but keeps it; the
+# chat then exits, so live_sessions never prunes it) was skipped but never removed, so every later
+# pick probed it again: one ps spawn each on macOS, for ever more files.
+
+def test_an_override_of_a_dead_process_is_removed_once_seen(base, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    st.set_override(p.pid, "am_puck", None, base, assigned="random")
+    p.wait()
+    st.voices_in_use(base)
+    assert not st._override_path(p.pid, base).exists()
+    probed = []
+    real = st.process_start
+    monkeypatch.setattr(st, "process_start", lambda pid: probed.append(pid) or real(pid))
+    st.voices_in_use(base)
+    assert p.pid not in probed                      # not probed again
+
+
+def test_an_override_is_kept_when_the_start_cannot_be_read_but_the_process_lives(base, others, monkeypatch):
+    """ps (or OpenProcess) failing for a moment is not "gone": the user's choice must stay."""
+    b, = others(1)
+    st.set_override(b, "am_puck", None, base)
+    monkeypatch.setattr(st, "process_start", lambda pid: None)
+    st.voices_in_use(base)
+    assert st._override_path(b, base).exists()
+
+
+# Review minor 5 (2026-12-07): on Windows process_start and pid_exists both go through the same
+# OpenProcess call and both read an exception from the transport as "gone", so one transient error
+# deleted a live chat's saved choice. Only a positive "no such process" may remove it.
+
+class _BrokenTransport:
+    def __getattr__(self, name):
+        def fail(*a, **k):
+            raise OSError("OpenProcess failed for a moment")
+        return fail
+
+
+@pytest.mark.parametrize("transport", ["raises", "method_raises", "no_process_gone"])
+def test_on_windows_an_error_from_the_transport_never_removes_an_override(base, monkeypatch, transport):
+    st.set_override(424242, "am_puck", None, base)
+    monkeypatch.setattr(st, "_on_windows", lambda: True)
+    if transport == "raises":
+        def broken():
+            raise OSError("no kernel32")
+        monkeypatch.setattr(st, "_control_transport", broken)
+    elif transport == "method_raises":
+        monkeypatch.setattr(st, "_control_transport", lambda: _BrokenTransport())
+    else:   # an older installed transport: process_start_time None, process_alive False, no more
+        class Old:
+            def process_start_time(self, pid):
+                return None
+
+            def process_alive(self, pid):
+                return False
+        monkeypatch.setattr(st, "_control_transport", lambda: Old())
+    st.voices_in_use(base)
+    assert st._override_path(424242, base).exists()
+
+
+def test_on_windows_an_override_is_removed_when_the_transport_says_the_process_is_gone(base, monkeypatch):
+    class Gone:
+        def process_start_time(self, pid):
+            return None
+
+        def process_alive(self, pid):
+            return False
+
+        def process_gone(self, pid):
+            return pid == 424242
+    st.set_override(424242, "am_puck", None, base)
+    st.set_override(424243, "bf_emma", None, base)
+    monkeypatch.setattr(st, "_on_windows", lambda: True)
+    monkeypatch.setattr(st, "_control_transport", lambda: Gone())
+    st.voices_in_use(base)
+    assert not st._override_path(424242, base).exists()
+    assert st._override_path(424243, base).exists()        # unknown: kept
+
+
+def test_on_posix_an_error_that_is_not_no_such_process_keeps_the_override(base, monkeypatch):
+    p = subprocess.Popen([sys.executable, "-c", "pass"])
+    st.set_override(p.pid, "am_puck", None, base)
+    p.wait()
+
+    def kill(pid, sig):
+        raise OSError("EINVAL for a moment")
+    monkeypatch.setattr(st.os, "kill", kill)
+    st.voices_in_use(base)
+    assert st._override_path(p.pid, base).exists()
 
 
 def test_two_sessions_starting_together_do_not_both_count_as_first(base, others, monkeypatch):
