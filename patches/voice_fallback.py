@@ -43,6 +43,10 @@ logger = logging.getLogger("voicemode")
 
 VOICES_TIMEOUT_S = 2.0
 NOTES = contextvars.ContextVar("vml_voice_fallback_notes", default=None)
+# Notes of a stand-in chosen at resolution time, as (requested, used, note): they join NOTES
+# only once a TTS request with that voice has succeeded, so "spoke with" is never said of
+# speech that failed (Talos #2219 r2).
+PENDING = contextvars.ContextVar("vml_voice_fallback_pending", default=None)
 
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 
@@ -124,14 +128,34 @@ def _record(said):
         notes.append(said)
 
 
+def _record_pending(requested, used, said):
+    """A stand-in chosen at resolution time: noted once a request with it has spoken."""
+    pending = PENDING.get()
+    if pending is not None and (requested, used, said) not in pending:
+        pending.append((requested, used, said))
+
+
+def _confirm_spoken(voice):
+    """A TTS request with voice succeeded: the resolution notes about it are now true."""
+    pending = PENDING.get()
+    if not pending or not voice:
+        return
+    for item in list(pending):
+        requested, used, said = item
+        if voice in (requested, used):
+            _record(said)
+
+
 @contextlib.contextmanager
 def notes_scope():
     """Collects the notes of one converse call (tasks it starts share the list)."""
     notes = []
     token = NOTES.set(notes)
+    pending_token = PENDING.set([])
     try:
         yield notes
     finally:
+        PENDING.reset(pending_token)
         NOTES.reset(token)
 
 
@@ -144,6 +168,8 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
     """call(text, voice, model, **kwargs) -> a tuple whose first item is success and whose last
     is the config (the error config on failure). See the module docstring."""
     first = await call(text, voice, model, **kwargs)
+    if first[0]:
+        _confirm_spoken(voice)
     if first[0] or not voice or not unknown_everywhere(first[-1], voice, is_local):
         return first
     try:
@@ -177,6 +203,8 @@ def resolution_fallback(voice, *, base_urls, configured, is_local, installed=Non
 
     Only a bare voice id whose language its name tells (language_from_id) qualifies; choose()
     picks among the voices the local servers list (installed_voices, never a cloud endpoint).
+    The note is held back until a TTS request with the stand-in succeeds (with_fallback), so a
+    turn whose speech failed never says "spoke with".
     A voice a local server lists after all (the resolver's list was stale) is returned as
     itself, without a note. Records the note like with_fallback. Synchronous, as the resolver
     is. Never raises."""
@@ -199,6 +227,6 @@ def resolution_fallback(voice, *, base_urls, configured, is_local, installed=Non
         logger.warning(f"voice fallback: voice {voice} is not installed and no installed voice can stand in")
         return None
     said = note(voice, fallback)
-    logger.warning(f"voice fallback: {said}")
-    _record(said)
+    logger.warning(f"voice fallback: chose {fallback} for {voice}; noted once it has spoken")
+    _record_pending(voice, fallback, said)
     return fallback

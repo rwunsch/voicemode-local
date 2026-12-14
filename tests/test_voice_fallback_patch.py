@@ -271,6 +271,8 @@ def test_an_uninstalled_voice_resolves_to_an_installed_one_and_says_so(resolver,
     with vf.notes_scope() as notes:
         r = vp.resolve_voice("bf_nobody")
         again = vp.resolve_voice("bf_nobody")   # converse, then each TTS request
+        assert notes == []                       # said only once the stand-in has spoken
+        vf._confirm_spoken("bm_george")
     assert (r.requested, r.resolved, r.kind, r.via) == ("bf_nobody", "bm_george", "provider", "voice-fallback")
     assert again.resolved == "bm_george"
     assert notes == ["Voice bf_nobody is not installed here; spoke with bm_george."]
