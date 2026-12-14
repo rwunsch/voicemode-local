@@ -254,3 +254,14 @@ test("an open list lets go when the floor moves: a pick in it is never sent for 
     assert.deepEqual(p.commands().at(-1), { cmd: "set_voice", voice: "am_adam", pid: 8 });
   }
 });
+
+test("Preview right after picking another Orb voice previews the new voice (Talos #2219 r2)", () => {
+  const p = page();
+  const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" } });
+  p.show(s7);
+  p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+  p.show(s7);
+  p.$("orbVoice").value = "am_adam"; p.$("orbVoice").dispatch("change");
+  p.$("orbPreview").click();                                  // before the backend's next snapshot
+  assert.deepEqual(p.commands().at(-1), { cmd: "preview_voice", voice: "am_adam" });
+});
