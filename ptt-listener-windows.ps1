@@ -90,7 +90,15 @@
 
 .PARAMETER TalkKey
     The push-to-talk key, e.g. ctrl+space, ctrl+shift+f9 or f9. Default: the
-    VOICEMODE_PTT_KEY environment variable, else ctrl+space.
+    VOICEMODE_PTT_KEY environment variable, else VOICEMODE_PTT_KEY in -SettingsPath,
+    else ctrl+space.
+
+.PARAMETER SettingsPath
+    A voicemode.env to read VOICEMODE_PTT_KEY from when neither -TalkKey nor the
+    environment sets it. Relay mode default: ~/.voicemode/voicemode.env in WSL, the file
+    the Pill reads (the Startup folder's voicemode-ptt.cmd passes no -TalkKey and the
+    Windows environment does not carry WSL settings). Native mode: none (the launcher
+    puts the setting in the environment).
 
 .EXAMPLE
     .\ptt-listener-windows.ps1
@@ -112,6 +120,7 @@ param(
     [string[]]$SendAction = @(),
     [string]$ReplayKeys = "",
     [string]$TalkKey = $env:VOICEMODE_PTT_KEY,
+    [string]$SettingsPath = "",
     # Foreground processes that count as "the voice window". FELIX passes '^github$'
     # (the Copilot app is github.exe). Default: terminals and VS Code.
     [string]$FocusPattern = 'WindowsTerminal|powershell|pwsh|wsl|conhost|cmd|alacritty|wezterm|Code'
@@ -186,7 +195,8 @@ function Get-WslHome {
     return ""
 }
 $WslHome = ""
-if (-not $Native -and (-not $LogPath -or -not $TokenPath)) { $WslHome = Get-WslHome }
+if (-not $Native -and (-not $LogPath -or -not $TokenPath -or
+        (-not $SettingsPath -and -not ([string]$TalkKey).Trim()))) { $WslHome = Get-WslHome }
 if ($LogPath) {
     $LogFile = $LogPath
 } elseif ($Native -or -not $WslHome) {
@@ -223,10 +233,18 @@ function Get-KeyVk {
     return $null
 }
 
+# The raw setting as quoted in a log line: at most 40 characters, "..." when cut (hotkeys._q).
+function Get-Quoted {
+    param([string]$Text)
+    $t = $Text.Trim()
+    if ($t.Length -le 40) { return $t }
+    return $t.Substring(0, 40) + "..."
+}
+
 # The key as @{ Mods; Vk; Label }, or a throw with the reason (hotkeys.parse's words).
 function ConvertTo-TalkKey {
     param([string]$Text)
-    $whole = $Text.Trim()
+    $whole = Get-Quoted $Text
     $mods = @()
     $key = $null
     foreach ($raw in $Text.Split([char]'+')) {
@@ -238,11 +256,11 @@ function ConvertTo-TalkKey {
             $mods += $part
         } elseif ($null -ne (Get-KeyVk $part)) {
             if ($null -ne $key) {
-                throw ("'" + $whole + "' names two keys, '" + $key + "' and '" + $part + "'. Use one key and any modifiers.")
+                throw ("'" + $whole + "' names two keys, '" + $key + "' and '" + (Get-Quoted $part) + "'. Use one key and any modifiers.")
             }
             $key = $part
         } else {
-            throw ("'" + $raw.Trim() + "' is not a key name. Use space, a-z, 0-9, f1-f24, or ctrl, alt, shift, cmd.")
+            throw ("'" + (Get-Quoted $raw) + "' is not a key name. Use space, a-z, 0-9, f1-f24, or ctrl, alt, shift, cmd.")
         }
     }
     if ($null -eq $key) { throw ("'" + $whole + "' has no key, only modifiers. Add a key, such as space.") }
@@ -273,19 +291,60 @@ function Resolve-TalkKey {
 # The one key test, for the key loop and -ReplayKeys. $IsDown answers for one virtual key.
 # Starting a press: the key, and exactly its modifiers. While held ($Held): the key and its
 # modifiers still down; another modifier pressed meanwhile does not end the hold.
+# The key seen down with another modifier (Ctrl+Alt+Space) blocks it until the key goes
+# up: letting go of Alt first is not a press of Ctrl+Space; a press needs a fresh key-down.
+$script:TalkBlocked = $false
 function Test-TalkKeyDown {
     param([scriptblock]$IsDown, [bool]$Held)
-    if (-not (& $IsDown $Talk.Vk)) { return $false }
+    if (-not (& $IsDown $Talk.Vk)) { $script:TalkBlocked = $false; return $false }
+    if ($script:TalkBlocked -and -not $Held) { return $false }
     foreach ($name in $ModifierNames) {
         $has = $false
         foreach ($vk in $ModifierVks[$name]) { if (& $IsDown $vk) { $has = $true; break } }
         $want = $Talk.Mods -contains $name
         if ($want -and -not $has) { return $false }
-        if ($has -and -not $want -and -not $Held) { return $false }
+        if ($has -and -not $want -and -not $Held) { $script:TalkBlocked = $true; return $false }
     }
     return $true
 }
 
+# voicemode.env as voice_pill_state._parse_env reads it: BOM, CRLF, comments and "export"
+# allowed, surrounding quotes dropped, the last assignment wins. "" when absent or unreadable.
+function Get-FileSetting {
+    param([string]$Path, [string]$Name)
+    if (-not $Path) { return "" }
+    $value = ""
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+        foreach ($line in [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)) {
+            $line = $line.Trim()
+            if (-not $line -or $line.StartsWith("#") -or -not $line.Contains("=")) { continue }
+            $at = $line.IndexOf("=")
+            $key = $line.Substring(0, $at).Trim()
+            if ($key.StartsWith("export ")) { $key = $key.Substring(7).Trim() }
+            if ($key -cne $Name) { continue }
+            $v = $line.Substring($at + 1).Trim()
+            if ($v.Length -ge 2 -and $v[0] -eq $v[$v.Length - 1] -and ($v[0] -eq [char]34 -or $v[0] -eq [char]39)) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
+            $value = $v
+        }
+    } catch { return "" }
+    return $value
+}
+
+# Which voicemode.env holds the settings: -SettingsPath, else in relay mode the WSL one.
+function Resolve-SettingsPath {
+    if ($SettingsPath) { return $SettingsPath }
+    if (-not $Native -and $WslHome) {
+        $file = Join-Path $WslHome ".voicemode\voicemode.env"
+        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+        return (Join-Path $WslHome ".voicemode\.voicemode.env")   # upstream's old name
+    }
+    return ""
+}
+
+if (-not ([string]$TalkKey).Trim()) { $TalkKey = Get-FileSetting (Resolve-SettingsPath) "VOICEMODE_PTT_KEY" }
 $Talk = Resolve-TalkKey $TalkKey
 Log ("talk key " + $Talk.Label) "DarkGray"
 

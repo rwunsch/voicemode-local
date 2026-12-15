@@ -280,6 +280,8 @@ def _replayed(tmp_path, keys, *extra, env=None):
     run_env = None
     if env is not None:
         run_env = {**os.environ, **env, "WSLENV": ":".join(env)}
+    if "-SettingsPath" not in extra:   # never the real WSL ~/.voicemode/voicemode.env
+        extra = (*extra, "-SettingsPath", _win(tmp_path / "no-such-voicemode.env"))
     script = subprocess.run(["wslpath", "-w", str(PS1)], capture_output=True, text=True).stdout.strip()
     done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
                            "-Port", "9", "-LogPath", _win(log), *extra, "-ReplayKeys", keys],
@@ -298,6 +300,15 @@ def _replayed(tmp_path, keys, *extra, env=None):
     ("0:held:space,1200:held:", []),
     ("0:held:ctrl+space,500:held:ctrl,900:held:", ["hold_start", "short_press"]),   # Space up ends it
     ("0:held:ctrl+space,500:held:ctrl+shift+space,1200:held:", ["hold_start", "hold_release"]),
+    # Fix round 1: letting go of the extra modifier first is not a fresh press of Ctrl+Space
+    ("0:held:ctrl+alt+space,300:held:ctrl+space,1500:held:", []),
+    ("0:held:ctrl+shift+space,300:held:ctrl+space,1500:held:", []),
+    # ... but Space let go and pressed again is one
+    ("0:held:ctrl+alt+space,300:held:ctrl+space,400:held:ctrl,500:held:ctrl+space,1700:held:",
+     ["hold_start", "hold_release"]),
+    ("0:held:ctrl+alt+space,300:held:,400:held:ctrl+space,1600:held:", ["hold_start", "hold_release"]),
+    # a required modifier let go ends a hold (as before)
+    ("0:held:ctrl+space,1000:held:space,1100:held:", ["hold_start", "hold_release"]),
 ])
 def test_ctrl_space_is_matched_exactly(tmp_path, keys, expected):
     sent, text = _replayed(tmp_path, keys)
@@ -321,6 +332,49 @@ def test_an_invalid_talk_key_is_ctrl_space_and_the_log_says_why(tmp_path):
     assert sent == ["hold_start", "hold_release"]
     assert "VOICEMODE_PTT_KEY" in text and "'bogus' is not a key name" in text
     assert "using Ctrl+Space" in text and "talk key Ctrl+Space" in text
+
+
+# Fix round 1, point 4: in WSL relay mode the listener is started from the Windows Startup
+# folder (voicemode-ptt.cmd, no -TalkKey) with only the Windows environment, so it reads
+# VOICEMODE_PTT_KEY from the WSL ~/.voicemode/voicemode.env, as the Pill does.
+@needs_powershell
+def test_relay_mode_reads_the_talk_key_from_voicemode_env(tmp_path):
+    env_file = tmp_path / "voicemode.env"
+    env_file.write_text('\ufeff# push-to-talk\nVOICEMODE_PTT_KEY=ctrl+space\n'
+                        'export VOICEMODE_PTT_KEY="f9"\r\n', encoding="utf-8")
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-SettingsPath", _win(env_file))
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+    # the environment wins over the file, and -TalkKey over both (as patches/hotkeys reads it)
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-SettingsPath", _win(env_file),
+                           env={"VOICEMODE_PTT_KEY": "ctrl+space"})
+    assert sent == [] and "talk key Ctrl+Space" in text
+    sent, text = _replayed(tmp_path, "0:held:f10,1200:held:", "-SettingsPath", _win(env_file),
+                           "-TalkKey", "f10")
+    assert sent == ["hold_start", "hold_release"] and "talk key F10" in text
+
+
+@needs_powershell
+def test_an_invalid_talk_key_in_voicemode_env_is_ctrl_space_and_said(tmp_path):
+    env_file = tmp_path / "voicemode.env"
+    env_file.write_text("VOICEMODE_PTT_KEY=ctrl+bogus\n", encoding="utf-8")
+    sent, text = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", "-SettingsPath", _win(env_file))
+    assert sent == ["hold_start", "hold_release"]
+    assert "'bogus' is not a key name" in text and "talk key Ctrl+Space" in text
+
+
+def test_relay_mode_finds_voicemode_env_in_the_wsl_home():
+    code = _code()
+    assert 'Join-Path $WslHome ".voicemode\\voicemode.env"' in code
+    assert "-not $Native" in code[code.index("function Resolve-SettingsPath"):][:800]
+
+
+@needs_powershell
+def test_the_raw_talk_key_in_the_log_is_capped_at_40_characters(tmp_path):
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", "ctrl+" + "x" * 200)
+    assert "VOICEMODE_PTT_KEY:" in log and "using Ctrl+Space" in log
+    assert "x" * 41 not in log
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", "ctrl+alt+" + "z" * 200 + "+space")
+    assert "z" * 41 not in log and "VOICEMODE_PTT_KEY:" in log
 
 
 @needs_powershell
