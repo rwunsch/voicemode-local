@@ -143,6 +143,8 @@ INTENDED_SINCE_BASELINE: list = [
     ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
     # Owner 2026-12-07: converse's description asks for the echo lines again (9.2.0 dropped them, VM-2442)
     ("patch_echo_in_chat.py", ["tools/converse.py"], "(echo in chat)"),
+    # dictation standalone (2026-12-15): the recorder leaves a listening heartbeat
+    ("patch_listening_beat.py", ["tools/converse.py"], "(listening beat)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = [

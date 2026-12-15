@@ -155,6 +155,12 @@ ECHO_LINES = [
     b'    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse\'s description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},\n',
 ]
 ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
+# Dictation standalone (2026-12-15): the recorder leaves a listening heartbeat; right after
+# patch_echo_in_chat in both lists.
+BEAT_LINES = [
+    b'    {"patch": "patch_listening_beat.py", "targets": ["tools/converse.py"], "why": "the recording loop leaves a listening heartbeat (pill/listening.json, until = now + 2 s, at most every 0.5 s) and removes it when it ends, so a Windows dictation helper can tell the microphone is taken; no audio or words"},\n',
+]
+BEAT_PATCHES = [("patch_listening_beat.py", ["tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text
 # does; right after patch_heard_text_switch in both lists.
 HEARD_LINES = [
@@ -187,11 +193,11 @@ WINDOWS_DICTATION_LINES = [
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
     # patches in the order the manifests apply them
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
-                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES,
                       "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py"], "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
-                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES,
                               "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_windows.py"], "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}

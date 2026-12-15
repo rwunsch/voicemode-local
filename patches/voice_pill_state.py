@@ -627,6 +627,50 @@ def mic_muted(base=None) -> bool:
     return mic_mute_state(base)[0]
 
 
+# -- listening heartbeat (dictation standalone) -------------------------------
+# While the recording loop listens, the voice server writes <base>/pill/listening.json =
+# {"until": now + 2.0}, at most every 0.5 s, and removes it when the loop ends. A dictation
+# helper on the other side of the WSL boundary only reads it. If the server dies, the file goes
+# stale and the helper's block ends within 2 s. No audio, no words: one number.
+LISTENING_BEAT_EVERY_S = 0.5
+LISTENING_BEAT_TTL_S = 2.0
+_LISTEN_LAST = {}  # file path -> time of the last write attempt, failed or not
+
+
+def listening_beat(base=None, now=time.time) -> None:
+    """Called once per recording chunk: never raises, logs nothing per chunk."""
+    try:
+        path = _base(base) / "listening.json"
+        t = now()
+        last = _LISTEN_LAST.get(str(path))
+        if last is not None and 0 <= t - last < LISTENING_BEAT_EVERY_S:
+            return
+        _LISTEN_LAST[str(path)] = t
+        _write_json(path, {"until": t + LISTENING_BEAT_TTL_S})
+    except Exception as e:
+        _warn_once(f"listening heartbeat not written: {type(e).__name__}")
+
+
+def listening_end(base=None) -> None:
+    """The recording loop ended: remove the heartbeat; a missing file is fine."""
+    try:
+        path = _base(base) / "listening.json"
+        _LISTEN_LAST.pop(str(path), None)
+        _unlink(path)
+    except Exception as e:
+        _warn_once(f"listening heartbeat not removed: {type(e).__name__}")
+
+
+def listening_until(base) -> "float | None":
+    """The heartbeat's end time, or None when missing or unreadable. Reads only: a stale
+    file is left for the voice server to replace or remove."""
+    obj, status = _read_json_state(Path(base) / "listening.json")
+    until = obj.get("until") if status == "ok" else None
+    if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        return None
+    return float(until)
+
+
 MIC_MUTED_NOTE = "Microphone muted in the voice pill."
 
 
