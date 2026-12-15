@@ -19,11 +19,13 @@ import in convert_wav, 3.8-7.6 s). Log line: "[piper-proxy] warm-up: <seconds> s
 Downloads (2026-12-15, FELIX review): a listed voice whose model is missing is downloaded from
 Hugging Face rhasspy/piper-voices v1.0.0 on first use, as before. When the voice's entry in the
 voices file has "sha256": {"onnx": ..., "onnx.json": ...}, each file is written beside its
-target as <name>.part, checked, and moved into place only when it matches (else HTTP 502 and the
+target as its own temporary <name>.<random>.part, checked, and moved into place only when it matches (else HTTP 502 and the
 part is removed). --no-download (or env VOICEMODE_PIPER_NO_DOWNLOAD=1/true/yes/on), as
 kokoro-onnx-server.py --no-download: a missing model file is never downloaded. At start a
 missing file of the default voice exits 1 naming it and its URL; per request it is HTTP 503
 naming the file; /v1/audio/voices lists only the voices whose two files are present.
+Only p_de_thorsten and p_de_eva carry a sha256 in voices/piper-voices.json; the other voices
+have no hash yet and are downloaded unchecked unless --no-download is set.
 """
 
 import argparse
@@ -131,10 +133,14 @@ def sha256_of(path):
 
 
 def download_checked(url, dest, sha256=None):
-    """Download url to dest through dest.part; with sha256, a part that does not match is
-    removed and ValueError raised, so a bad file never takes the model's place."""
+    """Download url to dest through a temporary <name>.<random>.part beside it, its own for each
+    download, so two first requests for a voice cannot clobber each other's file; with sha256, a
+    part that does not match is removed and ValueError raised, so a bad file never takes the
+    model's place."""
     dest = pathlib.Path(dest)
-    part = dest.with_name(dest.name + ".part")
+    fd, name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part", dir=dest.parent)
+    os.close(fd)
+    part = pathlib.Path(name)
     try:
         fetch_url(url, part)
         if sha256:

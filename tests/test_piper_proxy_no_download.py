@@ -238,3 +238,36 @@ def test_no_download_at_start_exits_1_naming_the_default_voices_missing_file(tmp
     assert run.returncode == 1
     assert f"{MODEL}.onnx" in run.stderr and "--no-download" in run.stderr
     assert not (tmp_path / "models").exists() or not any((tmp_path / "models").iterdir())
+
+
+def test_two_downloads_of_the_same_file_each_use_their_own_part(tmp_path, monkeypatch):
+    """Review 2026-12-15: two first requests for a voice (ThreadingHTTPServer) both downloaded
+    to <name>.part, so one could replace or remove the other's half-written file. Each now gets
+    its own temporary file beside the target; both end with the checked file in place."""
+    pp = _load()
+    dest = tmp_path / f"{MODEL}.onnx"
+    parts, inside = [], threading.Barrier(2, timeout=10)
+
+    def fake_fetch(url, part):
+        parts.append(pathlib.Path(part))
+        inside.wait()                          # both downloads are writing at the same time
+        pathlib.Path(part).write_bytes(GOOD_ONNX)
+
+    monkeypatch.setattr(pp, "fetch_url", fake_fetch)
+    errors = []
+
+    def one():
+        try:
+            pp.download_checked("https://example.invalid/x.onnx", dest, _sha(GOOD_ONNX))
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    threads = [threading.Thread(target=one) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(15)
+    assert errors == []
+    assert len(set(parts)) == 2 and all(p.parent == dest.parent for p in parts)
+    assert dest.read_bytes() == GOOD_ONNX
+    assert sorted(p.name for p in tmp_path.iterdir()) == [dest.name]     # no part left behind
