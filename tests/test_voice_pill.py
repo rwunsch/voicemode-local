@@ -324,7 +324,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
                       "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
-                      "still_listening", "voice_per_chat", "voice_choices"}
+                      "still_listening", "voice_per_chat", "voice_choices", "show_at"}
     assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
@@ -502,6 +502,13 @@ def test_set_language_english_keeps_an_english_voice(ctx, child):
     vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
     vp.handle_command({"cmd": "set_language", "language": "English"}, ctx)
     assert st.get_override(child.pid, ctx.base) == {"voice": "bf_emma", "language": "English"}
+
+
+def test_a_show_request_reaches_the_page_in_the_snapshot(ctx):
+    # FELIX #2177: "show the pill" with the window minimized; the page restores on a new value.
+    assert vp.gather(ctx)["show_at"] is None
+    st.request_show(ctx.base)
+    assert vp.gather(ctx)["show_at"] == st.show_requested(ctx.base)
 
 
 def test_save_ui_round_trips_into_snapshot(ctx):

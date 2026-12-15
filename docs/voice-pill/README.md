@@ -260,6 +260,12 @@ run: a native converse turn through Claude Code, and macOS.
   could not be reached. Retested by FELIX-MAC 2026-11-27 on macOS 26.7.1 (n=1): click opens the menu, Show and Quit work.
   Quit keeps the pill away until voice restarts from scratch or someone says "show the pill"; the first
   label, "until the next voice session", was wrong while other sessions run (FELIX-MAC).
+  **Minimized does not outlive the window** (FELIX #2177, 2026-12-15): a pill window that
+  starts is shown, even if the last one was minimized when it closed (the backend clears
+  `minimized` in `ui.json` at start; before, the next voice start came up as the menu-bar dot or
+  tray icon only). "Show the pill" with a pill running writes `<base>/pill/show_request`; the
+  snapshot carries it as `show_at`, and the page restores a minimized pill on a new value (not
+  on the first one it sees). Tested in unit tests only; not yet seen on a real Mac or Windows.
 
 - **Wake and the button layout, before v1.2.26** (2026-11-07, Robert's decision: a play and a
   stop button together make no sense, and Skip is dropped). The pill has one main button in

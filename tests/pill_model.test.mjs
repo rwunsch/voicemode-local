@@ -288,6 +288,26 @@ test("incoming messages are told apart: restore, dropped, other window message, 
   assert.equal(incomingKind("x"), "ignore");
 });
 
+// FELIX #2177: "show the pill" while the pill is minimized to the menu bar or tray. The backend
+// sends the time of the last request as show_at; the page restores on a new one, never on the
+// first snapshot it sees (a request from before this window opened is not for it).
+test("showRequest: a new show_at restores, the first one seen and an unchanged one do not", () => {
+  const { showRequest } = model;
+  assert.deepEqual(showRequest(undefined, 5), { seen: 5, restore: false });
+  assert.deepEqual(showRequest(undefined, null), { seen: null, restore: false });
+  assert.deepEqual(showRequest(5, 5), { seen: 5, restore: false });
+  assert.deepEqual(showRequest(5, 9), { seen: 9, restore: true });
+  assert.deepEqual(showRequest(null, 9), { seen: 9, restore: true });
+  assert.deepEqual(showRequest(9, null), { seen: 9, restore: false });   // an older backend
+  assert.deepEqual(showRequest(9, "x"), { seen: 9, restore: false });
+});
+
+test("the page restores a minimized pill when show_at changes", () => {
+  const app = fs.readFileSync(path.join(UI, "app.js"), "utf8");
+  assert.match(app, /M\.showRequest\(\s*showSeen\s*,\s*s\.show_at\s*\)/);
+  assert.match(app, /if \(asked\.restore[^)]*\) saveUi\(\{ minimized: false \}\)/);
+});
+
 // Final review minor: a session already in German, with German not available, showed a
 // select whose value was not in its own list. Keep German listed while it is the value.
 test("German stays listed while it is the session's language, even when not available", () => {
