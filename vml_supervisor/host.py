@@ -82,6 +82,8 @@ from .services import (HOST_PID, HOST_STARTS, STOPPED, ensure_services, service_
 from .state import atomic_json, lease_wants, live_leases, read_json, read_state, service_lock, write_state
 from .winjob import SpawnError, services_job, spawn
 
+# Helpers that run without a voice connector: the dictation helper (its own STT lease is enough).
+VOICE_FREE_HELPERS = frozenset({"dictation"})
 HOST_PROFILE = "host-profile.json"   # in run_dir: the profile the host reads
 HELPERS_FILE = "helpers.json"        # in run_dir: the helpers' state, for the chat's start notes
 WATCH_LOG = "watch.log"              # in run_dir
@@ -352,8 +354,10 @@ def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records
     read_mode gives now. One running in that mode is left alone; "off" stops it. When read_mode
     fails, the helper is left as it is (running or not) and the failure is said once. A helper that stopped is
     started again at most restart_limit[0] times in restart_limit[1] s. wanted False (no live
-    lease is a voice connector, only the dictation helper's: state.lease_wants): every helper is
-    off, as with "off"; the trigger and the listener would hold the mic with no voice."""
+    lease is a voice connector, only the dictation helper's: state.lease_wants): every helper but
+    the dictation helper is off, as with "off"; the trigger and the listener would hold the mic
+    with no voice. The dictation helper follows its mode either way: its serve child holds that
+    very lease, and dictation runs on its own (its start check needs any lease, not a voice one)."""
     state, _ = read_json(Path(profile.run_dir) / "state.json", {})
     state = state if isinstance(state, dict) else {}
     count, window = profile.restart_limit
@@ -364,7 +368,7 @@ def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records
         entry = state.get(kind)
         running = owned(entry)
         mode = None
-        if not wanted:
+        if not wanted and kind not in VOICE_FREE_HELPERS:
             mode = "off"
         elif spec.needs_mode:
             problems: list[Result] = []
@@ -399,9 +403,11 @@ def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records
             recent.append(now)
         watch.said.discard((key, "limit"))
         # Checked under start_helper's lock: the last connector may have released since this look began.
-        _note(kind, _helper_record(start_helper(profile, kind, mode, hooks,
-                                                only_if=lambda: lease_wants(profile, live_leases(profile))[1])),
-              records, results)
+        if kind in VOICE_FREE_HELPERS:
+            only_if = lambda: bool(live_leases(profile))  # noqa: E731
+        else:
+            only_if = lambda: lease_wants(profile, live_leases(profile))[1]  # noqa: E731
+        _note(kind, _helper_record(start_helper(profile, kind, mode, hooks, only_if=only_if)), records, results)
 
 
 def host_main(profile_file: Path) -> int:
