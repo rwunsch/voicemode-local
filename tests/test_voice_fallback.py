@@ -770,3 +770,54 @@ def test_a_voice_an_endpoint_already_spoke_with_this_turn_is_not_the_stand_in():
     (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES, PIPER: PIPER_VOICES},
                                   configured=["dm_martin"])
     assert ok and calls == ["p_de_thorsten", "p_de_eva"]
+
+
+# -- no stand-in after the user stopped (review 2026-12-15, finding 5) -------------------------
+
+class _Snap:
+    def __init__(self, **flags):
+        self.is_stopped = flags.get("is_stopped", False)
+        self.is_skip_forward = flags.get("is_skip_forward", False)
+        self.is_holding = flags.get("is_holding", False)
+
+
+class _Control:
+    def __init__(self, **flags):
+        self.snap = _Snap(**flags)
+
+    def snapshot(self):
+        return self.snap
+
+
+def _run_with_control(control, voice="p_de_thorsten"):
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", voice, None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=[], is_local=_local,
+                                            fetch=_fetcher({KOKORO: KOKORO_DE_VOICES}), control_state=control)
+        return result, notes
+    result, notes = asyncio.run(go())
+    return result, notes, calls
+
+
+@pytest.mark.parametrize("flag", ["is_stopped", "is_skip_forward", "is_holding"])
+def test_no_stand_in_after_a_stop_hold_or_barge_in(flag):
+    """Stop and Voice off (is_stopped), barge-in / skip (is_skip_forward), push-to-talk hold
+    (is_holding): the user ended this speech, so nothing more is sent, and no note claims a retry."""
+    result, notes, calls = _run_with_control(_Control(**{flag: True}))
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_stand_in_without_a_stop():
+    (ok, _, _), notes, calls = _run_with_control(_Control())
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+def test_a_broken_control_state_does_not_stop_the_fallback():
+    class Broken:
+        def snapshot(self):
+            raise RuntimeError("socket gone")
+    (ok, _, _), _, calls = _run_with_control(Broken())
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]

@@ -34,7 +34,7 @@ patch_tts_no_double_synthesis.py exists to prevent; it is not asked for its voic
 server that answered 5xx stays allowed (its other voices may speak). Never the cloud, in either
 path: with VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak any voice. A reply in parts (tts_chunks) whose later part failed
 after earlier ones played is not retried: the retry sends the whole text and would repeat them.
-A voice this turn already sent (the requested one, the resolved one the attempts name, the
+No stand-in once the user stopped, held or barged in (user_stopped, as tts_chunks._cut). A voice this turn already sent (the requested one, the resolved one the attempts name, the
 resolver's stand-in) is never the stand-in, and a resolver stand-in that failed keeps its single
 note "tried Y, which failed." (review 2026-12-15). Any other failure (a 401, a local playback failure
 "TTS request failed", a cloud-only failure) keeps today's result.
@@ -284,6 +284,32 @@ def tried_voices(voice, error_config):
     return tried
 
 
+def _control_state():
+    """voice-mode's control state, or None outside a voice_mode package (unit tests)."""
+    try:
+        from .control_channel import get_control_state
+    except ImportError:
+        return None
+    try:
+        return get_control_state()
+    except Exception:  # noqa: BLE001 - no control state: nothing to honour
+        return None
+
+
+def user_stopped(control) -> bool:
+    """The user ended this speech: Stop or Voice off (is_stopped), barge-in or skip
+    (is_skip_forward), a push-to-talk hold (is_holding). As tts_chunks._cut. A control state
+    that cannot be read counts as not stopped."""
+    if control is None:
+        return False
+    try:
+        snap = control.snapshot()
+        return bool(snap.is_stopped or snap.is_skip_forward or getattr(snap, "is_holding", False))
+    except Exception:  # noqa: BLE001
+        logger.debug("voice fallback: control state unreadable", exc_info=True)
+        return False
+
+
 @contextlib.contextmanager
 def notes_scope():
     """Collects the notes of one converse call (tasks it starts share the list)."""
@@ -302,10 +328,11 @@ def suffix(notes):
 
 
 async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configured, is_local,
-                        installed=None, fetch=None):
+                        installed=None, fetch=None, control_state=None):
     """call(text, voice, model, **kwargs) -> a tuple whose first item is success and whose last
     is the config (the error config on failure). See the module docstring. installed (a
-    callable giving the pairs) or fetch (installed_voices' fetch) replace the servers in tests."""
+    callable giving the pairs) or fetch (installed_voices' fetch) replace the servers in tests;
+    control_state replaces voice-mode's control state (looked up when not given)."""
     first = await call(text, voice, model, **kwargs)
     if first[0]:
         _confirm_spoken(voice)
@@ -319,6 +346,9 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
         return first
     why, avoid = local_failure(first[-1], voice, is_local)
     if why is None:
+        return first
+    if user_stopped(control_state if control_state is not None else _control_state()):
+        logger.info(f"voice fallback: voice {voice} failed, but the user stopped this speech; no stand-in")
         return first
     what = "is not installed here" if why == "unknown" else "failed"
     try:
