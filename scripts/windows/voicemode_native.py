@@ -788,28 +788,45 @@ def dictation_environment(runtime):
     return env
 
 
+def _dictate_say(root, line):
+    """A line of dictate run: on stderr and in <root>\\run\\dictation.log (pythonw has no
+    stderr). The run folder is made if the root exists; a log that cannot be written is skipped."""
+    print(line, file=sys.stderr, flush=True)
+    if not Path(root).is_dir():
+        return
+    with contextlib.suppress(OSError):
+        (Path(root) / "run").mkdir(exist_ok=True)
+        with (Path(root) / "run" / DICTATION_LOG).open("a", encoding="utf-8") as log:
+            log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+
+
 def dictate_run(root):
     """`dictate run`: the active runtime's dictation helper on its own, until it ends; its exit
     code. No voice host, no lease, no pill: the helper takes no lease itself, and its native
     speech server (`serve --stt-only`) leases for itself. The runtime is the one active.json
     names, found without the manifest digest (no whisper choice, no nvidia-smi at sign-in).
-    No runtime: one line naming setup, 1.
-    A second helper finds the first one's endpoint and exits 0 at once (patches/dictation.py)."""
+    No runtime, or no helper Python in it: one line naming setup, 1; a helper that cannot be
+    started: one line with the error's type, 1; each line also in the log. A second helper finds
+    the first one's endpoint and exits 0 at once (patches/dictation.py)."""
     root = Path(root)
+    setup_line = f'Set it up first: "{sys.executable}" "{SCRIPT}" setup'
     try:
         runtime, _ = configured_runtime(root, None)
     except (VoiceError, OSError, ValueError) as error:
-        line = (f"voicemode-local: dictation cannot start: {error} "
-                f'Set it up first: "{sys.executable}" "{SCRIPT}" setup')
-        print(line, file=sys.stderr, flush=True)
-        if (root / "run").is_dir():   # pythonw has no stderr: the log says it too
-            with contextlib.suppress(OSError):
-                with (root / "run" / DICTATION_LOG).open("a", encoding="utf-8") as log:
-                    log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+        _dictate_say(root, f"voicemode-local: dictation cannot start: {error} {setup_line}")
+        return 1
+    command = dictation_command(root, runtime)
+    if not Path(command[0]).is_file():
+        _dictate_say(root, f"voicemode-local: dictation cannot start: the runtime has no {command[0]}. "
+                           f"{setup_line}")
         return 1
     (root / "run").mkdir(parents=True, exist_ok=True)
-    child = subprocess.Popen(dictation_command(root, runtime), env=dictation_environment(runtime),
-                             cwd=str(runtime), stdin=subprocess.DEVNULL)
+    try:
+        child = subprocess.Popen(command, env=dictation_environment(runtime), cwd=str(runtime),
+                                 stdin=subprocess.DEVNULL)
+    except (OSError, ValueError) as error:
+        _dictate_say(root, f"voicemode-local: dictation did not start: {type(error).__name__}.")
+        return 1
     try:
         return child.wait()
     except KeyboardInterrupt:

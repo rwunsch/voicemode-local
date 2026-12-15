@@ -2952,6 +2952,45 @@ def test_dictate_run_without_a_runtime_is_one_line_naming_setup(vn, home, tmp_pa
     assert out == ""
     lines = err.splitlines()
     assert len(lines) == 1 and "setup" in lines[0]
+    assert lines[0] in (root / "run" / "dictation.log").read_text(encoding="utf-8")   # pythonw: no stderr
+
+
+def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, monkeypatch):
+    """Review of Task 6 (minor 3): no manifest digest, whisper choice or nvidia-smi at start."""
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root)
+    seen = []
+    monkeypatch.setattr(vn, "manifest", lambda *a, **k: pytest.fail("dictate run computed the manifest"))
+    monkeypatch.setattr(vn, "whisper_choice", lambda *a, **k: pytest.fail("dictate run chose a whisper build"))
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: seen.append(expected) or (runtime, True))
+    assert vn.dictate_run(root) == 0
+    assert seen == [None]
+
+
+def test_dictate_run_without_the_helper_python_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys):
+    """Review of Task 6 (minor 2): a runtime without pythonw.exe is said before anything starts."""
+    root = tmp_path / "root"
+    runtime = _fake_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn.subprocess, "Popen", lambda *a, **k: pytest.fail("started without a helper Python"))
+    assert vn.dictate_run(root) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "setup" in lines[0] and str(vn.helper_python(runtime)) in lines[0]
+    assert lines[0] in (root / "run" / "dictation.log").read_text(encoding="utf-8")
+
+
+def test_dictate_run_a_helper_that_cannot_start_is_logged(vn, home, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+
+    def refuse(*a, **k):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(vn.subprocess, "Popen", refuse)
+    assert vn.dictate_run(root) == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "PermissionError" in lines[0]
+    assert lines[0] in (root / "run" / "dictation.log").read_text(encoding="utf-8")
 
 
 # The only environment names the fake helper records: never the whole environment (it may hold
@@ -2981,18 +3020,6 @@ def _helper_runtime(vn, root, code=0):
         "    json.dump({'argv': sys.argv, 'env': env, 'run': found}, f)\n"
         f"sys.exit({code})\n")
     return runtime
-
-
-def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, monkeypatch):
-    """Review of Task 6 (minor 3): no manifest digest, whisper choice or nvidia-smi at start."""
-    root = tmp_path / "root"
-    runtime = _helper_runtime(vn, root)
-    seen = []
-    monkeypatch.setattr(vn, "manifest", lambda *a, **k: pytest.fail("dictate run computed the manifest"))
-    monkeypatch.setattr(vn, "whisper_choice", lambda *a, **k: pytest.fail("dictate run chose a whisper build"))
-    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: seen.append(expected) or (runtime, True))
-    assert vn.dictate_run(root) == 0
-    assert seen == [None]
 
 
 def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, tmp_path, monkeypatch):
