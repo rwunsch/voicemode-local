@@ -638,17 +638,58 @@ _LISTEN_LAST = {}  # file path -> time of the last write attempt, failed or not
 
 
 def listening_beat(base=None, now=time.time) -> None:
-    """Called once per recording chunk: never raises, logs nothing per chunk."""
+    """Write the heartbeat unless one was attempted in the last 0.5 s: never raises, logs
+    nothing per call. A throttled call touches no file or folder."""
     try:
-        path = _base(base) / "listening.json"
+        path = (Path(base) if base is not None else default_base()) / "listening.json"
         t = now()
         last = _LISTEN_LAST.get(str(path))
         if last is not None and 0 <= t - last < LISTENING_BEAT_EVERY_S:
             return
         _LISTEN_LAST[str(path)] = t
-        _write_json(path, {"until": t + LISTENING_BEAT_TTL_S})
+        _write_json(_base(base) / "listening.json", {"until": t + LISTENING_BEAT_TTL_S})
     except Exception as e:
         _warn_once(f"listening heartbeat not written: {type(e).__name__}")
+
+
+class ListeningBeat:
+    """A daemon thread that beats every 0.5 s from start() until stop(), whichever recording
+    path runs (VAD loop or the fixed-length fallback). stop() ends the thread within the
+    wait it is in (it waits on an event, not a sleep), then removes the file."""
+
+    def __init__(self, base=None):
+        self._base_arg = base
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="vml-listening-beat", daemon=True)
+
+    def _run(self):
+        try:
+            while not self._stop.wait(LISTENING_BEAT_EVERY_S):
+                listening_beat(self._base_arg)
+        except BaseException:
+            return
+
+    def start(self):
+        listening_beat(self._base_arg)  # the first beat is written before start() returns
+        try:
+            self._thread.start()
+        except Exception as e:
+            _warn_once(f"listening heartbeat thread not started: {type(e).__name__}")
+        return self
+
+    def stop(self):
+        try:
+            self._stop.set()
+            if self._thread.is_alive() and self._thread is not threading.current_thread():
+                self._thread.join(1.0)
+        except Exception:
+            pass
+        listening_end(self._base_arg)
+
+
+def start_listening_beat(base=None) -> ListeningBeat:
+    """Start the heartbeat thread; the caller stops it in a finally."""
+    return ListeningBeat(base).start()
 
 
 def listening_end(base=None) -> None:

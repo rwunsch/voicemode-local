@@ -158,7 +158,7 @@ ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
 # Dictation standalone (2026-12-15): the recorder leaves a listening heartbeat; right after
 # patch_echo_in_chat in both lists.
 BEAT_LINES = [
-    b'    {"patch": "patch_listening_beat.py", "targets": ["tools/converse.py"], "why": "the recording loop leaves a listening heartbeat (pill/listening.json, until = now + 2 s, at most every 0.5 s) and removes it when it ends, so a Windows dictation helper can tell the microphone is taken; no audio or words"},\n',
+    b'    {"patch": "patch_listening_beat.py", "targets": ["tools/converse.py"], "why": "while the recorder listens (VAD loop or fixed-length fallback) a daemon thread leaves a listening heartbeat (pill/listening.json, until = now + 2 s, every 0.5 s) and removes it when the recorder ends, so a Windows dictation helper can tell the microphone is taken; no audio or words"},\n',
 ]
 BEAT_PATCHES = [("patch_listening_beat.py", ["tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text

@@ -125,6 +125,57 @@ def test_an_unwritable_folder_never_raises_and_logs_nothing_per_chunk(st, tmp_pa
     assert len(caplog.records) <= 1  # at most one warning for the whole run, none per chunk
 
 
+def test_a_throttled_beat_does_no_filesystem_work(st, tmp_path, monkeypatch):
+    base, clock = tmp_path / "pill", Clock()
+    st.listening_beat(base, now=clock)
+    made = []
+    monkeypatch.setattr(st, "_base", lambda b: made.append(b) or Path(b))
+    clock.t += 0.1
+    for _ in range(5):
+        st.listening_beat(base, now=clock)
+    assert made == []
+
+
+def _beat_threads():
+    return [t for t in threading.enumerate() if t.name == "vml-listening-beat"]
+
+
+def test_the_beat_thread_writes_while_running_and_removes_the_file_when_stopped(st, tmp_path):
+    base = tmp_path / "pill"
+    beat = st.start_listening_beat(base)
+    assert st.listening_until(base) is not None  # the first beat is immediate
+    assert len(_beat_threads()) == 1
+    beat.stop()
+    assert not (base / "listening.json").exists() and _beat_threads() == []
+    beat.stop()  # twice is fine
+
+
+def test_the_beat_thread_keeps_beating_and_stops_fast(st, tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "LISTENING_BEAT_EVERY_S", 0.05)
+    base = tmp_path / "pill"
+    beat = st.start_listening_beat(base)
+    first = st.listening_until(base)
+    deadline = time.time() + 5
+    while st.listening_until(base) == first and time.time() < deadline:
+        time.sleep(0.02)
+    assert st.listening_until(base) != first
+    t0 = time.monotonic()
+    beat.stop()
+    assert time.monotonic() - t0 < 0.5
+
+
+def test_the_beat_thread_never_raises_on_an_unwritable_folder(st, tmp_path, monkeypatch):
+    def boom(path, obj):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(st, "_write_json", boom)
+    monkeypatch.setattr(st, "LISTENING_BEAT_EVERY_S", 0.01)
+    beat = st.start_listening_beat(tmp_path / "pill")
+    time.sleep(0.1)
+    beat.stop()
+    assert _beat_threads() == []
+
+
 def test_the_attempt_is_throttled_even_when_it_fails(st, tmp_path, monkeypatch):
     attempts = []
 
@@ -266,45 +317,69 @@ class _TS:
         return lambda *a, **k: None
 
 
-def test_the_patched_loop_beats_each_chunk_and_ends_in_its_finally(patched):
+
+def _wrapper(patched, st, monkeypatch, **kw):
+    ns = _loop_ns(patched, st, monkeypatch, lambda b, r: False)
+    ns.update(kw)
+    return ns
+
+
+def test_the_wrapper_starts_the_beat_after_set_listening_and_stops_it_in_its_finally(patched):
     src = patched.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    inner = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-                 and n.name == "record_audio_with_silence_detection")
-    outer_src = ast.get_source_segment(src, inner)
-    assert "voice_pill_state.listening_end()" in outer_src
-    # the end sits in a finally clause
-    fin = [n for n in ast.walk(inner) if isinstance(n, ast.Try) and n.finalbody]
-    assert any("listening_end" in ast.unparse(f) for t in fin for f in t.finalbody)
-    loop = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)
-                and n.name == "record_audio_with_silence_detection_inner")
-    text = ast.get_source_segment(src, loop)
-    beat_at = text.index("voice_pill_state.listening_beat()")
-    assert text.index("last_audio_time = time.monotonic()", text.index("A real chunk arrived")) < beat_at
-    assert beat_at < text.index("chunks.append(chunk_flat)")
+    fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef)
+              and n.name == "record_audio_with_silence_detection")
+    text = ast.get_source_segment(src, fn)
+    assert text.index("set_listening(True)") < text.index("voice_pill_state.start_listening_beat()") \
+        < text.index("try:")
+    tries = [n for n in ast.walk(fn) if isinstance(n, ast.Try) and n.finalbody]
+    assert any("stop()" in ast.unparse(f) for t in tries for f in t.finalbody)
+    assert "voice_pill_state.listening_beat(" not in src  # one mechanism: the thread, not a per-chunk call
 
 
-def test_the_patched_loop_beats_per_chunk_and_ends_after_the_last_one(patched, monkeypatch):
-    spy, seen = _Spy(), []
+def test_a_fixed_length_fallback_recording_writes_the_heartbeat_and_removes_it(patched, st, monkeypatch, tmp_path):
+    base = tmp_path / "home" / ".voicemode" / "pill"
+    seen = {}
+
+    def fallback(*a, **k):
+        seen["until"] = st.listening_until(base)
+        seen["threads"] = len(_beat_threads())
+        return np.array([], dtype=np.int16)
+
+    ns = _wrapper(patched, st, monkeypatch, DISABLE_SILENCE_DETECTION=True, _vml_fallback_record=fallback)
+    ns["record_audio_with_silence_detection"](0.2, True)  # silence detection off: the fallback path
+    assert seen["until"] is not None and seen["threads"] == 1
+    assert not (base / "listening.json").exists()
+    assert _beat_threads() == []
+
+
+def test_the_vad_loop_writes_the_heartbeat_and_removes_it(patched, st, monkeypatch, tmp_path):
+    base = tmp_path / "home" / ".voicemode" / "pill"
+    seen = []
 
     def is_speech(_b, _r):
-        seen.append(list(spy.events))
+        seen.append(st.listening_until(base))
         return False
 
-    ns = _loop_ns(patched, spy, monkeypatch, is_speech)
+    ns = _loop_ns(patched, st, monkeypatch, is_speech)
     ns["record_audio_with_silence_detection"](0.2)
-    assert spy.events[:3] == ["beat", "beat", "beat"]  # one per chunk, before it is processed
-    assert seen[0] == ["beat"] and seen[1] == ["beat", "beat"]
-    assert spy.events[-1] == "end" and spy.events.count("end") == 1
+    assert seen and all(u is not None for u in seen)
+    assert not (base / "listening.json").exists() and _beat_threads() == []
 
 
-def test_the_end_runs_when_the_loop_raises(patched, monkeypatch):
-    spy = _Spy()
-
+def test_the_thread_is_gone_and_the_file_removed_after_the_recorder_raises(patched, st, monkeypatch, tmp_path):
     def is_speech(_b, _r):
-        raise KeyboardInterrupt("the loop is cut short")
+        raise KeyboardInterrupt("the recording is cut short")
 
-    ns = _loop_ns(patched, spy, monkeypatch, is_speech)
+    ns = _loop_ns(patched, st, monkeypatch, is_speech)
     with pytest.raises(KeyboardInterrupt):
         ns["record_audio_with_silence_detection"](0.2)
-    assert spy.events[-1] == "end" and spy.events.count("end") == 1
+    assert _beat_threads() == []
+    assert not (tmp_path / "home" / ".voicemode" / "pill" / "listening.json").exists()
+
+
+def test_a_muted_recorder_starts_no_beat(patched, st, monkeypatch, tmp_path):
+    st.set_mic_muted(True)
+    ns = _wrapper(patched, st, monkeypatch)
+    ns["record_audio_with_silence_detection"](0.2)
+    assert _beat_threads() == []
+    assert not (tmp_path / "home" / ".voicemode" / "pill" / "listening.json").exists()
