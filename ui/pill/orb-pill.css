@@ -89,6 +89,8 @@ body[data-orb-layout] .orb-panel {
 body[data-orb-layout] .orb-panel[hidden] { display: none; }
 body[data-orb-layout] .orb-panel > * { flex: none; }
 body[data-orb-layout][data-orb-above=true] :is(.top, #orbStrip) { top: auto; bottom: 0; }
+/* The Orb stays on its row, the last one, level with the strip (Talos #2219 r3). */
+body[data-orb-layout][data-orb-above=true] #drag { top: auto; bottom: 0; }
 body[data-orb-layout][data-orb-above=true] #orbStatus { top: auto; bottom: calc(var(--orb-row) - 6px); }
 body[data-orb-layout][data-orb-above=true] .orb-panel { top: 0; bottom: calc(var(--orb-row) + var(--orb-status) + 2px); }
 body[data-orb-layout] :is(#card, #pillTheme) { height: 100%; }

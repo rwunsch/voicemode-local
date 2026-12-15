@@ -317,3 +317,12 @@ test("Appearance buttons are emphasized, so the selected one is the accent-colou
     assert.match(html.match(new RegExp("<[^>]*id=\"" + id + "\"[^>]*>"))[0], /\semphasized[\s>]/, id);
   }
 });
+
+// Talos on FELIX #2219 r3: with the controls opened above the anchor, .top is bottom-aligned
+// but #drag kept top: 0, so the Orb sat 34 px above its row, over the status text (checked in
+// headless WebKit and Chromium, 2026-12-15). In above mode the Orb sits on the last row.
+test("controls above: the Orb stays on its row, level with the strip", () => {
+  const css = fs.readFileSync(path.join(UI, "orb-pill.css"), "utf8");
+  assert.match(css, /body\[data-orb-layout\]\[data-orb-above=true\] #drag \{ top: auto; bottom: 0; \}/);
+  assert.match(css, /\[data-orb-above=true\] #orbStatus \{ top: auto; bottom: calc\(var\(--orb-row\) - 6px\); \}/);
+});
