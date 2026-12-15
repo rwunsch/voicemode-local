@@ -39,7 +39,8 @@ def base(monkeypatch):
     monkeypatch.setenv("HOME", str(d))
     monkeypatch.setenv("USERPROFILE", str(d))
     for key in ("VOICEMODE_DICTATE", "VOICEMODE_DICTATE_KEY", "VOICEMODE_STT_BASE_URLS",
-                "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS"):
+                "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS",
+                "VOICEMODE_PTT_ENABLED"):
         monkeypatch.delenv(key, raising=False)
     yield d
     shutil.rmtree(d, ignore_errors=True)
@@ -311,6 +312,31 @@ def test_talk_and_dictation_on_the_same_keys_is_reported_and_dictation_does_not_
         assert h.thread.is_alive()                              # still serving status
     assert h.rc == 0
     assert "key_same_as_talk" in caplog.text
+
+
+@posix
+@pytest.mark.parametrize("off", ["false", "0", "no", "OFF", '"false"'])
+def test_same_keys_is_no_problem_while_push_to_talk_is_off(base, monkeypatch, caplog, off):
+    """Fix round 1: with push-to-talk off no listener takes the talk key, so dictation may."""
+    monkeypatch.setenv("VOICEMODE_PTT_ENABLED", off)
+    monkeypatch.setenv("VOICEMODE_PTT_KEY", "ctrl+alt+space")
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert dictation_client.status(base)["state"] == "idle"
+        assert h.keys.registered == [parse("ctrl+alt+space")]
+    assert "key_same_as_talk" not in caplog.text
+
+
+def test_same_as_talk_reads_push_to_talk_off():
+    settings = {"VOICEMODE_PTT_KEY": "ctrl+alt+space"}
+    read = lambda name, default=None: settings.get(name, default)   # noqa: E731
+    hk = parse("ctrl+alt+space")
+    assert dictation.same_as_talk(hk, read)                         # unset: a listener may run
+    settings["VOICEMODE_PTT_ENABLED"] = "true"
+    assert dictation.same_as_talk(hk, read)
+    settings["VOICEMODE_PTT_ENABLED"] = "off"
+    assert dictation.same_as_talk(hk, read) == ""
 
 
 @posix

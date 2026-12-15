@@ -480,6 +480,8 @@ DEFAULT_KEY = "ctrl+alt+space"
 KEY_SETTING = "VOICEMODE_DICTATE_KEY"
 TALK_KEY_SETTING = "VOICEMODE_PTT_KEY"
 TALK_MAC_SETTING = "VOICEMODE_PTT_MACOS_MODIFIERS"
+TALK_ENABLED_SETTING = "VOICEMODE_PTT_ENABLED"
+_OFF_WORDS = ("false", "0", "no", "off")
 KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
 MIC_OPEN_TIMEOUT_S = 3.0
@@ -496,8 +498,12 @@ def choose_key(text):
 def same_as_talk(hk, setting=None) -> str:
     """"" or why dictation must not take hk: push-to-talk (VOICEMODE_PTT_KEY, its default
     Ctrl+Space, on a Mac the old modifier setting) uses the same keys. One press would then
-    talk and dictate at once."""
+    talk and dictate at once. Not while VOICEMODE_PTT_ENABLED says off (false/0/no/off):
+    then no listener takes the talk key. Unset counts as on, since the WSL relay listener
+    runs from the Windows Startup folder whatever that setting says."""
     read = setting or _st().setting
+    if (read(TALK_ENABLED_SETTING, None) or "").strip().strip("\"'").strip().lower() in _OFF_WORDS:
+        return ""
     talk, _problem = talk_key(read(TALK_KEY_SETTING, None), read(TALK_MAC_SETTING, None),
                               mac=sys.platform == "darwin")
     if talk != hk:
