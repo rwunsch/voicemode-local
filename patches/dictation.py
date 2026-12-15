@@ -28,6 +28,16 @@ default ctrl+space; Task 7), which the helper then does not register at all. One
 Voice in another home (dictation standalone, Task 2): with VOICEMODE_DICTATE_VOICE_HOME set (the
 WSL voice's base folder, seen from Windows), the voice state and the talk key are also read
 there, read only (dictation_voice_home).
+
+The native speech server (Task 4): when no loopback server answers (pick() is None) and the
+environment holds VOICEMODE_DICTATE_STT_COMMAND (voicemode_native.py sets it: `serve
+--stt-only`, a lease for the install's whisper.cpp alone through vml_supervisor), the helper
+starts that command at the press, on its own thread (NativeSpeech); recording does not wait. A
+request waits up to NATIVE_WAIT_S for it. It is released (stdin closed: serve drops its lease)
+after NATIVE_IDLE_S with no turn and when the helper stops; a helper that dies leaves serve's
+stdin closed too, and a dead serve's lease is reaped by the supervisor. A start that fails is
+"No local speech recognition", tried again at the next press. The command is read from the
+environment only, never from a settings file.
 """
 from __future__ import annotations
 
@@ -36,8 +46,11 @@ import io
 import ipaddress
 import json
 import logging
+import os
 import queue
+import re
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -83,6 +96,12 @@ FAILED = "Dictation failed"          # an unexpected error (not named in the bri
 
 PROBE_BUDGET_S = 0.5      # all speech-server probes together; pick() returns within about this
 PICK_KEEP_S = 30.0        # a picked speech server is trusted this long
+NATIVE_WAIT_S = 20.0      # a request waits this long for the native speech server to start
+NATIVE_IDLE_S = 600.0     # the native speech server is released after this long with no turn
+NATIVE_START_LIMIT_S = 90.0   # serve_starter: no port line in this long = the start failed
+NATIVE_STOP_WAIT_S = 15.0     # serve_starter: after stdin closes, serve gets this long to release
+IDLE_LOOK_S = 5.0         # run(): how often the native server's idle time is looked at
+NATIVE_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
 
 
 class _Recording:
@@ -243,6 +262,12 @@ class Dictation:
             return self._problem(turn, facts, "voice_listening", VOICE_LISTENING)
         if voice == "muted":
             return self._problem(turn, facts, "mic_paused", MIC_PAUSED)
+        prepare = getattr(self._recognise, "prepare", None)
+        if prepare is not None:   # returns at once: the speech server is looked for on its own thread
+            try:
+                prepare()
+            except Exception as exc:
+                log.warning("dictation: prepare failed: %s", type(exc).__name__)
         self._set(turn, state="listening", text="", message="")
 
         rec = _Recording()
@@ -288,6 +313,9 @@ class Dictation:
         facts["recognise_s"] = clock() - written_from
         if not ok and text == "closed":
             return self._closed_end(turn, facts)
+        if not ok and text == NoLocalSpeech.__name__:
+            facts["error"] = text
+            return self._problem(turn, facts, "no_local_stt", NO_LOCAL_STT)
         if not ok:
             facts["error"] = text
             return self._problem(turn, facts, "stt_failed", STT_FAILED)
@@ -597,29 +625,248 @@ def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
 
 
 
-def recogniser(home=None, probe=None, cache=None, clock=time.monotonic):
+class NoLocalSpeech(ConnectionError):
+    """The native speech server could not be started: the turn says NO_LOCAL_STT."""
+
+
+class NativeSpeech:
+    """The install's own speech server, started on demand and released when idle.
+
+    ``start() -> url`` brings it up and blocks until it answers (or raises); ``stop()`` releases
+    it. Both are called on threads of their own, never on the turn's, and never at once.
+    ``press()`` marks a new press: a start that failed is tried again only then, not by every
+    live-words request of the same press. ``url()`` starts it once if needed and waits up to
+    ``wait_s``: the url, NoLocalSpeech when the start failed, TimeoutError while it still starts.
+    ``idle_check()`` releases it after ``idle_s`` (by ``clock``) with no press or request.
+    ``close()`` releases it for good (the helper ends); a start still running is released when
+    it returns."""
+
+    def __init__(self, start, stop, clock=time.monotonic, wait_s=NATIVE_WAIT_S, idle_s=NATIVE_IDLE_S):
+        self._start, self._stop, self._clock = start, stop, clock
+        self._wait_s, self._idle_s = wait_s, idle_s
+        self._lock = threading.Lock()
+        self._op = threading.Lock()   # a start and a stop never overlap
+        self._state = "idle"          # idle | starting | ready | failed
+        self._url = None
+        self._ready = threading.Event()
+        self._last = clock()
+        self._retry = False
+        self._closed = False
+
+    def press(self) -> None:
+        with self._lock:
+            self._retry = True
+            self._last = self._clock()
+
+    def begin(self) -> None:
+        """Start it unless it runs or starts; a failed one only after a press. Returns at once."""
+        with self._lock:
+            self._last = self._clock()
+            retry, self._retry = self._retry, False
+            if self._closed or self._state in ("starting", "ready") or (self._state == "failed" and not retry):
+                return
+            self._state = "starting"
+            self._ready = threading.Event()
+            ready = self._ready
+        threading.Thread(target=self._run_start, args=(ready,), name="dictation-native-stt", daemon=True).start()
+
+    def _run_start(self, ready) -> None:
+        url = None
+        with self._op:
+            try:
+                url = self._start()
+            except Exception as exc:  # noqa: BLE001 - said by name; the turn says NO_LOCAL_STT
+                log.warning("dictation: native_stt_failed %s", type(exc).__name__)
+        with self._lock:
+            late = self._closed and url is not None
+            if late:
+                self._state = "idle"
+            elif url:
+                self._state, self._url, self._last = "ready", url, self._clock()
+                log.info("dictation: native_stt_ready")
+            else:
+                self._state = "failed"
+            ready.set()
+        if late:
+            self._release()
+
+    def url(self) -> str:
+        self.begin()
+        with self._lock:
+            if self._closed:
+                raise NoLocalSpeech("the helper is stopping")
+            ready = self._ready
+        if not ready.wait(self._wait_s):
+            raise TimeoutError("the native speech server is still starting")
+        with self._lock:
+            if self._state == "ready":
+                self._last = self._clock()
+                return self._url
+        raise NoLocalSpeech("the native speech server could not be started")
+
+    def idle_check(self) -> bool:
+        """Release it when nothing used it for idle_s; True when it was released now."""
+        with self._lock:
+            if self._state != "ready" or self._clock() - self._last < self._idle_s:
+                return False
+            self._state, self._url = "idle", None
+        log.info("dictation: native_stt_idle_release")
+        self._release()
+        return True
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            was, self._state, self._url = self._state, "idle", None
+        if was == "ready":
+            self._release()
+
+    def _release(self) -> None:
+        with self._op:
+            try:
+                self._stop()
+            except Exception as exc:  # noqa: BLE001 - said by name
+                log.warning("dictation: native_stt_stop_failed %s", type(exc).__name__)
+
+
+def _port_line(line):
+    """The STT port from serve's JSON line, else None."""
+    try:
+        value = json.loads(line or "")
+    except ValueError:
+        return None
+    port = value.get("stt") if isinstance(value, dict) else None
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        return port
+    return None
+
+
+def _say_codes(stream) -> None:
+    """serve's stderr into the log, its Result codes only ("voicemode-local: <code>: ..."); never
+    a detail. Ends with the stream."""
+    try:
+        for line in stream:
+            found = re.match(r"voicemode-local: ([a-z][a-z0-9_]*):", line)
+            log.info("dictation: native_stt: %s", found.group(1) if found else "line")
+    except (OSError, ValueError):
+        pass
+
+
+def serve_starter(command, timeout=NATIVE_START_LIMIT_S):
+    """(start, stop) for NativeSpeech from `command` (voicemode_native.py serve --stt-only, which
+    holds a lease for STT alone while its stdin is open and prints {"stt": port} once STT
+    answers). start() runs it with no window and returns http://127.0.0.1:<port>/v1; no port
+    line within `timeout` (or a bad one) kills it and raises RuntimeError("native_stt_failed").
+    stop() closes its stdin, so it releases its lease, and kills it if it has not ended within
+    NATIVE_STOP_WAIT_S. The command line holds no audio or words."""
+    box = {}
+    lock = threading.Lock()
+
+    def end(wait_s) -> None:
+        with lock:
+            proc = box.pop("proc", None)
+        if proc is None:
+            return
+        with contextlib.suppress(OSError, ValueError):
+            proc.stdin.close()
+        try:
+            proc.wait(wait_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(NATIVE_STOP_WAIT_S)
+
+    def start() -> str:
+        options = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+        proc = subprocess.Popen(list(command), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                **options)
+        with lock:
+            box["proc"] = proc
+        threading.Thread(target=_say_codes, args=(proc.stderr,), name="dictation-native-log",
+                         daemon=True).start()
+        lines = queue.Queue()
+        threading.Thread(target=lambda: lines.put(proc.stdout.readline()), name="dictation-native-port",
+                         daemon=True).start()
+        try:
+            line = lines.get(timeout=timeout)
+        except queue.Empty:
+            line = None
+        port = _port_line(line)
+        if port is None:
+            end(0)
+            why = "timeout" if line is None else f"exit={proc.poll()}"
+            raise RuntimeError(f"native_stt_failed {why}")
+        return f"http://127.0.0.1:{port}/v1"
+
+    return start, lambda: end(NATIVE_STOP_WAIT_S)
+
+
+def native_from_env(environ=None):
+    """NativeSpeech over serve_starter(VOICEMODE_DICTATE_STT_COMMAND), a JSON list of words, from
+    the environment only (a settings file must not name a program to run); else None."""
+    raw = (os.environ if environ is None else environ).get(NATIVE_COMMAND_SETTING, "")
+    try:
+        command = json.loads(raw)
+    except ValueError:
+        return None
+    if not (isinstance(command, list) and command and all(isinstance(w, str) and w for w in command)):
+        return None
+    start, stop = serve_starter(command)
+    return NativeSpeech(start, stop)
+
+
+_NATIVE_FROM_ENV = object()
+
+
+def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_NATIVE_FROM_ENV):
     """recognise(audio) against a local speech server that answers, or None when none is
-    configured and no voice home is (R7). `home`: the local settings folder (tests).
+    configured, no voice home is (R7) and there is no native server. `home`: the local settings
+    folder (tests). `native`: a NativeSpeech, None for none; by default native_from_env().
 
     Each call uses the kept pick, else looks at the candidates again (at most every 30 s: the
     local settings, and the voice home's voicemode.env through its bounded reader, so a home
-    that was unreachable at start is found later) and probes (see pick). A failed request
-    forgets the pick. No server answering raises ConnectionError: the turn says so."""
+    that was unreachable at start is found later) and probes (see pick). None answering: the
+    native server (NativeSpeech.url: NoLocalSpeech when it cannot be started), then used without
+    probing for PICK_KEEP_S. A failed request forgets the pick and the native choice. No server
+    answering and no native one raises ConnectionError: the turn says so.
+
+    The callable also has prepare() (the press: probe and, if none answers, start the native
+    server, on threads of their own; returns at once), idle_check() and close() (the native
+    server's; nothing without one)."""
     st = _st()
     setting = lambda name, default=None: st.setting(name, default, home)  # noqa: E731
     voice_home = dictation_voice_home.voice_home(setting)
     probe = probe or http_probe
+    if native is _NATIVE_FROM_ENV:
+        native = native_from_env()
     made = {}
-    look = {"urls": candidates(setting, voice_home), "at": clock()}
-    if not look["urls"] and voice_home is None:
+    look = {"urls": candidates(setting, voice_home), "at": clock(), "native_until": None}
+    if not look["urls"] and voice_home is None and native is None:
         return None
 
-    def recognise(audio) -> str:
+    def on_native() -> bool:
+        until = look["native_until"]
+        return native is not None and until is not None and clock() < until
+
+    def find():
+        """The kept pick, else a fresh pick; None when none answers (no native start here)."""
         url = kept(cache, clock)
         if url is None:
             if clock() - look["at"] >= PICK_KEEP_S:
                 look["urls"], look["at"] = candidates(setting, voice_home), clock()
             url = pick(look["urls"], probe, clock, cache=cache)
+        return url
+
+    def recognise(audio) -> str:
+        url = kept(cache, clock)
+        if url is None and on_native():
+            url = native.url()
+        elif url is None:
+            url = find()
+            if url is None and native is not None:
+                url = native.url()
+                look["native_until"] = clock() + PICK_KEEP_S
         if url is None:
             raise ConnectionError("no local speech server answered")
         if url not in made:
@@ -628,7 +875,26 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic):
             return made[url](audio)
         except Exception:
             forget(cache)
+            look["native_until"] = None
             raise
+
+    def prepared() -> None:
+        try:
+            if kept(cache, clock) is not None:
+                return
+            if on_native() or find() is None and native is not None:
+                native.begin()
+        except Exception as exc:  # noqa: BLE001 - the request itself tries again
+            log.warning("dictation: prepare_failed %s", type(exc).__name__)
+
+    def prepare() -> None:
+        if native is not None:
+            native.press()
+        threading.Thread(target=prepared, name="dictation-prepare", daemon=True).start()
+
+    recognise.prepare = prepare
+    recognise.idle_check = native.idle_check if native is not None else (lambda: False)
+    recognise.close = native.close if native is not None else (lambda: None)
     return recognise
 
 
@@ -936,6 +1202,13 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         log.error("dictation: endpoint_failed %s", type(exc).__name__)
         return 1
     stop = stop if stop is not None else threading.Event()
+    idle_check = getattr(recognise, "idle_check", None)
+
+    def idle_look():
+        try:
+            idle_check()
+        except Exception as exc:  # noqa: BLE001 - said by name
+            log.warning("dictation: idle_check_failed %s", type(exc).__name__)
 
     def key_thread():
         try:
@@ -963,10 +1236,20 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
     if ready is not None:
         ready()
     try:
+        next_look = time.monotonic() + IDLE_LOOK_S
         while not stop.wait(0.1):
-            pass
+            if idle_check is not None and time.monotonic() >= next_look:
+                next_look = time.monotonic() + IDLE_LOOK_S
+                # Its own thread: a release may take NATIVE_STOP_WAIT_S, and a stop must not wait.
+                threading.Thread(target=idle_look, name="dictation-idle", daemon=True).start()
     finally:
         dictation.close()          # ruling R13: a held shortcut gets no release on stop
+        close_speech = getattr(recognise, "close", None)
+        if close_speech is not None:   # the native speech server's lease goes with the helper
+            try:
+                close_speech()
+            except Exception as exc:  # noqa: BLE001 - shutting down
+                log.warning("dictation: speech_close_failed %s", type(exc).__name__)
         try:
             keys.stop()
         except Exception as exc:  # noqa: BLE001 - shutting down
