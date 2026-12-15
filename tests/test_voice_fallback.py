@@ -579,3 +579,28 @@ def test_a_cloud_only_failure_is_not_a_local_server_failure():
                              "attempted_endpoints": [_attempt(CLOUD, "Connection error.", voice)]}
     result, notes = _run_live(call, "nova", {KOKORO: KOKORO_VOICES}, configured=["af_sky"])
     assert result[0] is False and notes == []
+
+
+def test_no_fallback_once_parts_of_the_reply_were_spoken():
+    """tts_chunks: part 3 of a reply timed out after parts 1 and 2 played. with_fallback re-sends
+    the WHOLE text, so a stand-in would repeat what the user heard: today's result is kept."""
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        failure = _piper_failure(voice, TIMED_OUT)
+        failure[2]["parts_spoken"] = 2
+        return failure
+    calls = []
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_first_part_failure_still_falls_back():
+    call_inner, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def call(text, voice, model=None, **kwargs):
+        result = await call_inner(text, voice, model, **kwargs)
+        if not result[0]:
+            result[2]["parts_spoken"] = 0
+        return result
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]

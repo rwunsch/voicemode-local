@@ -27,7 +27,9 @@ dm_martin is listed only where the German Kokoro model is installed, so it is ch
 it can speak. A server that TIMED OUT is not even asked for its voices: it is still generating
 the first request, and a stand-in on it would make it synthesise twice, which
 patch_tts_no_double_synthesis.py exists to prevent. A stand-in on ANOTHER server is a different
-request to an idle server, so it is sent. Any other failure (a 401, a local playback failure
+request to an idle server, so it is sent. A reply in parts (tts_chunks) whose later part failed
+after earlier ones played is not retried: the retry sends the whole text and would repeat them.
+Any other failure (a 401, a local playback failure
 "TTS request failed", a cloud-only failure) keeps today's result.
 
 voice-mode 9.x resolves the voice before any endpoint is tried and refuses a name no endpoint
@@ -245,6 +247,10 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
     else:
         _confirm_failed(voice)
     if first[0] or not voice:
+        return first
+    if isinstance(first[-1], dict) and first[-1].get("parts_spoken"):
+        # tts_chunks: a later part failed after earlier ones played. The retry would send the
+        # whole text again and repeat what the user heard, so the failure stands.
         return first
     why, timed_out = local_failure(first[-1], voice, is_local)
     if why is None:

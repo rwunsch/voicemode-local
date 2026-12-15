@@ -224,6 +224,13 @@ def test_a_failed_part_stops_the_reply_and_says_which_part(monkeypatch):
     error = config["attempted_endpoints"][0]["error"]
     assert error.startswith("Request timed out.")
     assert f"part 3 of {n}" in error and "2 parts were spoken" in error
+    # The voice fallback reads it: re-sending the whole text would repeat what was heard.
+    assert config["parts_spoken"] == 2
+
+
+def test_a_failed_first_part_has_spoken_nothing(monkeypatch):
+    ok, _, config = run(FakeWhole({1: "fail"}), LONG, monkeypatch)
+    assert not ok and config["parts_spoken"] == 0
 
 
 # --- stops, holds and barge-in between parts (review, 2026-11-14) ------------------------
