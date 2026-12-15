@@ -424,6 +424,8 @@ class Box:
         self._thread = threading.Thread(target=self._loop, name="dictation-box", daemon=True)
         self._thread.start()
         if not self._ready.wait(READY_S):
+            with self._lock:   # a window that comes up later destroys itself (_loop)
+                self._closing = True
             raise TimeoutError("the dictation box window did not come up")
         if self._error is not None:
             raise self._error
@@ -437,7 +439,10 @@ class Box:
             self._pending = dict(v)
             hwnd = self._hwnd
         if not busy:   # one message carries the newest view, however many updates came first
-            self._api.post(hwnd, WM_APP_UPDATE)
+            if not self._api.post(hwnd, WM_APP_UPDATE):
+                with self._lock:   # nothing will take it: the next update must post again
+                    self._pending = None
+                log.warning("dictation box: post_failed")
 
     def close(self) -> None:
         with self._lock:
@@ -459,6 +464,10 @@ class Box:
             return
         with self._lock:
             self._hwnd = hwnd
+            late = self._closing
+        if late:   # Box() gave up waiting: no orphan window
+            self._api.destroy(hwnd)   # WM_DESTROY forgets it and quits the loop
+            return
         self._ready.set()
         while self._api.next_message():
             pass

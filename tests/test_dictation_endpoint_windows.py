@@ -98,7 +98,8 @@ def test_the_real_shortcut_registers_and_a_stop_ends_the_helper(base, monkeypatc
 
     def go():
         out["rc"] = dictation.run(dw, base=base, mic=_no_mic, recognise=None,
-                                  voice_state=lambda: "free", stop=stop, ready=ready.set)
+                                  voice_state=lambda: "free", stop=stop, ready=ready.set,
+                                  box=None)
     t = threading.Thread(target=go, daemon=True)
     t.start()
     try:
@@ -145,14 +146,15 @@ def test_a_second_helper_exits_before_registering(base, monkeypatch):
     first = Keys()
     t = threading.Thread(target=dictation.run, args=(first,), daemon=True,
                          kwargs=dict(base=base, mic=_no_mic, recognise=None,
-                                     voice_state=lambda: "free", stop=stop, ready=ready.set))
+                                     voice_state=lambda: "free", stop=stop, ready=ready.set,
+                                     box=None))
     t.start()
     try:
         assert ready.wait(WAIT)
         second = Keys()
         second.registered = []
         assert dictation.run(second, base=base, mic=_no_mic, recognise=None,
-                             voice_state=lambda: "free", stop=threading.Event()) == 0
+                             voice_state=lambda: "free", stop=threading.Event(), box=None) == 0
         assert second.registered == []
     finally:
         stop.set()

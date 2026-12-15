@@ -527,3 +527,52 @@ def test_real_measure_grows_with_the_words():
         assert 20 < short < long_
     finally:
         box.close()
+
+
+# -- review fixes (2026-12-15) ------------------------------------------------------------
+
+def test_a_refused_post_does_not_freeze_the_box_and_is_logged_without_words(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    class Refusing(FakeApi):
+        refuse = 1
+
+        def post(self, hwnd, msg):
+            if msg == db.WM_APP_UPDATE and self.refuse:
+                self.refuse -= 1
+                return False
+            return super().post(hwnd, msg)
+
+    api = Refusing()
+    box = _box(api)
+    try:
+        box.update({"show": True, "title": "Listening", "text": MARKER})   # refused
+        assert box._pending is None
+        box.update({"show": True, "title": "Writing", "text": "later"})    # must post again
+        _wait(lambda: api.names("show"), "the show")
+        assert api.names("set_text") == [("set_text", "Writing")]
+    finally:
+        box.close()
+    assert "post_failed" in caplog.text
+    assert MARKER not in caplog.text
+
+
+def test_a_window_that_comes_up_too_late_is_destroyed_not_left_behind(monkeypatch):
+    monkeypatch.setattr(db, "READY_S", 0.1)
+    gate = threading.Event()
+
+    class Slow(FakeApi):
+        def create(self, ex_style, title, handler):
+            gate.wait(WAIT)
+            return super().create(ex_style, title, handler)
+
+    api = Slow()
+    before = {t.ident for t in threading.enumerate()}
+    with pytest.raises(TimeoutError):
+        db.Box(api=api)
+    gate.set()
+    _wait(lambda: api.names("destroy"), "the late window destroyed")
+    _wait(lambda: not [t for t in threading.enumerate()
+                       if t.name == "dictation-box" and t.ident not in before], "the thread end")
+    assert api.names("quit")
+    assert api.names("show") == []
