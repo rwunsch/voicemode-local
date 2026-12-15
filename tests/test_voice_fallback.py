@@ -728,3 +728,45 @@ def test_the_stand_in_never_reaches_the_cloud_even_where_the_cloud_would_speak_i
     assert routes == [("bf_nobody", [K0, K2, CLOUD]), ("af_sky", [K0, K2])]
     assert notes == ["Voice bf_nobody is not installed here; tried af_sky, which failed."]
     assert vf.restrict_endpoints([K0, CLOUD], _local) == [K0, CLOUD]      # reset afterwards
+
+
+# -- never the same voice twice in one turn (review 2026-12-15, finding 3) ---------------------
+
+def test_the_voice_the_resolver_already_substituted_is_not_tried_again():
+    """The reviewer's res.py: the resolver turned the refused p_de_thorsten into dm_martin, whose
+    request failed with a 500. with_fallback then chose dm_martin again (sending the same text
+    to the same failing voice) and the turn carried two contradictory notes."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        resolved = vf.resolution_fallback(voice, base_urls=[KOKORO], configured=["af_sky"], is_local=_local,
+                                          installed=lambda: [("af_sky", "English"), ("dm_martin", "German")]) \
+            if voice == "p_de_thorsten" else voice
+        calls.append((voice, resolved))
+        return False, None, {"attempted_endpoints": [
+            {"endpoint": KOKORO + "/audio/speech", "voice": resolved, "error": "Error code: 500 - onnx runtime error"}]}
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", "p_de_thorsten", None, {}, base_urls=[KOKORO],
+                                            configured=["af_sky"], is_local=_local,
+                                            fetch=_fetcher({KOKORO: {"voices": ["af_sky", "dm_martin"]}}))
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == [("p_de_thorsten", "dm_martin")]
+    assert notes == ["Voice p_de_thorsten is not installed here; tried dm_martin, which failed."]
+
+
+def test_a_voice_an_endpoint_already_spoke_with_this_turn_is_not_the_stand_in():
+    """The attempts name the voice each endpoint was sent (the resolved one): it is not retried."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice == "p_de_eva":
+            return True, {}, {"base_url": PIPER, "voice": voice}
+        return False, None, {"attempted_endpoints": [_attempt(PIPER, SERVER_500, "dm_martin")]}
+
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES, PIPER: PIPER_VOICES},
+                                  configured=["dm_martin"])
+    assert ok and calls == ["p_de_thorsten", "p_de_eva"]

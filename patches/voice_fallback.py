@@ -34,7 +34,9 @@ patch_tts_no_double_synthesis.py exists to prevent; it is not asked for its voic
 server that answered 5xx stays allowed (its other voices may speak). Never the cloud, in either
 path: with VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak any voice. A reply in parts (tts_chunks) whose later part failed
 after earlier ones played is not retried: the retry sends the whole text and would repeat them.
-Any other failure (a 401, a local playback failure
+A voice this turn already sent (the requested one, the resolved one the attempts name, the
+resolver's stand-in) is never the stand-in, and a resolver stand-in that failed keeps its single
+note "tried Y, which failed." (review 2026-12-15). Any other failure (a 401, a local playback failure
 "TTS request failed", a cloud-only failure) keeps today's result.
 
 voice-mode 9.x resolves the voice before any endpoint is tried and refuses a name no endpoint
@@ -269,6 +271,19 @@ def _resolution_pair(voice):
     return None
 
 
+def tried_voices(voice, error_config):
+    """The voices this turn already sent: the requested one, the voice each attempted endpoint was
+    given (the resolved one), and the resolver's stand-in for it. None is a stand-in again."""
+    tried = {voice}
+    if isinstance(error_config, dict):
+        tried |= {a.get("voice") for a in error_config.get("attempted_endpoints") or []
+                  if isinstance(a, dict) and isinstance(a.get("voice"), str)}
+    pair = _resolution_pair(voice)
+    if pair:
+        tried |= set(pair)
+    return tried
+
+
 @contextlib.contextmanager
 def notes_scope():
     """Collects the notes of one converse call (tasks it starts share the list)."""
@@ -311,6 +326,8 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
             pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, avoid)
         else:
             pairs = installed()
+        tried = tried_voices(voice, first[-1])
+        pairs = [(v, lang) for v, lang in pairs if v not in tried]
         fallback = (choose if why == "unknown" else choose_same_language)(voice, pairs, configured)
     except Exception:  # noqa: BLE001 - the fallback must never make a failure worse
         logger.warning("voice fallback: could not choose a voice", exc_info=True)
