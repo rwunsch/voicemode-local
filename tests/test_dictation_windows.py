@@ -668,3 +668,13 @@ def test_every_name_the_real_clipboard_test_uses_exists():
     assert [n for n in sorted(api_names) if not hasattr(dw._Win32, n)] == []
     assert [n for n in sorted(keyboard_names) if not hasattr(dw.Keyboard, n)] == []
     assert {n for n in api_names if hasattr(FakeApi, n)} == api_names   # the fake speaks it too
+
+
+def test_the_real_clipboard_tests_sentinels_carry_the_markers():
+    """Review M5: the Windows test's own texts stay out of the tester's history and cloud
+    clipboard: its _put_text writes dw.MARKERS with them."""
+    import ast
+    path = Path(__file__).resolve().parent / "test_dictation_clipboard_windows.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    put = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_put_text")
+    assert "dw.MARKERS" in ast.unparse(put)

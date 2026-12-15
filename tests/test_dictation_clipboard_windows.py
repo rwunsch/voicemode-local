@@ -46,12 +46,35 @@ def _read_all(api) -> dict:
 
 
 def _put_text(api, text) -> None:
+    """A test text, with the three markers so it stays out of the tester's clipboard history
+    and cloud clipboard (review M5)."""
     _open(api)
     try:
         assert api.empty_clipboard()
         assert api.write_format(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))
+        for name, data in dw.MARKERS:
+            assert api.write_format(api.register_format(name), data)
     finally:
         api.close_clipboard()
+
+
+def test_real_record_whether_close_changes_the_sequence_number(kb, capsys):
+    """Review M3, parked: take() reads the sequence number after CloseClipboard. Whether closing
+    changes it is recorded here (printed, run with -s or see -rP), never failed on."""
+    _keyboard, api = kb
+    _open(api)
+    try:
+        assert api.empty_clipboard()
+        assert api.write_format(CF_UNICODETEXT, f"vml-seq-{uuid.uuid4().hex}\0".encode("utf-16-le"))
+        for name, data in dw.MARKERS:
+            assert api.write_format(api.register_format(name), data)
+        before = api.clipboard_sequence()
+    finally:
+        api.close_clipboard()
+    after = api.clipboard_sequence()
+    with capsys.disabled():
+        print(f"\n[M3] clipboard sequence before CloseClipboard {before}, after {after}: "
+              f"{'changed' if after != before else 'unchanged'}")
 
 
 def _text(data) -> str:
