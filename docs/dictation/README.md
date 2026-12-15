@@ -158,8 +158,9 @@ or any remote server. Remote entries are dropped from every list.
 1. `VOICEMODE_DICTATE_STT_URLS`, if set.
 2. Else the loopback entries of the local `VOICEMODE_STT_BASE_URLS`, then those in the voice
    home's `voicemode.env` (for example the WSL whisper at `127.0.0.1:2022`, seen from Windows).
-3. The first that answers `GET <url without /v1>/health` with 2xx within 0.5 s (all probed
-   together) wins. The choice is kept 30 s. A failed transcription drops it, so the next press
+3. The first in list order that answers `GET <url without /v1>/health` with 2xx within 0.5 s
+   wins. All are probed at once; a later entry that answers sooner does not beat an earlier one
+   that also answers within the 0.5 s. The choice is kept 30 s. A failed transcription drops it, so the next press
    probes again.
 4. None answers: the native one (below).
 
@@ -349,8 +350,7 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
   0.5 s). Old behaviour: none.
 - behaviour change: a dead first `VOICEMODE_STT_BASE_URLS` entry no longer blocks dictation; the
   next answering loopback entry is used, and `VOICEMODE_DICTATE_STT_URLS` and the voice home's
-  list are also considered. Old behaviour via `VOICEMODE_DICTATE_STT_URLS` set to the single first
-  local URL.
+  list are also considered. Old behaviour: none.
 - behaviour change: with no loopback server answering, the helper starts the native whisper.cpp
   for itself instead of saying "No local speech recognition". Old behaviour: none on the native
   install (`dictate run` always sets the command).

@@ -132,8 +132,8 @@ longer starts it, and `VOICEMODE_DICTATE=on` in an environment starts nothing. S
 folder (start at sign-in), fills `VOICEMODE_DICTATE_VOICE_HOME` once (the WSL `~/.voicemode`, read
 only over `\\wsl.localhost`, so WSL voice listening, muted or paused blocks dictation) and starts
 the helper now; off removes the entry and stops it. Speech server: `VOICEMODE_DICTATE_STT_URLS`,
-else loopback `VOICEMODE_STT_BASE_URLS` (local, then the voice home's), first to answer `/health`
-in 0.5 s; none = the native whisper.cpp, leased for STT only, released after 10 min idle. Words
+else loopback `VOICEMODE_STT_BASE_URLS` (local, then the voice home's): the first in list order
+that answers `/health` within 0.5 s; none = the native whisper.cpp, leased for STT only, released after 10 min idle. Words
 show in the helper's own box (Win32, never takes the focus); the pill no longer shows dictation
 (`VOICEMODE_PILL_DICTATION=true` = old behaviour). Helper problems show in `dictate status`.
 Nothing is stored: no audio or words on disk, in logs or in command lines. Push-to-talk's key is
