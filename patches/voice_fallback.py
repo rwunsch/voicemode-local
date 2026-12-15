@@ -26,10 +26,13 @@ requested voice's language that a local server lists (choose_same_language; revi
 noted "Voice X failed; no other <language> voice is available here."; the note then says "Voice X failed; spoke with Y." (or
 "tried Y, which failed."). A server that is down lists nothing, so its voices are never chosen;
 dm_martin is listed only where the German Kokoro model is installed, so it is chosen only where
-it can speak. A server that TIMED OUT is not even asked for its voices: it is still generating
-the first request, and a stand-in on it would make it synthesise twice, which
-patch_tts_no_double_synthesis.py exists to prevent. A stand-in on ANOTHER server is a different
-request to an idle server, so it is sent. A reply in parts (tts_chunks) whose later part failed
+it can speak. Where the stand-in request goes (review 2026-12-15): only to local servers, and not
+to one that timed out or could not be reached this turn (restrict_endpoints, which the wrapped
+_resolve_tts_endpoints applies for that request only). A server that timed out is still
+generating the first request, and a second request would make it synthesise twice, which
+patch_tts_no_double_synthesis.py exists to prevent; it is not asked for its voices either. A
+server that answered 5xx stays allowed (its other voices may speak). Never the cloud, in either
+path: with VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak any voice. A reply in parts (tts_chunks) whose later part failed
 after earlier ones played is not retried: the retry sends the whole text and would repeat them.
 Any other failure (a 401, a local playback failure
 "TTS request failed", a cloud-only failure) keeps today's result.
@@ -69,6 +72,11 @@ _SERVER_FAILURE = re.compile(
     r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed|server disconnected"
     r"|\btimed\s+out\b|\btimeout\b|error\s+code:\s*5\d\d\b", re.I)
 _TIMEOUT = re.compile(r"\btimed\s+out\b|\btimeout\b", re.I)
+_UNREACHABLE = re.compile(r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed"
+                          r"|server disconnected", re.I)
+# While a stand-in request is sent: the local base URLs it must not go to. None otherwise.
+# restrict_endpoints reads it; patch_voice_fallback.py's wrapped _resolve_tts_endpoints calls that.
+ROUTE = contextvars.ContextVar("vml_voice_fallback_route", default=None)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 
 
@@ -108,7 +116,8 @@ def unknown_everywhere(error_config, voice, is_local):
 def local_failure(error_config, voice, is_local):
     """Why every local endpoint that was tried failed the voice: "unknown" (all lack it),
     "failed" (all lack it or failed as a server, one at least failed), or None (no local endpoint
-    was tried, or one failed otherwise). Also the local base URLs that timed out."""
+    was tried, or one failed otherwise). Also the local base URLs the stand-in must avoid: those
+    that timed out (still generating) or could not be reached."""
     if not isinstance(error_config, dict):
         return None, set()
     attempts = [a for a in error_config.get("attempted_endpoints") or [] if isinstance(a, dict)]
@@ -121,9 +130,19 @@ def local_failure(error_config, voice, is_local):
         return "unknown", set()
     if not all(u or is_server_failure(error) for u, (_, error) in zip(unknown, local)):
         return None, set()
-    timed_out = {base.rstrip("/") for base, error in local
-                 if isinstance(error, str) and _TIMEOUT.search(error)}
-    return "failed", timed_out
+    avoid = {base.rstrip("/") for base, error in local
+             if isinstance(error, str) and (_TIMEOUT.search(error) or _UNREACHABLE.search(error))}
+    return "failed", avoid
+
+
+def restrict_endpoints(endpoints, is_local):
+    """The endpoints a TTS request may try: all of them, except while with_fallback sends a
+    stand-in, when only local ones that did not time out or refuse this turn (never the cloud:
+    with VOICEMODE_TTS_VOICE_SUBSTITUTION on, OpenAI would speak any voice)."""
+    avoid = ROUTE.get()
+    if avoid is None:
+        return endpoints
+    return [e for e in endpoints or [] if isinstance(e, str) and is_local(e) and e.rstrip("/") not in avoid]
 
 
 def _fetch_json(url):
@@ -283,13 +302,13 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
         # tts_chunks: a later part failed after earlier ones played. The retry would send the
         # whole text again and repeat what the user heard, so the failure stands.
         return first
-    why, timed_out = local_failure(first[-1], voice, is_local)
+    why, avoid = local_failure(first[-1], voice, is_local)
     if why is None:
         return first
     what = "is not installed here" if why == "unknown" else "failed"
     try:
         if installed is None:
-            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, timed_out)
+            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, avoid)
         else:
             pairs = installed()
         fallback = (choose if why == "unknown" else choose_same_language)(voice, pairs, configured)
@@ -303,7 +322,11 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
             _record(note_server_none(voice))
         return first
     logger.warning(f"voice fallback: voice {voice} {what}; trying {fallback}")
-    second = await call(text, fallback, model, **kwargs)
+    route = ROUTE.set(frozenset(avoid))
+    try:
+        second = await call(text, fallback, model, **kwargs)
+    finally:
+        ROUTE.reset(route)
     if not second[0]:
         _record((note_failed if why == "unknown" else note_server_failed)(voice, fallback))
         return second

@@ -6,6 +6,8 @@ tts_chunks' wrapper included) are wrapped at the end of the file by voice_fallba
 when every local endpoint rejected the voice as unknown, the request is sent once more with an
 installed voice of the same language; since 2026-12-15 also when a local server failed (down,
 5xx, timeout: voice_fallback.local_failure). Any other failure returns today's result.
+_resolve_tts_endpoints is wrapped too: while the stand-in is sent, the failover tries local
+servers only, none that timed out or refused this turn (voice_fallback.restrict_endpoints).
 
 tools/converse.py: _converse_core is wrapped at the end of the file so the converse result
 says "Voice X is not installed here; spoke with Y." when that happened. converse() looks
@@ -31,12 +33,24 @@ from pathlib import Path
 
 MARKER = "VOICE FALLBACK (voicemode-local)"
 
-FAILOVER_ANCHORS = ("async def simple_tts_failover(\n", "async def simple_tts_synthesize(\n")
+FAILOVER_ANCHORS = ("async def simple_tts_failover(\n", "async def simple_tts_synthesize(\n",
+                    "def _resolve_tts_endpoints(")
 FAILOVER_WRAPPER = '''
 
 # VOICE FALLBACK (voicemode-local): when every local TTS server rejected the voice as unknown,
 # speak once more with an installed voice of the same language (never an OpenAI voice), and
 # keep today's result for any other failure. See voice_mode/voice_fallback.py.
+_vml_resolve_tts_endpoints_unrestricted = _resolve_tts_endpoints
+
+
+def _resolve_tts_endpoints(*args, **kwargs):
+    # While a stand-in is sent: local servers only, none that timed out or refused this turn
+    # (voice_fallback.restrict_endpoints). Any other request: unchanged.
+    resolved = _vml_resolve_tts_endpoints_unrestricted(*args, **kwargs)
+    from .voice_fallback import restrict_endpoints
+    return (restrict_endpoints(resolved[0], is_local_provider),) + tuple(resolved[1:])
+
+
 _vml_simple_tts_failover_one_voice = simple_tts_failover
 _vml_simple_tts_synthesize_one_voice = simple_tts_synthesize
 

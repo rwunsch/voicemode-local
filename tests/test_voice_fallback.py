@@ -638,3 +638,93 @@ def test_a_first_part_failure_still_falls_back():
         return result
     (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
     assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+
+# -- where the stand-in request goes (review 2026-12-15, findings 2 and 4) --------------------
+# with_fallback only chose the voice; the failover then tried every TTS_BASE_URLS endpoint again:
+# a server that timed out (double synthesis) and the cloud (with VOICEMODE_TTS_VOICE_SUBSTITUTION
+# on, OpenAI speaks any voice). The stand-in request is now restricted (restrict_endpoints, read
+# by the wrapped _resolve_tts_endpoints) to local servers that did not time out or refuse.
+
+K0, K2 = "http://127.0.0.1:8880/v1", "http://127.0.0.1:8882/v1"
+
+
+def _router(behaviour, routes):
+    """A failover that routes as the patched one does: endpoints from restrict_endpoints over
+    [K0, K2, CLOUD]; behaviour(base, voice) -> None (spoke) or an error string."""
+    async def call(text, voice, model=None, **kwargs):
+        endpoints = vf.restrict_endpoints([K0, K2, CLOUD], _local)
+        routes.append((voice, list(endpoints)))
+        attempts = []
+        for base in endpoints:
+            error = behaviour(base, voice)
+            if error is None:
+                return True, {}, {"base_url": base, "voice": voice}
+            attempts.append(_attempt(base, error, voice))
+        return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": attempts}
+    return call
+
+
+def _route_run(call, voice, answers, configured=()):
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Hello there", voice, None, {},
+                                            base_urls=[K0, K2, CLOUD], configured=list(configured),
+                                            is_local=_local, fetch=_fetcher(answers))
+        return result, notes
+    return asyncio.run(go())
+
+
+def test_restrict_endpoints_changes_nothing_outside_a_stand_in():
+    assert vf.restrict_endpoints([K0, CLOUD], _local) == [K0, CLOUD]
+
+
+def test_the_stand_in_never_goes_to_a_server_that_timed_out():
+    """8880 timed out on bf_emma, 8882 answered 5xx for it but lists af_sky: af_sky is sent to
+    8882 only, never to 8880 (it is still generating bf_emma) and never to the cloud."""
+    routes = []
+
+    def behaviour(base, voice):
+        if base == K0:
+            return TIMED_OUT
+        if base == K2:
+            return None if voice == "af_sky" else "Error code: 500 - boom"
+        return "Error code: 400 - invalid voice"
+
+    (ok, _, config), notes = _route_run(_router(behaviour, routes), "bf_emma",
+                                        {K0: {"voices": ["af_sky"]}, K2: {"voices": ["af_sky"]}})
+    assert ok and config["base_url"] == K2
+    assert routes == [("bf_emma", [K0, K2, CLOUD]), ("af_sky", [K2])]
+    assert notes == ["Voice bf_emma failed; spoke with af_sky."]
+
+
+def test_the_stand_in_never_goes_to_a_server_that_refused():
+    routes = []
+
+    def behaviour(base, voice):
+        if base == K0:
+            return REFUSED
+        return None if (base, voice) == (K2, "af_sky") else "Error code: 503 - busy"
+
+    (ok, _, _), _ = _route_run(_router(behaviour, routes), "bf_emma", {K2: {"voices": ["af_sky"]}})
+    assert ok and routes[1] == ("af_sky", [K2])
+
+
+def test_the_stand_in_never_reaches_the_cloud_even_where_the_cloud_would_speak_it():
+    """VOICEMODE_TTS_VOICE_SUBSTITUTION=true: OpenAI speaks af_sky as one of its own voices. The
+    stand-in fails on the local server: the failure stands, nothing is sent to the cloud."""
+    routes = []
+
+    def behaviour(base, voice):
+        if base == CLOUD:
+            return None if voice == "af_sky" else "Error code: 400 - invalid voice"
+        if voice == "af_sky":
+            return "Error code: 500 - boom"
+        return f"Error code: 404 - {{'error': \"Voice '{voice}' not found\"}}"
+
+    result, notes = _route_run(_router(behaviour, routes), "bf_nobody", {K0: {"voices": ["af_sky"]}})
+    assert result[0] is False
+    assert routes == [("bf_nobody", [K0, K2, CLOUD]), ("af_sky", [K0, K2])]
+    assert notes == ["Voice bf_nobody is not installed here; tried af_sky, which failed."]
+    assert vf.restrict_endpoints([K0, CLOUD], _local) == [K0, CLOUD]      # reset afterwards

@@ -24,7 +24,12 @@ from typing import Optional, Tuple, Dict, Any
 from .config import TTS_BASE_URLS
 
 CALLS = []
+ROUTES = []   # (voice, the endpoints the failover would try)
 INSTALLED = {"af_sky", "bm_george"}
+
+
+def _resolve_tts_endpoints(voice, ref_text_override):
+    return TTS_BASE_URLS, None
 
 
 def is_local_provider(url):
@@ -44,6 +49,7 @@ async def simple_tts_failover(
     **kwargs
 ):
     CALLS.append(("play", voice, kwargs))
+    ROUTES.append((voice, list(_resolve_tts_endpoints(voice, None)[0])))
     if voice in INSTALLED:
         return True, {}, {"voice": voice}
     return False, None, _failure(voice)
@@ -355,3 +361,18 @@ def test_converse_passes_the_raw_requested_voice_and_the_note_is_confirmed(packa
         assert used == "bm_george" and notes == []
         ok, _, _ = asyncio.run(failover.simple_tts_failover("Hi", "bf_nobody"))   # RAW requested id
     assert ok and notes == ["Voice bf_nobody is not installed here; spoke with bm_george."]
+
+
+def test_the_stand_in_request_goes_to_local_servers_only(package):
+    """Review 2026-12-15: the stand-in must never reach a cloud endpoint (with
+    VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak it). The wrapped
+    _resolve_tts_endpoints drops every non-local endpoint for the stand-in request only."""
+    name, _ = package
+    failover = importlib.import_module(f"{name}.simple_failover")
+    config = importlib.import_module(f"{name}.config")
+    ok, _, _ = asyncio.run(failover.simple_tts_failover("Hello", "bf_nobody"))
+    assert ok
+    assert failover.ROUTES == [("bf_nobody", list(config.TTS_BASE_URLS)),      # unchanged
+                               ("bm_george", [config.TTS_BASE_URLS[0]])]        # local only
+    asyncio.run(failover.simple_tts_failover("Hello", "af_sky"))
+    assert failover.ROUTES[-1] == ("af_sky", list(config.TTS_BASE_URLS))     # outside: unchanged
