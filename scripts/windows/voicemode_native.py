@@ -821,8 +821,14 @@ def dictate_run(root):
     names, found without the manifest digest (no whisper choice, no nvidia-smi at sign-in).
     No runtime, or no helper Python in it: one line naming setup, 1; a helper that cannot be
     started: one line with the error's type, 1; each line also in the log. A second helper finds
-    the first one's endpoint and exits 0 at once (patches/dictation.py)."""
+    the first one's endpoint and exits 0 at once (patches/dictation.py). VOICEMODE_DICTATE off
+    (read as switch_status reads it: voicemode.env first, then the environment): one line,
+    exit 0, nothing looked up or started, since the sign-in entry runs whatever the setting says."""
     root = Path(root)
+    if not is_on("dictation", resolver().file_first_setting(SWITCHES["dictation"], "")):
+        _dictate_say(root, f"voicemode-local: dictation is off ({SWITCHES['dictation']}); nothing started. "
+                           "Switch it on with: dictate on")
+        return 0
     setup_line = f'Set it up first: "{sys.executable}" "{SCRIPT}" setup'
     try:
         runtime, _ = configured_runtime(root, None)

@@ -3269,7 +3269,7 @@ def test_dictate_run_takes_the_root_it_is_given(vn, home, tmp_path, monkeypatch)
             vn.main(argv)
 
 
-def test_dictate_run_records_its_helper_while_it_runs(vn, home, tmp_path, monkeypatch):
+def test_dictate_run_records_its_helper_while_it_runs(vn, home, tmp_path, monkeypatch, dictating):
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root)
     monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
@@ -3308,7 +3308,49 @@ def test_dictation_on_turns_the_control_channel_on(vn, home, monkeypatch):
 
 # -- dictate run: the helper on its own ------------------------------------------------------------
 
-def test_dictate_run_without_a_runtime_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def dictating(home):
+    """VOICEMODE_DICTATE=on in voicemode.env: dictate run starts its helper only then."""
+    _env_file(home, "VOICEMODE_DICTATE=on\n")
+
+
+@pytest.mark.parametrize("file_text,env", [
+    ("", None),                                       # unset: off (the default)
+    ("VOICEMODE_DICTATE=off\n", None),
+    ("VOICEMODE_DICTATE=off\n", "on"),                # the file wins, as switch_status reads it
+    ("", "off")])
+def test_dictate_run_starts_nothing_while_dictation_is_off(vn, home, tmp_path, monkeypatch, capsys,
+                                                         file_text, env):
+    """The sign-in entry runs dictate run whatever the setting says: off = exit 0 at once, one
+    line in the log, no runtime looked up, no helper started."""
+    root = tmp_path / "root"
+    root.mkdir()
+    _env_file(home, file_text)
+    if env is not None:
+        monkeypatch.setenv("VOICEMODE_DICTATE", env)
+    monkeypatch.setattr(vn, "configured_runtime", lambda *a, **k: pytest.fail("looked up the runtime"))
+    monkeypatch.setattr(vn.subprocess, "Popen", lambda *a, **k: pytest.fail("started a helper"))
+    assert vn.dictate_run(root) == 0
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and "off" in lines[0] and "dictate on" in lines[0]
+    log = (root / "run" / "dictation.log").read_text(encoding="utf-8").splitlines()
+    assert len(log) == 1 and log[0].endswith(lines[0])
+    assert not (root / "run" / vn.DICTATION_RECORDS).exists()
+
+
+@pytest.mark.parametrize("file_text,env", [("VOICEMODE_DICTATE=on\n", None), ("VOICEMODE_DICTATE=on\n", "off"),
+                                           ("", "on"), ("VOICEMODE_DICTATE=true\n", None)])
+def test_dictate_run_starts_the_helper_while_dictation_is_on(vn, home, tmp_path, monkeypatch, file_text, env):
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root, code=5)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    _env_file(home, file_text)
+    if env is not None:
+        monkeypatch.setenv("VOICEMODE_DICTATE", env)
+    assert vn.dictate_run(root) == 5
+
+
+def test_dictate_run_without_a_runtime_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys, dictating):
     root = tmp_path / "root"
     root.mkdir()
     monkeypatch.setattr(vn, "native_root", lambda allow_outside=False: root)
@@ -3323,7 +3365,7 @@ def test_dictate_run_without_a_runtime_is_one_line_naming_setup(vn, home, tmp_pa
     assert lines[0] in (root / "run" / "dictation.log").read_text(encoding="utf-8")   # pythonw: no stderr
 
 
-def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, monkeypatch):
+def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, monkeypatch, dictating):
     """Review of Task 6 (minor 3): no manifest digest, whisper choice or nvidia-smi at start."""
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root)
@@ -3335,7 +3377,7 @@ def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, 
     assert seen == [None]
 
 
-def test_dictate_run_without_the_helper_python_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys):
+def test_dictate_run_without_the_helper_python_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys, dictating):
     """Review of Task 6 (minor 2): a runtime without pythonw.exe is said before anything starts."""
     root = tmp_path / "root"
     runtime = _fake_runtime(vn, root)
@@ -3347,7 +3389,7 @@ def test_dictate_run_without_the_helper_python_is_one_line_naming_setup(vn, home
     assert lines[0] in (root / "run" / "dictation.log").read_text(encoding="utf-8")
 
 
-def test_dictate_run_a_helper_that_cannot_start_is_logged(vn, home, tmp_path, monkeypatch, capsys):
+def test_dictate_run_a_helper_that_cannot_start_is_logged(vn, home, tmp_path, monkeypatch, capsys, dictating):
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root)
     monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
@@ -3390,7 +3432,7 @@ def _helper_runtime(vn, root, code=0):
     return runtime
 
 
-def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, tmp_path, monkeypatch):
+def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, tmp_path, monkeypatch, dictating):
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root, code=7)
     monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
@@ -3409,7 +3451,7 @@ def test_the_helper_python_is_pythonw_on_windows(vn, tmp_path, monkeypatch):
         "--log", str(tmp_path / "run" / "dictation.log")]
 
 
-def test_dictate_run_command_line_holds_no_setting_values_and_no_words(vn, home, tmp_path, monkeypatch):
+def test_dictate_run_command_line_holds_no_setting_values_and_no_words(vn, home, tmp_path, monkeypatch, dictating):
     """Settings reach the helper through its environment only (Global Constraints: nothing of
     the settings or of what is dictated on a command line)."""
     root = tmp_path / "root"

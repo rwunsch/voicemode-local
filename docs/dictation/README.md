@@ -98,8 +98,11 @@ its helper until it ends. It takes no lease and starts no voice host, no service
 Without a runtime it writes one line naming `setup` to `<root>\run\dictation.log` and exits 1.
 While the helper runs, its process number is in `<root>\run\dictation-helpers\<pid>.json`.
 
-**Important:** the sign-in entry starts the helper whatever `VOICEMODE_DICTATE` says. Use
-`dictate off` to stop dictation; changing `VOICEMODE_DICTATE` by hand leaves the entry in place.
+**`VOICEMODE_DICTATE` off means no helper.** `dictate run` reads it first, as `dictate status`
+does: `voicemode.env` first, then the environment. Off (or unset) = it writes one line to
+`<root>\run\dictation.log` ("dictation is off ...; nothing started"), starts nothing and exits 0.
+So setting it to `off` by hand stops dictation from the next sign-in, even with the entry still
+in the Startup folder. It does not stop a helper that is running now: `dictate off` does that.
 
 ### Voice home (voice in WSL, dictation on Windows)
 
@@ -203,7 +206,7 @@ normal user environment, so put settings in `voicemode.env`.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. The helper itself does not read it (see "Start at sign-in") |
+| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`); `voicemode.env` wins over the environment here |
 | `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space` | The dictation shortcut |
 | `VOICEMODE_DICTATE_VOICE_HOME` | unset | The voice's base folder (the one holding `pill\`), for example `\\wsl.localhost\<distro>\home\<you>\.voicemode`. Filled once by `dictate on`. Unset: the local voice state only |
 | `VOICEMODE_DICTATE_STT_URLS` | unset | Speech servers for dictation only, comma separated, loopback only. Set: replaces the `VOICEMODE_STT_BASE_URLS` lists |
@@ -346,6 +349,9 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
   trigger or listener. Old behaviour: none (every lease was a voice connector's).
 - behaviour change: a voice home's talk key that could not be read at helper start is read again
   every 15 s. Old behaviour: none.
+- behaviour change: `dictate run` (what the sign-in entry runs) starts nothing and exits 0 while
+  `VOICEMODE_DICTATE` is off or unset (`voicemode.env` first, then the environment). Old
+  behaviour via `VOICEMODE_DICTATE=on`.
 
 **Earlier on this branch (2026-12-03 plan), still in force:**
 - behaviour change: push-to-talk starts only when exactly the talk key's modifiers are held
