@@ -307,7 +307,8 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   Windows-only tests run in the Windows transport runner, not yet run for this work.
 - **Administrator apps.** Windows does not let a normal program paste or type into an app run as
   administrator. Nothing is written there. "Not written" may show, or nothing at all. The
-  clipboard is put back either way.
+  clipboard is put back either way. An error that escapes the helper or a turn's thread is
+  logged by its type name only.
 - **The clipboard while pasting.** What cannot be saved is lost when the clipboard is put back:
   GDI handles (`CF_BITMAP`, metafiles, palettes, the `CF_GDIOBJ*` range; Windows also offers a bitmap as `CF_DIB`, which
   is saved, so a copied picture survives), programs' private handle formats, and data whose
@@ -316,11 +317,15 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   **A large clipboard is read in full at every dictation**, with no cap yet: a big Excel range
   offers many formats, several rendered by Excel only when asked, so the paste waits for all of
   them. `saved_bytes` and `save_s` in the log measure it before any cap is set. **Excel's copy
-  state is lost:** after the restore the marching ants are gone and Paste Special no longer
-  pastes as a link or formula reference (the restored data is a plain copy; Excel no longer owns
-  it). Something copied in the 0.3 s between the paste and the restore wins; the old clipboard is
+  state is lost:** after the restore Excel no longer owns the clipboard, so its copy marquee is
+  gone and what Excel offers only while it is the copy source (not yet checked which Paste
+  Special options) is too; the data itself is back as a plain copy. Something copied in the 0.3 s between the paste and the restore wins; the old clipboard is
   then not put back. An app that reads the clipboard later than 0.3 s after Ctrl+V would paste
   the old clipboard: not seen yet, 0.3 s is the spike's value (n=1).
+- **Apps where Ctrl+V does not paste**: vim- or emacs-style editors (in a terminal, Ctrl+V is
+  block select or quoted insert), some terminals and remote sessions. Set
+  `VOICEMODE_DICTATE_INSERT=type` there (40 ms per character), then `dictate off` and
+  `dictate on`.
 - **Clipboard owner.** The helper has no window, so the clipboard is opened with no owner.
   Microsoft's `OpenClipboard` page says `SetClipboardData` then fails; Robert's spike with no owner
   worked (n=1), and a failure is "Not written", not lost text. The Windows clipboard test checks it.
