@@ -327,3 +327,15 @@ def test_voice_profiles_patch_is_idempotent_and_keeps_crlf(tmp_path):
     r = _run(target)
     assert r.returncode == 0 and "already patched (voice fallback)" in r.stdout
     assert target.read_bytes() == once and b"\n" not in once.replace(b"\r\n", b"")
+
+
+def test_a_stand_in_that_fails_to_synthesize_is_named_in_the_note(package):
+    """Talos #2219 r2: with_fallback chose the stand-in, it failed too: the result says so."""
+    name, _ = package
+    failover = importlib.import_module(f"{name}.simple_failover")
+    vf = importlib.import_module(f"{name}.voice_fallback")
+    failover.INSTALLED.clear()          # TTS is down: even the stand-in fails
+    with vf.notes_scope() as notes:
+        ok, _, _ = asyncio.run(failover.simple_tts_failover("Hi", "bf_nobody"))
+    assert not ok
+    assert notes == ["Voice bf_nobody is not installed here; tried bm_george, which failed."]

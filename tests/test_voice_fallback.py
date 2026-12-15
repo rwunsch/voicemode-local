@@ -246,7 +246,8 @@ def test_nothing_to_fall_back_to_keeps_todays_result():
 def test_the_fallback_is_tried_once_and_a_second_failure_is_returned():
     call, calls = _speaker(installed=())
     result, notes = _run(call, "af_nobody")
-    assert result[0] is False and [c[1] for c in calls] == ["af_nobody", "af_sky"] and notes == []
+    assert result[0] is False and [c[1] for c in calls] == ["af_nobody", "af_sky"]
+    assert notes == [vf.note_failed("af_nobody", "af_sky")]
 
 
 def test_a_five_tuple_synthesis_result_works_too():
@@ -393,4 +394,11 @@ def test_the_resolution_note_waits_for_the_speech():
 def test_no_spoke_with_note_when_the_speech_failed():
     used, before, result, notes = _after_resolution(spoken_ok=False)
     assert used == "p_de_thorsten" and not result[0]
-    assert notes == []
+    assert "spoke with" not in " ".join(notes)
+
+
+def test_a_failed_stand_in_says_it_was_tried():
+    """Talos #2219 r2: the agent must tell "voice missing" from "TTS down"."""
+    used, before, result, notes = _after_resolution(spoken_ok=False)
+    assert notes == ["Voice dm_martin is not installed here; tried p_de_thorsten, which failed."]
+    assert notes == [vf.note_failed("dm_martin", "p_de_thorsten")]

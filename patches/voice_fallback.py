@@ -121,6 +121,10 @@ def note(requested, used):
     return f"Voice {requested} is not installed here; spoke with {used}."
 
 
+def note_failed(requested, used):
+    return f"Voice {requested} is not installed here; tried {used}, which failed."
+
+
 def _record(said):
     """Add said to the converse call's notes, once: the resolver runs several times a turn."""
     notes = NOTES.get()
@@ -144,6 +148,17 @@ def _confirm_spoken(voice):
         requested, used, said = item
         if voice in (requested, used):
             _record(said)
+
+
+def _confirm_failed(voice):
+    """A TTS request with voice failed: say which stand-in was tried, so "voice missing" can be
+    told from "TTS down"."""
+    pending = PENDING.get()
+    if not pending or not voice:
+        return
+    for requested, used, _said in list(pending):
+        if voice in (requested, used):
+            _record(note_failed(requested, used))
 
 
 @contextlib.contextmanager
@@ -170,6 +185,8 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
     first = await call(text, voice, model, **kwargs)
     if first[0]:
         _confirm_spoken(voice)
+    else:
+        _confirm_failed(voice)
     if first[0] or not voice or not unknown_everywhere(first[-1], voice, is_local):
         return first
     try:
@@ -187,6 +204,7 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
     logger.warning(f"voice fallback: voice {voice} is not installed here; trying {fallback}")
     second = await call(text, fallback, model, **kwargs)
     if not second[0]:
+        _record(note_failed(voice, fallback))
         return second
     said = note(voice, fallback)
     logger.warning(f"voice fallback: {said}")
