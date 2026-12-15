@@ -1725,14 +1725,39 @@ def dictation_status():
         return {}
 
 
+_DICTATION_PACKAGE = "vml_dictation_patches"
+
+
+def _dictation_module():
+    """patches/dictation.py (numpy: only for dictate status), loaded with spec_from_file_location
+    as a module of a package whose path is patches/, so its relative imports (dictation_core,
+    dictation_client, dictation_voice_home, hotkeys, voice_pill_state) come from the checkout.
+    sys.path is not changed."""
+    name = f"{_DICTATION_PACKAGE}.dictation"
+    if name in sys.modules:
+        return sys.modules[name]
+    if _DICTATION_PACKAGE not in sys.modules:
+        package = importlib.util.module_from_spec(importlib.util.spec_from_loader(_DICTATION_PACKAGE, None,
+                                                                                is_package=True))
+        package.__path__ = [str(PATCHES)]
+        sys.modules[_DICTATION_PACKAGE] = package
+    spec = importlib.util.spec_from_file_location(name, PATCHES / "dictation.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    return module
+
+
 def dictation_speech():
     """The speech server the helper would use now: its own choice (patches/dictation.py candidates
     and pick, loopback only, at most about 0.5 s), else None; "unknown (<error type>)" when that
     cannot be worked out here."""
     try:
-        if str(PATCHES) not in sys.path:
-            sys.path.append(str(PATCHES))
-        import dictation as helper  # noqa: PLC0415 - numpy: only for dictate status
+        helper = _dictation_module()
 
         def read(name, default=None):
             return resolver().setting(name, default)

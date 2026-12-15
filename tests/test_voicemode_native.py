@@ -3230,6 +3230,13 @@ def test_dictate_status_asks_the_helpers_own_speech_choice_and_endpoint(vn, home
 
         def log_message(self, *a):
             pass
+    # Review of Task 7 (minor 5): loaded from the checkout's patches/ without sys.path changed and
+    # without a top-level `dictation` module (another test may have imported one).
+    patches = str(vn.PATCHES)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p != patches])
+    for name in ("dictation", "dictation_core", "dictation_client", "dictation_voice_home", "hotkeys"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    before = list(sys.path)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -3245,6 +3252,7 @@ def test_dictate_status_asks_the_helpers_own_speech_choice_and_endpoint(vn, home
         server.shutdown()
         server.server_close()
     assert vn.dictation_status() == {}
+    assert sys.path == before and "dictation" not in sys.modules
 
 
 def test_dictate_run_takes_the_root_it_is_given(vn, home, tmp_path, monkeypatch):
