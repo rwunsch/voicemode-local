@@ -398,13 +398,15 @@ def test_main_off_windows_says_not_supported_and_exits_0(monkeypatch, capsys):
     ({}, False, "free"),
 ])
 def test_voice_state(status, paused, want):
-    read = dictation.voice_state_reader(status=lambda: status, paused=lambda: paused)
+    read = dictation.voice_state_reader(status=lambda: status, paused=lambda: paused,
+                                        muted=lambda: False)
     assert read() == want
 
 
 def test_voice_state_is_bounded():
     gate = threading.Event()
-    read = dictation.voice_state_reader(status=lambda: gate.wait(5) or {}, paused=lambda: False)
+    read = dictation.voice_state_reader(status=lambda: gate.wait(5) or {}, paused=lambda: False,
+                                        muted=lambda: False)
     began = time.monotonic()
     with pytest.raises(TimeoutError):                 # Dictation takes a raise as free (R8)
         read()
@@ -421,6 +423,23 @@ def test_voice_state_reads_the_control_socket_and_the_paused_file(base, monkeypa
     monkeypatch.setattr(st, "_status", lambda path: {})
     monkeypatch.setattr(st, "is_paused", lambda base=None: True)
     assert dictation.voice_state_reader()() == "muted"
+
+
+def test_voice_state_is_muted_by_the_pills_mute_mic(base, monkeypatch):
+    """The pill's Mute mic (mic_muted) blocks dictation as well as its Pause (spec)."""
+    import voice_pill_state as st
+    monkeypatch.setattr(st, "_status", lambda path: {})
+    monkeypatch.setattr(st, "is_paused", lambda base=None: False)
+    monkeypatch.setattr(st, "mic_muted", lambda base=None: True)
+    assert dictation.voice_state_reader()() == "muted"
+    monkeypatch.setattr(st, "mic_muted", lambda base=None: False)
+    assert dictation.voice_state_reader()() == "free"
+
+
+def test_voice_state_mute_mic_injected():
+    read = dictation.voice_state_reader(status=lambda: {}, paused=lambda: False,
+                                        muted=lambda: True)
+    assert read() == "muted"
 
 
 def test_recogniser_is_none_without_a_local_speech_server(base, monkeypatch):

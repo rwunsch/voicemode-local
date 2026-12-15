@@ -512,10 +512,11 @@ def same_as_talk(hk, setting=None) -> str:
             f"set {KEY_SETTING} to other keys")
 
 
-def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S):
+def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, muted=None):
     """voice_state() for Dictation (ruling R1): "listening" while the voice server records (its
     control status says listening, or holding: the push-to-talk key is down), "muted" while the
-    Pill's microphone is paused, else "free". A spoken reply does not block (spec).
+    Pill's microphone is paused (Pause) or muted (Mute mic), else "free". A spoken reply does
+    not block (spec).
 
     Bounded: a read that takes longer than `timeout` raises TimeoutError, which Dictation takes
     as free (ruling R8)."""
@@ -523,13 +524,15 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S):
         status = lambda: _st()._status(_st().control_socket_path())  # noqa: E731
     if paused is None:
         paused = lambda: _st().is_paused()  # noqa: E731
+    if muted is None:
+        muted = lambda: _st().mic_muted()  # noqa: E731
 
     def work():
         s = status()
         s = s if isinstance(s, dict) else {}
         if s.get("listening") or s.get("holding"):
             return "listening"
-        return "muted" if paused() else "free"
+        return "muted" if paused() or muted() else "free"
 
     def read():
         box, done = {}, threading.Event()
