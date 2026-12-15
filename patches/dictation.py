@@ -496,7 +496,7 @@ def http_probe(url: str, timeout: float = PROBE_BUDGET_S) -> bool:
         return False
 
 
-_PICKED = {}   # the helper's kept pick: {"key": candidates, "url": ..., "until": ...}
+_PICKED = {}   # the helper's kept pick: {"hit": (candidates, url, until)}, one atomic entry
 
 
 def pick(candidates, probe, clock=time.monotonic, cache=None):
@@ -509,9 +509,10 @@ def pick(candidates, probe, clock=time.monotonic, cache=None):
     """
     cache = _PICKED if cache is None else cache
     key = tuple(candidates)
-    if cache.get("key") == key and clock() < cache.get("until", 0):
-        return cache["url"]
-    cache.clear()
+    hit = cache.get("hit")      # one read: another thread may forget() at any moment
+    if hit is not None and hit[0] == key and clock() < hit[2]:
+        return hit[1]
+    cache.pop("hit", None)
     results = [None] * len(key)
     cond = threading.Condition()
 
@@ -548,12 +549,18 @@ def pick(candidates, probe, clock=time.monotonic, cache=None):
         if found is None:       # out of time: the first one that did answer, in order
             found = next((key[i] for i, r in enumerate(results) if r), None)
     if found is not None:
-        cache.update(key=key, url=found, until=clock() + PICK_KEEP_S)
+        cache["hit"] = (key, found, clock() + PICK_KEEP_S)
     return found
 
 
+def kept(cache=None, clock=time.monotonic):
+    """The kept pick if it is still fresh, else None (no probing)."""
+    hit = (_PICKED if cache is None else cache).get("hit")
+    return hit[1] if hit is not None and clock() < hit[2] else None
+
+
 def forget(cache=None) -> None:
-    (_PICKED if cache is None else cache).clear()
+    (_PICKED if cache is None else cache).pop("hit", None)
 
 
 def _wav(audio) -> bytes:
@@ -574,7 +581,7 @@ def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
     if not base.endswith("/v1"):
         base += "/v1"
     endpoint = base + "/audio/transcriptions"
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
     def recognise(audio) -> str:
         b = uuid.uuid4().hex
@@ -590,21 +597,29 @@ def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
 
 
 
-def recogniser(home=None, probe=None, cache=None):
+def recogniser(home=None, probe=None, cache=None, clock=time.monotonic):
     """recognise(audio) against a local speech server that answers, or None when none is
-    configured (R7). `home`: the local settings folder (tests). Each call uses the kept pick
-    (see pick), probes again after 30 s, and a failed request forgets it so the next press
-    looks again. No server answering raises ConnectionError: the turn says so."""
+    configured and no voice home is (R7). `home`: the local settings folder (tests).
+
+    Each call uses the kept pick, else looks at the candidates again (at most every 30 s: the
+    local settings, and the voice home's voicemode.env through its bounded reader, so a home
+    that was unreachable at start is found later) and probes (see pick). A failed request
+    forgets the pick. No server answering raises ConnectionError: the turn says so."""
     st = _st()
     setting = lambda name, default=None: st.setting(name, default, home)  # noqa: E731
-    urls = candidates(setting, dictation_voice_home.voice_home(setting))
-    if not urls:
-        return None
+    voice_home = dictation_voice_home.voice_home(setting)
     probe = probe or http_probe
     made = {}
+    look = {"urls": candidates(setting, voice_home), "at": clock()}
+    if not look["urls"] and voice_home is None:
+        return None
 
     def recognise(audio) -> str:
-        url = pick(urls, probe, cache=cache)
+        url = kept(cache, clock)
+        if url is None:
+            if clock() - look["at"] >= PICK_KEEP_S:
+                look["urls"], look["at"] = candidates(setting, voice_home), clock()
+            url = pick(look["urls"], probe, clock, cache=cache)
         if url is None:
             raise ConnectionError("no local speech server answered")
         if url not in made:

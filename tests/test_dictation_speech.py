@@ -237,6 +237,101 @@ def test_no_server_alive_raises_so_the_turn_says_it_did_not_answer(monkeypatch, 
         rec(np.zeros(RATE, dtype=np.int16))
 
 
-def test_recogniser_is_none_without_candidates(monkeypatch, tmp_path):
+def test_recogniser_is_none_without_candidates_and_without_a_voice_home(monkeypatch, tmp_path):
     monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", "https://api.openai.com/v1")
+    monkeypatch.delenv("VOICEMODE_DICTATE_VOICE_HOME", raising=False)
     assert recogniser(tmp_path, probe=Spy(), cache={}) is None
+
+
+# -- fix round 1 -------------------------------------------------------------------------------
+
+def test_transcription_redirect_is_a_failure_and_the_target_sees_nothing(monkeypatch):
+    seen = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append("GET")
+            self.send_response(200); self.end_headers()
+
+        def do_POST(self):
+            seen.append("POST")
+            self.send_response(200); self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/x")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+    red = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    for srv in (target, red):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", f"http://127.0.0.1:{red.server_address[1]}/v1")
+        monkeypatch.delenv("VOICEMODE_DICTATE_VOICE_HOME", raising=False)
+        cache = {}
+        rec = recogniser(Path("/nonexistent-home"), probe=lambda u: True, cache=cache)
+        with pytest.raises(Exception):
+            rec(np.zeros(RATE, dtype=np.int16))
+        assert seen == []
+        assert not cache            # the failure dropped the pick
+    finally:
+        for srv in (target, red):
+            srv.shutdown(); srv.server_close()
+
+
+def test_home_unreachable_at_start_is_found_on_a_later_pick_miss(monkeypatch, tmp_path):
+    monkeypatch.delenv("VOICEMODE_STT_BASE_URLS", raising=False)
+    monkeypatch.setenv("VOICEMODE_DICTATE_VOICE_HOME", str(tmp_path / "wsl"))
+    reads = []
+    state = {"up": False}
+
+    def home_setting(home, name):
+        reads.append(name)
+        return A if state["up"] else None
+    monkeypatch.setattr(vh, "home_setting", home_setting)
+    clock = Clock()
+    made = []
+    monkeypatch.setattr(dictation, "http_recogniser",
+                        lambda url, *a, **k: (made.append(url), lambda audio: "ok")[1])
+    rec = recogniser(tmp_path, probe=Spy(alive=[A]), cache={}, clock=clock)
+    assert rec is not None                       # a home is configured: it may appear later
+    audio = np.zeros(RATE, dtype=np.int16)
+    with pytest.raises(ConnectionError):
+        rec(audio)
+    state["up"] = True
+    n = len(reads)
+    with pytest.raises(ConnectionError):         # inside 30 s: no new home read
+        rec(audio)
+    assert len(reads) == n
+    clock.t += 30.1
+    assert rec(audio) == "ok" and made == [A]
+
+
+def test_pick_and_forget_race_never_raises():
+    cache, errors = {}, []
+    stop = threading.Event()
+
+    def hammer():
+        try:
+            while not stop.is_set():
+                dictation.forget(cache)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+    t = threading.Thread(target=hammer)
+    t.start()
+    try:
+        for _ in range(300):
+            pick([A], lambda u: True, time.monotonic, cache=cache)
+            dictation.kept(cache, time.monotonic)
+    finally:
+        stop.set(); t.join()
+    assert errors == []
