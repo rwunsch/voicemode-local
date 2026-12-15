@@ -494,14 +494,46 @@ def test_piper_down_speaks_german_with_dm_martin_where_it_can_speak():
     assert config["requested_voice"] == "p_de_thorsten" and config["voice_fallback_note"] == notes[0]
 
 
-def test_piper_down_without_a_german_voice_uses_the_configured_stand_in():
-    """No other German voice can speak (no German Kokoro model): the first VOICEMODE_VOICES entry
-    a local server has, as for an uninstalled voice."""
+def test_piper_down_without_another_german_voice_has_no_stand_in():
+    """Review ruling 2026-12-15: after a server failure a stand-in must speak the requested
+    voice's language. No other German voice can speak (no German Kokoro model): the failure
+    stands, with a truthful note; never bm_george reading German text."""
     call, calls = _served_by({"bm_george": KOKORO}, REFUSED)
-    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES},
-                                  configured=["nova", "bm_george", "af_sky"])
-    assert ok and calls == ["p_de_thorsten", "bm_george"]
-    assert notes == ["Voice p_de_thorsten failed; spoke with bm_george."]
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES},
+                              configured=["nova", "bm_george", "af_sky"])
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
+
+
+def test_an_english_voice_is_never_stood_in_by_a_german_one():
+    """The reviewer's lang.py: Piper first, Kokoro refused, af_sky asked for, p_de_thorsten
+    configured first. It was spoken by p_de_thorsten (English text in a German voice)."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice.startswith("p_de"):
+            return True, {}, {"base_url": PIPER}
+        return False, None, {"attempted_endpoints": [
+            _attempt(PIPER, f"Error code: 404 - Voice '{voice}' not found", voice),
+            _attempt(KOKORO, REFUSED, voice), _attempt(CLOUD, "not an OpenAI voice", voice)]}
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Hello, how are you today?", "af_sky", None, {},
+                                            base_urls=[PIPER, KOKORO, CLOUD], configured=["p_de_thorsten"],
+                                            is_local=_local, fetch=_fetcher({PIPER: PIPER_VOICES}))
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == ["af_sky"]
+    assert notes == ["Voice af_sky failed; no other English voice is available here."]
+
+
+def test_a_failed_voice_whose_language_is_unknown_has_no_stand_in():
+    call, calls = _served_by({"af_sky": KOKORO}, REFUSED)
+    result, notes = _run_live(call, "nova", {KOKORO: KOKORO_VOICES})
+    assert result[0] is False and calls == ["nova"]
+    assert notes == ["Voice nova failed; no other voice of its language is available here."]
 
 
 def test_piper_500_prefers_a_configured_german_voice_then_the_listed_order():
@@ -524,11 +556,12 @@ def test_piper_timeout_never_sends_a_second_synthesis_to_piper():
     assert all(not url.startswith(PIPER) for url in asked)    # not even asked for its list
 
 
-def test_piper_timeout_and_no_other_german_voice_uses_the_configured_stand_in():
+def test_piper_timeout_and_no_other_german_voice_has_no_stand_in():
+    """p_de_eva is on the server that timed out, and af_sky speaks another language."""
     call, calls = _served_by({"af_sky": KOKORO, "p_de_eva": PIPER}, TIMED_OUT)
-    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
-    assert ok and calls == ["p_de_thorsten", "af_sky"]
-    assert notes == ["Voice p_de_thorsten failed; spoke with af_sky."]
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
 
 
 def test_the_stand_in_fails_too():
@@ -542,7 +575,8 @@ def test_the_stand_in_fails_too():
 def test_nothing_local_to_stand_in_keeps_todays_result():
     call, calls = _served_by({}, REFUSED)
     result, notes = _run_live(call, "p_de_thorsten", {}, configured=["nova"])
-    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
 
 
 def test_the_fallback_after_a_failure_is_never_a_cloud_voice():

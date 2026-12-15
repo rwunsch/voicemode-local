@@ -20,8 +20,10 @@ with Y." in the converse call's notes (notes_scope), which converse adds to its 
 A local server that FAILED (FELIX review, 2026-12-15): Piper dead (connection refused), answering
 5xx, or timing out for p_de_thorsten lost the turn, because only "unknown voice" fell back. Now
 the request also falls back when every local endpoint tried either lacks the voice or failed as a
-server (is_server_failure: connection error, timeout, 5xx), by the same three rules and again
-only to a voice a local server lists; the note then says "Voice X failed; spoke with Y." (or
+server (is_server_failure: connection error, timeout, 5xx), but ONLY to a voice of the
+requested voice's language that a local server lists (choose_same_language; review ruling
+2026-12-15: rule 3, another language, is for an uninstalled voice only). None: the failure stands,
+noted "Voice X failed; no other <language> voice is available here."; the note then says "Voice X failed; spoke with Y." (or
 "tried Y, which failed."). A server that is down lists nothing, so its voices are never chosen;
 dm_martin is listed only where the German Kokoro model is installed, so it is chosen only where
 it can speak. A server that TIMED OUT is not even asked for its voices: it is still generating
@@ -166,6 +168,20 @@ def choose(voice, installed, configured):
     return None
 
 
+def choose_same_language(voice, installed, configured):
+    """After a server failure: a voice of the requested voice's language only (a configured one
+    first, then the listed order), or None. Never another language: German text read by an
+    English voice, or the reverse, is not a stand-in (review ruling, 2026-12-15)."""
+    language = language_from_id(voice)
+    if not language:
+        return None
+    same = [v for v, lang in installed if lang == language and v != voice]
+    for candidate in configured or []:
+        if candidate in same:
+            return candidate
+    return same[0] if same else None
+
+
 def note(requested, used):
     return f"Voice {requested} is not installed here; spoke with {used}."
 
@@ -181,6 +197,13 @@ def note_server(requested, used):
 
 def note_server_failed(requested, used):
     return f"Voice {requested} failed; tried {used}, which failed."
+
+
+def note_server_none(requested):
+    """The voice's server failed and no other voice of its language can speak here."""
+    language = language_from_id(requested)
+    which = f"no other {language} voice" if language else "no other voice of its language"
+    return f"Voice {requested} failed; {which} is available here."
 
 
 def _record(said):
@@ -217,6 +240,14 @@ def _confirm_failed(voice):
     for requested, used, _said in list(pending):
         if voice in (requested, used):
             _record(note_failed(requested, used))
+
+
+def _resolution_pair(voice):
+    """The (requested, stand-in) the resolver chose this turn that voice belongs to, or None."""
+    for requested, used, _said in PENDING.get() or []:
+        if voice in (requested, used):
+            return requested, used
+    return None
 
 
 @contextlib.contextmanager
@@ -261,12 +292,15 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
             pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, timed_out)
         else:
             pairs = installed()
-        fallback = choose(voice, pairs, configured)
+        fallback = (choose if why == "unknown" else choose_same_language)(voice, pairs, configured)
     except Exception:  # noqa: BLE001 - the fallback must never make a failure worse
         logger.warning("voice fallback: could not choose a voice", exc_info=True)
         return first
     if not fallback:
         logger.warning(f"voice fallback: voice {voice} {what} and no installed voice can stand in")
+        if why == "failed" and _resolution_pair(voice) is None:
+            # (A resolver stand-in that failed is already noted "tried Y, which failed".)
+            _record(note_server_none(voice))
         return first
     logger.warning(f"voice fallback: voice {voice} {what}; trying {fallback}")
     second = await call(text, fallback, model, **kwargs)
