@@ -1766,10 +1766,11 @@ def start_dictation_helper(root):
     return pid
 
 
-def dictation_helpers(root):
+def dictation_helpers(root, stale=None):
     """[(pid, record file or None)] of the dictation helpers this install started that still run,
     checked with procs.owned (a pid now used by another program is not one): those `dictate run`
-    recorded, and one an older voice host recorded in state.json (before dictation standalone)."""
+    recorded, and one an older voice host recorded in state.json (before dictation standalone).
+    Records looked at that name no running helper are appended to `stale` (a list) when given."""
     found = []
     folder = Path(root) / "run" / DICTATION_RECORDS
     with contextlib.suppress(OSError):
@@ -1777,6 +1778,8 @@ def dictation_helpers(root):
             entry = read_json(record)
             if isinstance(entry, dict) and entry.get("marker") == DICTATION_MARKER and procs.owned(entry):
                 found.append((entry["pid"], record))
+            elif stale is not None:
+                stale.append(record)
     entry = (read_json(Path(root) / "run" / "state.json", {}) or {}).get("dictation")
     if isinstance(entry, dict) and DICTATION_MARKER in str(entry.get("marker", "")) and procs.owned(entry):
         found.append((entry["pid"], None))
@@ -1817,24 +1820,27 @@ def dictate_off(root):
     if not can_inspect():
         print("A running dictation helper cannot be looked for from this Python: it ends at sign-out.")
         return 0
-    stopped, failed = 0, {}
-    for pid, record in dictation_helpers(root):
+    stopped, failed, done = 0, {}, []
+    for pid, record in dictation_helpers(root, stale=done):
         problem = procs.kill_tree(pid, STOP_TIMEOUT)
         if problem is not None:
             failed[str(pid)] = f"process {pid}: {problem.detail}"
             continue
         stopped += 1
         print(f"Stopped the dictation helper (process {pid}).")
-        if record is None:
+        if record is not None:
+            done.append(record)
+        else:
             run_dir = root / "run"
             with sv_state.service_lock(run_dir):
                 state = read_json(run_dir / "state.json", {}) or {}
                 if state.pop("dictation", None) is not None:
                     sv_state.atomic_json(run_dir / "state.json", state)
-    with contextlib.suppress(OSError):
-        for record in (root / "run" / DICTATION_RECORDS).glob("*.json"):
-            if record.stem not in failed:    # stopped, gone, or a pid another program has now
-                record.unlink(missing_ok=True)
+    # Only the records looked at above: stopped, gone, or a pid another program has now. One a
+    # `dictate run` wrote meanwhile stays.
+    for record in done:
+        with contextlib.suppress(OSError):
+            record.unlink(missing_ok=True)
     if failed:
         raise VoiceError(f"The dictation helper would not stop ({'; '.join(failed.values())}).")
     if not stopped:

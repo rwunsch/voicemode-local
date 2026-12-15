@@ -3042,6 +3042,22 @@ def test_dictate_off_keeps_the_record_of_a_helper_that_would_not_stop(vn, home, 
     assert not d.entry.exists()
 
 
+def test_dictate_off_leaves_the_record_of_a_helper_starting_meanwhile(vn, home, tmp_path, monkeypatch):
+    """Review of Task 7 (minor 2): only records dictate off looked at are removed; a `dictate run`
+    that records its helper while off runs keeps its record."""
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.record(501, "pythonw.exe -m voice_mode.dictation")
+    d.record(503, None)                                          # gone: its record goes
+
+    def kill(pid, timeout):
+        d.kills.append(pid)
+        d.record(900, "pythonw.exe -m voice_mode.dictation")      # written meanwhile
+    monkeypatch.setattr(sv_procs, "kill_tree", kill)
+    assert vn.switch(d.root, "dictation", "off") == 0
+    names = sorted(p.name for p in (d.root / "run" / vn.DICTATION_RECORDS).iterdir())
+    assert d.kills == [501] and names == ["900.json"]
+
+
 def test_dictate_off_says_a_helper_that_still_answers_and_was_not_found(vn, home, tmp_path, monkeypatch, capsys):
     d = Dictate(vn, home, tmp_path, monkeypatch)
     d.answer = {"state": "idle"}
