@@ -27,6 +27,10 @@
 #                                            (another user's refused), its real shortcut
 #                                            ctrl+alt+shift+f19, one helper per install;
 #                                            no microphone, nothing typed
+#   tests/test_dictation_box_windows.py      the dictation helper's own word box: a real
+#                                            click-through window shows for a moment at the
+#                                            bottom of the screen, never takes the focus (a
+#                                            test window holds it); nothing typed
 #   tests/test_pill_takeover.py              the pill takeover's judging on Windows: the control
 #                                            channel is a named pipe there (its WSL-driven
 #                                            window tests skip: no wslpath)
@@ -105,7 +109,8 @@ for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
          test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py \
-         test_powershell_env.py test_dictation_windows.py test_dictation_endpoint_windows.py; do
+         test_powershell_env.py test_dictation_windows.py test_dictation_endpoint_windows.py \
+         test_dictation_box_windows.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done

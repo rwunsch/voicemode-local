@@ -687,16 +687,70 @@ def test_a_pill_that_cannot_start_is_logged_without_words_and_dictation_goes_on(
     assert "OSError" in caplog.text
 
 
+class FakeBox:
+    """dictation_box_windows.Box's interface: update(view), close()."""
+
+    def __init__(self):
+        self.views = []
+        self.closed = threading.Event()
+
+    def update(self, view):
+        self.views.append(dict(view))
+
+    def close(self):
+        self.closed.set()
+
+
 @posix
-def test_the_helper_shows_the_pill_at_each_press(base, monkeypatch):
+def test_the_helper_draws_its_own_box_and_never_starts_the_pill(base, monkeypatch):
+    """Dictation standalone Task 5: the box is the helper's own; a press starts no pill."""
     fake = FakeAutostart()
     monkeypatch.setattr(dictation, "_pill_autostart", lambda: fake)
-    with Helper(base) as h:                                     # a real Dictation (recognise=None)
-        _wait(h.keys.looping.is_set, "the loop")
-        h.keys.handlers[0]()                                    # press
-        h.keys.handlers[1]()                                    # release
-        _wait(lambda: fake.calls, "the pill start")
-    assert fake.calls[0] == base / "pill"
+    box = FakeBox()
+    stop = threading.Event()
+    ready = threading.Event()
+    keys = FakeKeys()
+    t = threading.Thread(target=lambda: dictation.run(
+        keys, base=base, mic=_no_mic, recognise=None, voice_state=lambda: "free", stop=stop,
+        ready=ready.set, box=box), daemon=True)
+    t.start()
+    assert ready.wait(WAIT)
+    _wait(keys.looping.is_set, "the loop")
+    keys.handlers[0]()                                          # press: no speech server here
+    keys.handlers[1]()                                          # release
+    _wait(lambda: any(v["show"] for v in box.views), "the box")
+    assert {"show": True, "title": dictation.NO_LOCAL_STT, "text": ""} in box.views
+    _wait(lambda: box.views[-1]["show"] is False, "the box to hide after the problem")
+    stop.set()
+    t.join(WAIT)
+    assert box.closed.is_set()                                  # the box goes with the helper
+    time.sleep(0.1)
+    assert fake.calls == []
+
+
+@posix
+def test_a_helper_that_finds_another_running_makes_no_box(base, monkeypatch):
+    made = []
+    monkeypatch.setattr(dictation, "_own_box", lambda: made.append(1) or FakeBox())
+    monkeypatch.setattr(dictation.dictation_client, "status", lambda b: {"state": "idle"})
+    assert dictation.run(FakeKeys(), base=base, mic=_no_mic, recognise=None,
+                         voice_state=lambda: "free", stop=threading.Event()) == 0
+    assert made == []
+
+
+def test_no_box_off_windows_and_a_box_that_cannot_open_is_logged_by_name(monkeypatch, caplog):
+    monkeypatch.setattr(dictation.sys, "platform", "linux")
+    assert dictation._own_box() is None
+    monkeypatch.setattr(dictation.sys, "platform", "win32")
+
+    class Broken:
+        class Box:
+            def __init__(self):
+                raise OSError("no desktop")
+    monkeypatch.setattr(dictation, "_box_module", lambda: Broken)
+    caplog.set_level(logging.WARNING, logger="voice_mode.dictation")
+    assert dictation._own_box() is None
+    assert "box_failed OSError" in caplog.text
 
 
 @posix

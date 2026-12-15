@@ -8,7 +8,7 @@ same class serves Windows now and the Mac later, and the tests drive it with fak
 - ``recognise(audio) -> str``: the local speech server, or None when there is none.
 - ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)``.
 - ``voice_state() -> "free" | "listening" | "muted"``.
-- ``show()``: brings up the Pill. Its errors are logged by name only.
+- ``show()``: called at each press, before anything else. Its errors are logged by name only.
 - ``clock()``: monotonic seconds; ``sleep(s)``: the wait between polls.
 
 ``press()`` returns at once; the turn runs on its own thread. ``release()`` only signals.
@@ -24,6 +24,10 @@ one falls back to the default and says why in the status message) and runs the s
 until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
 Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
 default ctrl+space; Task 7), which the helper then does not register at all. One helper per install: a second one that finds the endpoint answering exits.
+
+The words show in the helper's own box (dictation standalone, Task 5): on Windows
+dictation_box_windows.Box, a plain Win32 window that never takes the focus, fed
+view(status) at each press and each status change. A press no longer starts the pill.
 
 Voice in another home (dictation standalone, Task 2): with VOICEMODE_DICTATE_VOICE_HOME set (the
 WSL voice's base folder, seen from Windows), the voice state and the talk key are also read
@@ -1178,9 +1182,32 @@ def _pill_autostart():
     return pill_autostart
 
 
+def _box_module():
+    """dictation_box_windows, beside this module (voice_mode) or in patches/."""
+    try:
+        from . import dictation_box_windows
+    except ImportError:
+        import dictation_box_windows
+    return dictation_box_windows
+
+
+def _own_box():
+    """The helper's own word box (dictation standalone, Task 5): on Windows a Box, else None.
+    A box that cannot open is logged by its kind; dictation goes on without it."""
+    if sys.platform != "win32":
+        return None
+    try:
+        return _box_module().Box()
+    except Exception as exc:  # noqa: BLE001 - the words are typed anyway
+        log.warning("dictation: box_failed %s", type(exc).__name__)
+        return None
+
+
 def pill_shower(base):
-    """Dictation's show() (Task 6): at each press, bring the pill window up for the words, on its
-    own thread so the turn never waits for a window. A closed (quit) pill stays closed: the window
+    """Not used since dictation standalone Task 5 (the helper draws its own box; the pill's
+    dictation view stays in the code, not wired). Was dictation's show() (Task 6): at each
+    press, bring the pill window up for the words, on its own thread so the turn never waits
+    for a window. A closed (quit) pill stays closed: the window
     then shows only the box. pill_autostart.start_for_dictation decides; a failure is logged by
     its kind only and dictation goes on without the pill."""
     pill = Path(base) / "pill"
@@ -1203,9 +1230,13 @@ _DEFAULT = object()
 
 
 def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop=None, ready=None,
-        dictation=None) -> int:
+        dictation=None, box=_DEFAULT) -> int:
     """The helper until `stop` is set. `keys` has dictation_windows' interface: register(hk) ->
     "" or the reason, loop(on_press, on_release) on the registering thread, stop(), Keyboard.
+    `box` has dictation_box_windows.Box's interface (update(view), close()); by default the
+    helper's own box on Windows and none elsewhere. Each status change and each press update it
+    with dictation_box_windows.view(status); it is made once the endpoint is ours and closed
+    when the helper stops. A `dictation` given here is not wired to the box.
     Returns 0, also when another helper already serves this install (it exits before
     registering anything); 1 when the endpoint cannot be created at all."""
     st = _st()
@@ -1222,9 +1253,21 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         recognise = recogniser()
     if recognise is None:
         log.warning("dictation: no_local_stt")
+    boxes = []   # the box once made; on_change runs under the Dictation's lock: update is quick
+
+    def to_box(status) -> None:
+        if boxes:
+            boxes[0].update(_box_module().view(status))
+
+    made = []
     if dictation is None:
+
+        def show() -> None:
+            if made:
+                to_box(made[0].status())
         dictation = Dictation(mic or sounddevice_mic(), recognise, keys.Keyboard(),
-                              voice_state or voice_state_reader(), show=pill_shower(base))
+                              voice_state or voice_state_reader(), show=show, on_change=to_box)
+        made.append(dictation)
     view = _View(dictation, label, key_problem)
     endpoint = Endpoint(dictation_client.socket_path(base), view.answer)
     try:
@@ -1235,6 +1278,10 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
     except OSError as exc:
         log.error("dictation: endpoint_failed %s", type(exc).__name__)
         return 1
+    if box is _DEFAULT:   # a dictation given by the caller is not wired to a box
+        box = _own_box() if made else None
+    if box is not None:
+        boxes.append(box)
     stop = stop if stop is not None else threading.Event()
     idle_check = getattr(recognise, "idle_check", None)
 
@@ -1283,6 +1330,11 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         except Exception as exc:  # noqa: BLE001 - shutting down
             log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
         endpoint.close()
+        if box is not None:
+            try:
+                box.close()
+            except Exception as exc:  # noqa: BLE001 - shutting down
+                log.warning("dictation: box_close_failed %s", type(exc).__name__)
         # Last: the release can wait NATIVE_STOP_WAIT_S twice; the shortcut and the endpoint
         # are free by then.
         close_speech = getattr(recognise, "close", None)
