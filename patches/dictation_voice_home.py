@@ -119,10 +119,22 @@ def home_setting(home, name):
     return home_setting_read(home, name)[0]
 
 
+_ENV_READS = {}                  # str(home) -> the done event of its last voicemode.env read
+_ENV_READS_LOCK = threading.Lock()
+
+
 def home_setting_read(home, name):
     """(value, timed_out): home_setting's value, and whether the read was given up as too slow
-    (the home may still hold the setting: the caller can read again later)."""
+    (the home may still hold the setting: the caller can read again later). One read per home
+    in flight: while an earlier one still hangs (a stuck \\\\wsl.localhost share), none is started
+    and the answer is (None, True) at once, so repeated calls never pile up threads."""
+    key = str(home)
     box, done = {}, threading.Event()
+    with _ENV_READS_LOCK:
+        busy = _ENV_READS.get(key)
+        if busy is not None and not busy.is_set():
+            return None, True
+        _ENV_READS[key] = done
 
     def run():
         try:
@@ -131,7 +143,12 @@ def home_setting_read(home, name):
             log.warning("dictation: voice_home_env_failed %s", type(exc).__name__)
         finally:
             done.set()
-    threading.Thread(target=run, name=THREAD_NAME + "-env", daemon=True).start()
+    try:
+        threading.Thread(target=run, name=THREAD_NAME + "-env", daemon=True).start()
+    except RuntimeError as exc:
+        log.warning("dictation: voice_home_thread_failed %s", type(exc).__name__)
+        done.set()
+        return None, True
     if not done.wait(HOME_ENV_TIMEOUT_S):
         log.warning("dictation: voice_home_env_timeout")
         return None, True

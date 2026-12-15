@@ -544,6 +544,57 @@ def test_a_home_talk_key_read_again_without_a_clash_stops_reading(base, monkeypa
         assert not h.keys.stopped.is_set()
 
 
+def _env_threads():
+    return sum(t.name == "dictation-voice-home-env" for t in threading.enumerate())
+
+
+def test_a_hung_home_env_read_is_not_started_again(tmp_path, monkeypatch):
+    """Review of Task 6 (Important): one read of a home's voicemode.env in flight at a time; a
+    hung \\\\wsl.localhost share must not leak a thread per call."""
+    import dictation_voice_home as vh
+    home = tmp_path / "hung"
+    gate = threading.Event()
+    calls = []
+    monkeypatch.setattr(vh, "HOME_ENV_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(vh, "_read_home_env", lambda h: calls.append(1) or gate.wait(WAIT) and {})
+    before = _env_threads()
+    try:
+        for _ in range(5):
+            began = time.monotonic()
+            assert vh.home_setting_read(home, "VOICEMODE_PTT_KEY") == (None, True)
+            assert time.monotonic() - began < 0.3
+        assert len(calls) == 1
+        assert _env_threads() - before == 1
+    finally:
+        gate.set()
+    _wait(lambda: _env_threads() == before, "the read to end")
+    assert vh.home_setting_read(home, "VOICEMODE_PTT_KEY") == (None, False)   # free again: read
+    assert len(calls) == 2
+
+
+@posix
+def test_a_home_that_never_answers_keeps_at_most_one_reader_over_many_rechecks(base, monkeypatch):
+    import dictation_voice_home as vh
+    home = base / "wsl-home"
+    (home / "pill").mkdir(parents=True)
+    monkeypatch.setenv(vh.HOME_SETTING, str(home))
+    monkeypatch.setattr(vh, "HOME_ENV_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(dictation, "TALK_RECHECK_S", 0.05)
+    gate = threading.Event()
+    calls = []
+    monkeypatch.setattr(vh, "_read_home_env", lambda h: calls.append(1) or gate.wait(WAIT) and {})
+    before = _env_threads()
+    try:
+        with Helper(base) as h:
+            _wait(h.keys.looping.is_set, "the loop")
+            time.sleep(0.6)                                     # about 10 recheck periods
+            assert _env_threads() - before <= 1
+            assert len(calls) == 1
+            assert dictation_client.status(base)["state"] == "idle"
+    finally:
+        gate.set()
+
+
 # -- the wiring --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("status,paused,want", [
