@@ -141,6 +141,9 @@ Every operation returns `Result(code, detail, data)` objects instead of raising.
 | `nvidia_smi_failed` | GPU check: `nvidia-smi` could not run, exited non-zero or answered an unreadable line. |
 | `nvidia_smi_timeout` | GPU check: `nvidia-smi` did not answer in 5 s. |
 | `ok` | GPU check: an NVIDIA GPU with a new enough driver is usable (data: `gpu`, `driver`); `gpu.summary()` says `available`. |
+| `outside_refused` | Windows: `host.create_outside` could not start the process through Windows' process service. |
+| `outside_started` | Windows: `host.create_outside` started the process outside every job (data: `pid`). |
+| `outside_timed_out` | Windows: PowerShell took longer than the timeout; the process may have started anyway. |
 | `override_port_taken` | The port override asked for a port that is taken; another port was used (data: `port`, `chosen`). |
 | `owner_other` | Another process answers on the service's port. |
 | `owner_unknown` | The port answered but no listener could be found to prove it is ours. |

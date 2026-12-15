@@ -533,6 +533,23 @@ def start_host(profile: HostProfile) -> Result:
         failed = _user_only(profile_file)
         if failed is not None:
             notes.append(failed)
+    created = create_outside(words, folder, "the host")
+    if created.code == "outside_timed_out":
+        late = _found_late(profile, profile_file, words, created.data["error"])
+        return Result(late.code, late.detail, {**late.data, "results": notes})
+    if created.code != "outside_started":
+        return Result("host_start_refused", created.detail, created.data)
+    pid = created.data["pid"]
+    return Result("host_started", f"host {pid}", {"pid": pid, "command": words, "results": notes})
+
+
+def create_outside(words: list, folder: str, what: str = "the process",
+                   timeout: float = HOST_START_TIMEOUT) -> Result:
+    """Windows: start `words` through Windows' process service (Win32_Process.Create), hidden, in
+    `folder`, so it belongs to no job and outlives whoever asked (the host; the dictation helper's
+    `dictate run`). Words holding a quotation mark or a line break are the caller's to refuse.
+    Result("outside_started", data pid); "outside_timed_out" (data error: PowerShell took longer
+    than timeout, Windows may have started it anyway); "outside_refused" otherwise."""
     line = _single_quoted(" ".join(_quote(word) for word in words))
     script = ("$s = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}; "
               "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments "
@@ -545,19 +562,17 @@ def start_host(profile: HostProfile) -> Result:
         done = subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", script],
                               cwd=folder, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                               env=powershell_env(windows=True),
-                              check=False, timeout=HOST_START_TIMEOUT, **background_options())
+                              check=False, timeout=timeout, **background_options())
     except subprocess.TimeoutExpired as error:
-        late = _found_late(profile, profile_file, words, error)
-        return Result(late.code, late.detail, {**late.data, "results": notes})
+        return Result("outside_timed_out", f"PowerShell timed out ({error})", {"error": error, "command": words})
     except (OSError, subprocess.SubprocessError) as error:
-        return Result("host_start_refused", f"{powershell}: {error}", {"command": words})
+        return Result("outside_refused", f"{powershell}: {error}", {"command": words})
     out, err = (done.stdout or "").strip(), (done.stderr or "").strip()
     match = re.fullmatch(r"0 (\d+)", out)
     if not match:
-        return Result("host_start_refused", f"Windows did not start the host: {out} {err[:300]}".strip(),
+        return Result("outside_refused", f"Windows did not start {what}: {out} {err[:300]}".strip(),
                       {"command": words, "returncode": done.returncode, "stdout": out, "stderr": err[:300]})
-    pid = int(match.group(1))
-    return Result("host_started", f"host {pid}", {"pid": pid, "command": words, "results": notes})
+    return Result("outside_started", f"process {match.group(1)}", {"pid": int(match.group(1)), "command": words})
 
 
 def _user_only(path: Path) -> Result | None:

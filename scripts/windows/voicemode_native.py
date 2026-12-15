@@ -26,15 +26,23 @@ Commands
   watch   internal (POSIX): stops the services once no connector is left, then exits
   host    internal (Windows): `host <profile file>`, the voice host vml_supervisor starts
           outside every chat; it owns the services and helpers until no connector is left
-  barge on|off|status, pill on|off|status, ptt on|off|status, dictate on|off|status
+  barge on|off|status, pill on|off|status, ptt on|off|status
           the native switch: writes VOICEMODE_VOICE_BARGE / VOICEMODE_PILL /
-          VOICEMODE_PTT_ENABLED / VOICEMODE_DICTATE to voicemode.env and, while a connector
-          runs, starts or stops the trigger, the pill window or the push-to-talk listener at once
-  dictate run
+          VOICEMODE_PTT_ENABLED to voicemode.env and, while a connector runs, starts or stops
+          the trigger, the pill window or the push-to-talk listener at once
+  dictate on|off|status
+          dictation on its own, whether or not voice runs. on: VOICEMODE_DICTATE=on, the sign-in
+          entry voicemode-dictation.cmd in the Startup folder (VOICEMODE_STARTUP_DIR replaces it),
+          VOICEMODE_DICTATE_VOICE_HOME once when WSL holds a ~/.voicemode, and the helper started
+          now (dictate run, outside every job) unless one answers already. off: VOICEMODE_DICTATE=off,
+          the entry removed, the running helper stopped (only a process whose command line holds
+          voice_mode.dictation). status: on/off, entry, helper, speech server, voice home
+  dictate run [--root <root>]
           the dictation helper on its own (dictation standalone): the active runtime's
           pythonw.exe -m voice_mode.dictation --log <root>\\run\\dictation.log, until it ends; exits
           with its code. No voice host, no lease (its native speech server, `serve --stt-only`,
-          leases for itself), no pill; settings only through the environment
+          leases for itself), no pill; settings only through the environment. Its helper's pid
+          is in <root>\\run\\dictation-helpers\\<pid>.json while it runs
   info    internal: one JSON line for install.ps1 (root, runtime, a stable Python for the
           MCP entry); starts nothing
 
@@ -155,6 +163,12 @@ BARGE_COMMAND_SETTING = "VOICEMODE_BARGE_CONTROL_COMMAND"
 DICTATE_STT_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
 DICTATION_LOG = "dictation.log"   # in <root>\run: the standalone helper's own log (dictate run)
+DICTATION_RECORDS = "dictation-helpers"   # in <root>\run: <pid>.json per helper dictate run started
+DICTATION_MARKER = "voice_mode.dictation"  # a helper's command line holds this (procs.owned)
+DICTATION_ENTRY = "voicemode-dictation.cmd"   # the sign-in entry, in the Startup folder
+STARTUP_DIR_SETTING = "VOICEMODE_STARTUP_DIR"  # environment only: another Startup folder (tests)
+VOICE_HOME_SETTING = "VOICEMODE_DICTATE_VOICE_HOME"
+WSL_TIMEOUT = 10   # seconds `wsl.exe ... wslpath` may take at dictate on (never at a press)
 # status: one line per optional helper, in this order, each running, off, or not running and why.
 STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice",
                  "dictation": "Dictation"}
@@ -827,13 +841,20 @@ def dictate_run(root):
     except (OSError, ValueError) as error:
         _dictate_say(root, f"voicemode-local: dictation did not start: {type(error).__name__}.")
         return 1
+    record = root / "run" / DICTATION_RECORDS / f"{child.pid}.json"
     try:
+        # dictate off and dictate status find the helper by this record, checked with procs.owned.
+        with contextlib.suppress(OSError):
+            atomic_write(record, json.dumps({"pid": child.pid, "marker": DICTATION_MARKER}).encode("utf-8"))
         return child.wait()
     except KeyboardInterrupt:
         child.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(STOP_TIMEOUT)
         return 130
+    finally:
+        with contextlib.suppress(OSError):
+            record.unlink(missing_ok=True)
 
 
 def configured_runtime(root, expected):
@@ -1526,32 +1547,315 @@ def switch(root, kind, action):
     value = "auto" if action == "auto" else ("true" if on else "false")
     if kind == "dictation":
         value = "on" if on else "off"   # VOICEMODE_DICTATE=on|off
+    if kind == "dictation":
+        # The helper runs on its own (dictation standalone Tasks 6, 7), never under the voice host.
+        return dictate_on(root) if on else dictate_off(root)
     if on and kind == "barge":
         runtime, _ = configured_runtime(root, manifest()[1])
         if not silero_present(runtime):
             raise VoiceError(f"The Silero model that interrupt by voice needs is missing from {runtime}.",
                              setup_step())
-    path = resolver().env_file()
-    write_setting(path, name, value)
+    path = _write_switch(kind, action, name, value)
     if on and kind == "barge":
         expose_barge_tool(path)
-    print(f"{SWITCH_TITLES[kind]} is {action}: {name}={value} in {path}.")
-    current = env_override(name, value)
-    if current is not None:
-        print(f"Note: {name}={current} is set in the environment, which wins over voicemode.env: "
-              f"a voice connector started with it still treats this as {current}. Remove it there "
-              "to make this stick.")
-    if kind == "dictation":
-        # The helper runs on its own (dictation standalone Task 6), never under the voice host.
-        print(f"The dictation helper runs on its own: {dictate_run_line()}" if on else
-              "A dictation helper that runs now keeps running until it is ended.")
-        return 0
     if not can_inspect():
         print("Nothing is running here to change: voicemode-local is not set up natively.")
         return 0
     if kind in profile_values.MODE_SETTINGS:
         return _switch_helper(root, kind, profile_values.mode_of(kind, value))
     return _switch_pill(root, kind, on, name, value)
+
+
+def _write_switch(kind, action, name, value):
+    """name=value in voicemode.env, said, with a note when the environment holds another value."""
+    path = resolver().env_file()
+    write_setting(path, name, value)
+    print(f"{SWITCH_TITLES[kind]} is {action}: {name}={value} in {path}.")
+    current = env_override(name, value)
+    if current is not None:
+        print(f"Note: {name}={current} is set in the environment, which wins over voicemode.env: "
+              f"a voice connector started with it still treats this as {current}. Remove it there "
+              "to make this stick.")
+    return path
+
+
+# -- dictation on its own: the sign-in entry and the switch (dictation standalone Task 7) ----------
+
+def startup_dir(folder=None):
+    """The folder the sign-in entry goes in: `folder`, else VOICEMODE_STARTUP_DIR (environment
+    only), else Windows' Startup folder (CSIDL_STARTUP, as pill-windows.ps1's
+    [Environment]::GetFolderPath("Startup")). Elsewhere there is none: VoiceError."""
+    if folder is not None:
+        return Path(folder)
+    override = os.environ.get(STARTUP_DIR_SETTING, "").strip()
+    if override:
+        return Path(override)
+    if WINDOWS:
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 7, None, 0, buffer) == 0 and buffer.value:  # CSIDL_STARTUP
+            return Path(buffer.value)
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+    raise VoiceError("There is no Startup folder here: the dictation sign-in entry is for Windows.")
+
+
+def protect_cmd_line(line):
+    """A line for a .cmd file, as pill-windows.ps1's Protect-CmdLine: every % doubled (cmd reads %%
+    in a batch file as %), and & | < > ^ escaped with ^ outside quotes."""
+    out, quoted = [], False
+    for ch in line:
+        if ch == '"':
+            quoted = not quoted
+        elif ch == "%":
+            out.append("%")
+        elif not quoted and ch in "&|<>^":
+            out.append("^")
+        out.append(ch)
+    return "".join(out)
+
+
+def dictation_python(root):
+    """The Python the sign-in entry and dictate on start `dictate run` with: the install's stable
+    Python (stable_python, which outlives runtime rebuilds), its pythonw.exe on Windows (no
+    console window). VoiceError naming setup when it is not there."""
+    stable = stable_python(Path(root))
+    python = None if stable is None else stable.with_name("pythonw.exe") if WINDOWS else stable
+    if python is None or not python.is_file():
+        raise VoiceError(f"Dictation needs the native setup: no stable Python in {Path(root) / 'python'}.",
+                         setup_step())
+    return python
+
+
+def dictation_run_words(root):
+    """`dictate run` for this install: the stable pythonw.exe, this script, and the root (the sign-in
+    entry and Windows' process service pass no environment of ours)."""
+    flag = ["--allow-root-outside-profile"] if ALLOW_OUTSIDE else []
+    return [str(dictation_python(root)), str(SCRIPT), "dictate", "run", "--root", str(root), *flag]
+
+
+def dictation_entry_text(root):
+    """The sign-in entry, in the pill's format (pill-windows.ps1 -InstallAutostart): chcp 65001 first,
+    so every later line is read as UTF-8 and any path survives, then `start "" /min` of dictate run."""
+    words = " ".join(f'"{w}"' if not w.startswith("-") and w not in ("dictate", "run") else w
+                     for w in dictation_run_words(root))
+    return "@chcp 65001>nul\r\n" + protect_cmd_line(f'@start "" /min {words}') + "\r\n"
+
+
+def write_dictation_entry(root, folder=None):
+    """voicemode-dictation.cmd in the Startup folder: UTF-8 without a BOM (a BOM would make cmd run
+    it as part of the first command). Its path."""
+    entry = startup_dir(folder) / DICTATION_ENTRY
+    atomic_write(entry, dictation_entry_text(root).encode("utf-8"))
+    return entry
+
+
+def wsl_windows_home(run=None, exe=None):
+    """The WSL user's home as Windows sees it (\\\\wsl.localhost\\<distro>\\home\\<user>), the way the
+    push-to-talk listener finds it (Get-WslHome): `wsl.exe -e sh -c 'wslpath -w "$HOME"'`, bounded
+    by WSL_TIMEOUT. None without WSL, off Windows, on any failure or an answer that is no UNC path.
+    Asked at dictate on only, never at a press."""
+    if exe is None:
+        if not WINDOWS:
+            return None
+        system_root = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT") or r"C:\Windows"
+        exe = Path(system_root) / "System32" / "wsl.exe"
+    if not Path(exe).is_file():
+        return None
+    try:
+        done = (run or subprocess.run)([str(exe), "-e", "sh", "-c", 'wslpath -w "$HOME"'],
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                       encoding="utf-8", errors="replace", check=False,
+                                       timeout=WSL_TIMEOUT, **procs.background_options())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    found = (done.stdout or "").strip()
+    return found if done.returncode == 0 and found.startswith("\\\\") else None
+
+
+def _voice_home_value():
+    raw = (setting(VOICE_HOME_SETTING, "") or "").strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+        raw = raw[1:-1].strip()
+    return raw
+
+
+def fill_voice_home():
+    """VOICEMODE_DICTATE_VOICE_HOME, once: when unset (environment and voicemode.env) and WSL's home
+    holds a .voicemode folder, that folder is written to voicemode.env. Never overwritten. Said."""
+    current = _voice_home_value()
+    if current:
+        print(f"Voice home: {current} (already set).")
+        return
+    found = wsl_windows_home()
+    home = Path(found) / ".voicemode" if found else None
+    try:
+        usable = home is not None and home.is_dir()
+    except OSError:
+        usable = False
+    if not usable:
+        print("Voice home: none (no WSL voice found): dictation reads the voice state here only.")
+        return
+    path = resolver().env_file()
+    write_setting(path, VOICE_HOME_SETTING, str(home))
+    print(f"Voice home: {home} ({VOICE_HOME_SETTING} in {path}).")
+
+
+def _dictation_client():
+    spec = importlib.util.spec_from_file_location("vml_dictation_client", PATCHES / "dictation_client.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def dictation_status():
+    """The running helper's status endpoint answer (dictation_client.status), {} when none answers."""
+    try:
+        return _dictation_client().status() or {}
+    except Exception:  # noqa: BLE001 - no answer is no helper
+        return {}
+
+
+def dictation_speech():
+    """The speech server the helper would use now: its own choice (patches/dictation.py candidates
+    and pick, loopback only, at most about 0.5 s), else None; "unknown (<error type>)" when that
+    cannot be worked out here."""
+    try:
+        if str(PATCHES) not in sys.path:
+            sys.path.append(str(PATCHES))
+        import dictation as helper  # noqa: PLC0415 - numpy: only for dictate status
+
+        def read(name, default=None):
+            return resolver().setting(name, default)
+        home = helper.dictation_voice_home.voice_home(read)
+        return helper.pick(helper.candidates(read, home), helper.http_probe, cache={})
+    except Exception as error:  # noqa: BLE001 - status never fails over this
+        return f"unknown ({type(error).__name__})"
+
+
+def start_dictation_helper(root):
+    """`dictate run` now, detached and outside every job: on Windows through Windows' process
+    service (vml_supervisor.host.create_outside), as the voice host; elsewhere procs.detach. Its pid;
+    VoiceError when it was not started."""
+    words = dictation_run_words(root)
+    if any(c in word for word in words for c in '"\r\n'):
+        raise VoiceError(f"A path holds a quotation mark or a line break: {words}; dictation was not started.")
+    if WINDOWS:
+        result = sv_host.create_outside(words, str(root), "the dictation helper")
+        if result.code == "outside_timed_out":
+            raise VoiceError("Windows took too long to start the dictation helper; it may run anyway.",
+                             f'See: "{sys.executable}" "{SCRIPT}" dictate status')
+    else:
+        (Path(root) / "run").mkdir(parents=True, exist_ok=True)
+        result = procs.detach(words, root, Path(root) / "run" / DICTATION_LOG)
+    pid = result.data.get("pid")
+    if not isinstance(pid, int):
+        raise VoiceError(f"The dictation helper did not start ({result.code}: {result.detail}).",
+                         f"See {Path(root) / 'run' / DICTATION_LOG}.")
+    return pid
+
+
+def dictation_helpers(root):
+    """[(pid, record file or None)] of the dictation helpers this install started that still run,
+    checked with procs.owned (a pid now used by another program is not one): those `dictate run`
+    recorded, and one an older voice host recorded in state.json (before dictation standalone)."""
+    found = []
+    folder = Path(root) / "run" / DICTATION_RECORDS
+    with contextlib.suppress(OSError):
+        for record in sorted(folder.glob("*.json")):
+            entry = read_json(record)
+            if isinstance(entry, dict) and entry.get("marker") == DICTATION_MARKER and procs.owned(entry):
+                found.append((entry["pid"], record))
+    entry = (read_json(Path(root) / "run" / "state.json", {}) or {}).get("dictation")
+    if isinstance(entry, dict) and DICTATION_MARKER in str(entry.get("marker", "")) and procs.owned(entry):
+        found.append((entry["pid"], None))
+    return found
+
+
+def dictate_on(root):
+    """dictate on: VOICEMODE_DICTATE=on, the sign-in entry, the voice home once, and the helper now
+    unless one answers already (the endpoint keeps a second one out anyway)."""
+    root = Path(root)
+    dictation_python(root)          # nothing is written without the setup
+    folder = startup_dir()
+    _write_switch("dictation", "on", SWITCHES["dictation"], "on")
+    entry = write_dictation_entry(root, folder)
+    print(f"Sign-in entry: {entry}.")
+    fill_voice_home()
+    if dictation_status():
+        print("The dictation helper is already running.")
+        return 0
+    print(f"The dictation helper started (process {start_dictation_helper(root)}).")
+    return 0
+
+
+def dictate_off(root):
+    """dictate off: VOICEMODE_DICTATE=off, the sign-in entry removed, the running helper stopped:
+    only a process whose command line still holds voice_mode.dictation (procs.owned)."""
+    root = Path(root)
+    _write_switch("dictation", "off", SWITCHES["dictation"], "off")
+    try:
+        entry = startup_dir() / DICTATION_ENTRY
+    except VoiceError:
+        entry = None
+    if entry is not None and entry.exists():
+        entry.unlink()
+        print(f"Removed the sign-in entry {entry}.")
+    else:
+        print("No sign-in entry to remove.")
+    if not can_inspect():
+        print("A running dictation helper cannot be looked for from this Python: it ends at sign-out.")
+        return 0
+    stopped, failed = 0, {}
+    for pid, record in dictation_helpers(root):
+        problem = procs.kill_tree(pid, STOP_TIMEOUT)
+        if problem is not None:
+            failed[str(pid)] = f"process {pid}: {problem.detail}"
+            continue
+        stopped += 1
+        print(f"Stopped the dictation helper (process {pid}).")
+        if record is None:
+            run_dir = root / "run"
+            with sv_state.service_lock(run_dir):
+                state = read_json(run_dir / "state.json", {}) or {}
+                if state.pop("dictation", None) is not None:
+                    sv_state.atomic_json(run_dir / "state.json", state)
+    with contextlib.suppress(OSError):
+        for record in (root / "run" / DICTATION_RECORDS).glob("*.json"):
+            if record.stem not in failed:    # stopped, gone, or a pid another program has now
+                record.unlink(missing_ok=True)
+    if failed:
+        raise VoiceError(f"The dictation helper would not stop ({'; '.join(failed.values())}).")
+    if not stopped:
+        print("A dictation helper still answers that this install did not start: it ends at sign-out."
+              if dictation_status() else "No dictation helper was running.")
+    return 0
+
+
+def dictate_status(root):
+    """dictate status, after the on/off line: the sign-in entry, the helper (running with its pid,
+    and its problem or note from the status endpoint), the speech server it would use, the voice home."""
+    try:
+        entry = startup_dir() / DICTATION_ENTRY
+        print(f"sign-in entry: yes ({entry})" if entry.exists() else "sign-in entry: no")
+    except VoiceError:
+        print("sign-in entry: no (no Startup folder here)")
+    helpers = dictation_helpers(root) if can_inspect() else []
+    answer = dictation_status()
+    if helpers:
+        print(f"helper: running (process {', '.join(str(pid) for pid, _ in helpers)})")
+    else:
+        print("helper: running" if answer else "helper: not running")
+    message = str(answer.get("message") or "").strip()
+    if message:
+        print(f"helper problem: {message}" if answer.get("lasting") else f"helper note: {message}")
+    speech = dictation_speech()
+    print(f"speech server: {speech}" if speech else
+          "speech server: none answers (the native one starts at the first press)")
+    print(f"voice home: {_voice_home_value() or 'none'}")
+    return 0
 
 
 def _switch_helper(root, kind, mode):
@@ -1643,17 +1947,11 @@ def switch_status(root, kind):
     print(line)
     noun = SWITCH_NOUNS[kind]
     if kind == "dictation":
-        print(f"{noun}: runs on its own, not with the voice connector: {dictate_run_line()}")
-        return 0
+        return dictate_status(root)
     entry = (read_json(root / "run" / "state.json", {}) or {}).get(kind)
     running = can_inspect() and procs.owned(entry)
     print(f"{noun}: running (process {entry['pid']})" if running else f"{noun}: not running")
     return 0
-
-
-def dictate_run_line():
-    """How the standalone dictation helper is started by hand."""
-    return f'"{sys.executable}" "{SCRIPT}" dictate run'
 
 
 def barge_cannot_run():
@@ -1880,7 +2178,7 @@ def helper_status_lines(root, state, running):
             lines.append(f"{title}: off.")
             continue
         if kind == "dictation":
-            lines.append(f"{title}: on; it runs on its own (dictate run), not with the voice connector.")
+            lines.append(f"{title}: on; it runs on its own, not with the voice connector (see dictate status).")
             continue
         entry = running.get(kind)
         if entry is not None:
@@ -2047,6 +2345,8 @@ def main(argv=None):
                         help="setup: write VOICEMODE_NATIVE_PIPER=false to voicemode.env and set up without Piper")
     parser.add_argument("--stt-only", action="store_true",
                         help="serve: lease speech recognition alone (the dictation helper)")
+    parser.add_argument("--root", help="dictate run: the install folder (the sign-in entry passes it; "
+                                       "else VOICEMODE_NATIVE_ROOT or the default)")
     args = parser.parse_args(argv)
     if (args.command in SWITCH_COMMANDS) != (args.action is not None):
         parser.error("on, off or status goes with barge, pill, ptt and dictate only, and they need one")
@@ -2058,6 +2358,12 @@ def main(argv=None):
         parser.error("--no-piper goes with setup only")
     if args.stt_only and args.command != "serve":
         parser.error("--stt-only goes with serve only")
+    if args.root is not None and (args.command, args.action) != ("dictate", "run"):
+        parser.error("--root goes with dictate run only")
+    if args.root is not None:
+        # Checked like any root (native_root): Windows' process service and the sign-in entry
+        # start dictate run with none of our environment.
+        os.environ["VOICEMODE_NATIVE_ROOT"] = args.root
     global ALLOW_OUTSIDE
     ALLOW_OUTSIDE = args.allow_root_outside_profile
     try:
