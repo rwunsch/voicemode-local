@@ -13,7 +13,13 @@ SILENT_PEAK = 600     # a peak below this (int16) is silence
 PREVIEW_STEP_S = 0.5  # a new live-words request at most this often
 PREVIEW_SLOW_S = 3.0  # a live-words request slower than this turns them off
 
-_ZWJ = "‍"  # joins emoji sequences, so it stays although it is a format character
+# Format characters (Cf) that carry meaning stay: ZWJ joins emoji sequences, ZWNJ is needed in
+# Persian and Indic text, LRM/RLM fix the direction of mixed text, the soft hyphen marks where a
+# word may break, and tag characters (U+E0020-E007F) make subdivision flags such as Scotland's.
+# Variation selectors are Mn, not Cf, and stay anyway. Other Cf (zero-width space, BOM, bidi
+# embeddings and overrides) is dropped.
+_KEEP_FORMAT = frozenset("\u200d\u200c\u200e\u200f\u00ad") | frozenset(
+    chr(c) for c in range(0xE0020, 0xE0080))
 _SPACE_CONTROLS = "\n\r\t\v\f\x85"
 
 
@@ -62,7 +68,7 @@ def typed(text: str) -> str:
             if word:
                 words.append("".join(word))
                 word = []
-        elif cat in ("Cc", "Cf") and ch != _ZWJ:
+        elif cat == "Cc" or (cat == "Cf" and ch not in _KEEP_FORMAT):
             continue
         else:
             word.append(ch)

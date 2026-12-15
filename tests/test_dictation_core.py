@@ -102,6 +102,25 @@ def test_typed_drops_control_characters():
     assert typed("\x00") == ""
 
 
+def test_typed_keeps_format_characters_that_carry_meaning():
+    zwnj, lrm, rlm, shy = "\u200c", "\u200e", "\u200f", "\u00ad"
+    assert typed("می" + zwnj + "خواهم") == "می" + zwnj + "خواهم "   # Persian needs ZWNJ
+    assert typed("a" + lrm + "b" + rlm + "c") == "a" + lrm + "b" + rlm + "c "
+    assert typed("Silben" + shy + "trennung") == "Silben" + shy + "trennung "
+    # the flag of Scotland: black flag, tag letters g b s c t, cancel tag
+    scotland = "\U0001F3F4" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000E007F"
+    assert typed(scotland) == scotland + " "
+    heart = "\u2764\ufe0f"                                       # variation selector 16
+    assert typed(heart) == heart + " "
+    assert typed("\u845b\U000E0100") == "\u845b\U000E0100 "        # ideographic variation
+
+
+def test_typed_still_drops_other_format_and_control_characters():
+    assert typed("a\u200bb\ufeffc\u202ed\u2066e") == "abcde "     # ZWSP, BOM, bidi overrides
+    assert typed("a\x00b\x7fc\x9bd") == "abcd "
+    assert typed("a\u2028b\u2029c\x85d") == "a b c d "              # line breaks are spaces
+
+
 def test_typed_keeps_umlauts_and_emoji_and_zwj():
     assert typed("Grüße, schön") == "Grüße, schön "
     assert typed("ok 👍") == "ok 👍 "
