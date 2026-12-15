@@ -307,7 +307,18 @@ def test_paste_restores_the_saved_formats_after_the_wait_when_nothing_changed():
     assert api.clip[api.names[HISTORY]] == b"\0\0\0\0" and api.clip[api.names[CLOUD]] == b"\0\0\0\0"
     assert api.names[EXCLUDE] in api.clip
     assert not api.is_open
-    assert facts == {"insert": "paste", "restored": "yes", "lost_formats": 0}
+    assert facts["insert"] == "paste" and facts["restored"] == "yes" and facts["lost_formats"] == 0
+    assert facts["saved_bytes"] == len(OLD[CF_UNICODETEXT]) + len(OLD[0xC123])
+
+
+def test_paste_measures_how_long_saving_took_and_how_much_was_saved():
+    """Review I1: measure before capping; a big clipboard is read in full at every dictation."""
+    api = FakeApi(clip={CF_UNICODETEXT: b"ab\0\0", 0xC123: b"x" * 1000})
+    times = iter([10.0, 10.25])
+    facts = dw.Keyboard(api, sleep=Sleeps(), clock=lambda: next(times)).type("w")
+    assert facts["save_s"] == pytest.approx(0.25)
+    assert facts["saved_bytes"] == 1004
+    assert facts["lost_formats"] == 0
 
 
 def test_paste_leaves_the_clipboard_alone_when_something_new_was_copied():

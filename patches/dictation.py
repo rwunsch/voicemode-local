@@ -458,7 +458,8 @@ class Dictation:
                 self._change(state="idle", text="", message="")
 
 
-INSERT_FACTS = {"insert": str, "restored": str, "lost_formats": int}
+INSERT_FACTS = {"insert": str, "restored": str, "lost_formats": int, "saved_bytes": int,
+                "save_s": float}
 
 
 def _insert_facts(facts, outcome) -> None:
@@ -475,7 +476,8 @@ def _log_turn(facts) -> None:
     """One line per turn: result code, times, lengths and counts. Never text."""
     parts = [f"result={facts.get('result')}"]
     for key in ("mic_ready_s", "spoke_s", "previews", "preview_median_s", "recognise_s",
-                "written_after_s", "chars", "limit", "insert", "restored", "lost_formats", "error"):
+                "written_after_s", "chars", "limit", "insert", "restored", "lost_formats",
+                "saved_bytes", "save_s", "error"):
         if key in facts:
             value = facts[key]
             parts.append(f"{key}={value:.2f}" if isinstance(value, float) else f"{key}={value}")

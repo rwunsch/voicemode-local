@@ -284,7 +284,8 @@ Nothing. No audio and no words go to disk, to logs or to command lines.
   comes back. With `VOICEMODE_DICTATE_INSERT=type` they never touch the clipboard.
 - The helper's log is `<root>\run\dictation.log` (root as in `docs/windows-native/README.md`). One
   line per turn: result code, times, lengths and counts, and how the words went in
-  (`insert=paste|type`, `restored=yes|changed|busy|failed`, `lost_formats=<n>`). Errors are logged
+  (`insert=paste|type`, `restored=yes|changed|busy|failed`, `lost_formats=<n>`, and for a paste
+  `saved_bytes=<n>` and `save_s=<s>`: the clipboard's size and how long saving it took). Errors are logged
   by their type name only. Nothing of the clipboard's contents is logged. When the helper ends,
   `dictate run` adds one line with its exit code; an error that escapes the helper is logged by
   its type name ("dictation: crashed <type>") and the helper exits 1. The box logs "dictation box: shown" or "hidden", never words.
@@ -312,7 +313,12 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   is saved, so a copied picture survives), programs' private handle formats, and data whose
   program does not hand it over. The count is in the log (`lost_formats`). Data a program renders
   only when asked (delayed rendering) is asked for at the paste; a hung program can slow that.
-  Something copied in the 0.3 s between the paste and the restore wins; the old clipboard is
+  **A large clipboard is read in full at every dictation**, with no cap yet: a big Excel range
+  offers many formats, several rendered by Excel only when asked, so the paste waits for all of
+  them. `saved_bytes` and `save_s` in the log measure it before any cap is set. **Excel's copy
+  state is lost:** after the restore the marching ants are gone and Paste Special no longer
+  pastes as a link or formula reference (the restored data is a plain copy; Excel no longer owns
+  it). Something copied in the 0.3 s between the paste and the restore wins; the old clipboard is
   then not put back. An app that reads the clipboard later than 0.3 s after Ctrl+V would paste
   the old clipboard: not seen yet, 0.3 s is the spike's value (n=1).
 - **Clipboard owner.** The helper has no window, so the clipboard is opened with no owner.

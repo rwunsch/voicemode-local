@@ -427,15 +427,16 @@ class Keyboard:
 
     insert: "paste" (default, ruling R-PASTE) or "type". owner: the window that owns the
     clipboard while the text is on it; the helper has no window of its own, so None.
-    sleep: the waits (tests pass a fake)."""
+    sleep: the waits; clock: monotonic seconds for save_s (tests pass fakes)."""
 
-    def __init__(self, api=None, insert="paste", sleep=time.sleep, owner=None):
+    def __init__(self, api=None, insert="paste", sleep=time.sleep, owner=None, clock=time.monotonic):
         if insert not in INSERT_METHODS:
             raise ValueError(f"insert is paste or type, not {insert!r}")
         self._given = api
         self.insert = insert
         self._sleep = sleep
         self._owner = owner
+        self._clock = clock
         self._cancelled = threading.Event()
 
     @property
@@ -453,7 +454,9 @@ class Keyboard:
 
     def type(self, text: str) -> dict:
         """Write text at the cursor by this keyboard's method. Returns facts for the log (no
-        words): insert, and for a paste restored (yes / changed / busy / failed) and lost_formats.
+        words): insert, and for a paste restored (yes / changed / busy / failed), lost_formats,
+        saved_bytes (the clipboard's size, read in full at every paste) and save_s (how long
+        saving and setting it took; review I1: measured before any cap).
         Raises OSError (the Windows error code) when Windows takes fewer events than sent, for
         example while an administrator window has the focus; ClipboardBusy / ClipboardFailed
         when the clipboard cannot be had. Errors never hold the text."""
@@ -559,8 +562,10 @@ class Keyboard:
 
     def _paste(self, text: str) -> dict:
         api = self._a
+        began = self._clock()
         saved, lost, ours = self.take(text)
-        facts = {"insert": "paste", "restored": "", "lost_formats": lost}
+        facts = {"insert": "paste", "restored": "", "lost_formats": lost,
+                 "saved_bytes": sum(len(data) for _, data in saved), "save_s": self._clock() - began}
         events = ctrl_v()
         sent = api.send(events)
         if sent != len(events):

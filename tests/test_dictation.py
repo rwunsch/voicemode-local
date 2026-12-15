@@ -417,12 +417,15 @@ def test_a_keyboard_without_cancel_is_fine_at_close(made):
 def test_the_insert_facts_are_logged_without_words(made, caplog):
     caplog.set_level(logging.INFO)
     h = make_turn(made, keyboard=Keyboard(facts={"insert": "paste", "restored": "changed",
-                                                 "lost_formats": 2, "other": "x"}))
+                                                 "lost_formats": 2, "save_s": 0.125,
+                                                 "saved_bytes": 4096, "other": "x"}))
     h.d.press()
     h.wait_state("done")
     _wait_log(caplog, "result=typed")
     line = next(r.getMessage() for r in caplog.records if "result=typed" in r.getMessage())
     assert "insert=paste" in line and "restored=changed" in line and "lost_formats=2" in line
+    assert "save_s=0.12" in line or "save_s=0.13" in line
+    assert "saved_bytes=4096" in line
     assert "other" not in line
 
 
