@@ -453,10 +453,12 @@ def test_recogniser_is_none_without_a_local_speech_server(base, monkeypatch):
 class FakeStream:
     instances = []
 
-    def __init__(self, open_delay=0.0, **kw):
+    def __init__(self, open_delay=0.0, stop_gate=None, **kw):
         self.kw = kw
         self.started = self.stopped = self.closed = False
+        self.active = True
         self.open_delay = open_delay
+        self.stop_gate = stop_gate     # an Event: stop() hangs until it is set
         FakeStream.instances.append(self)
 
     def start(self):
@@ -464,6 +466,8 @@ class FakeStream:
         self.started = True
 
     def stop(self):
+        if self.stop_gate is not None:
+            self.stop_gate.wait(WAIT)
         self.stopped = True
 
     def close(self):
@@ -474,13 +478,13 @@ class FakeStream:
 
 
 class FakeSd:
-    def __init__(self, open_delay=0.0, fail=None):
-        self.open_delay, self.fail = open_delay, fail
+    def __init__(self, open_delay=0.0, fail=None, stop_gate=None):
+        self.open_delay, self.fail, self.stop_gate = open_delay, fail, stop_gate
 
     def InputStream(self, **kw):
         if self.fail:
             raise self.fail
-        return FakeStream(self.open_delay, **kw)
+        return FakeStream(self.open_delay, self.stop_gate, **kw)
 
 
 def test_mic_opens_16k_mono_int16_and_closes():
@@ -523,6 +527,77 @@ def test_mic_open_error_is_raised():
     with pytest.raises(OSError):
         with mic():
             pass
+
+
+def test_mic_raises_when_the_callback_simply_stops(monkeypatch):
+    """An unplugged microphone: sounddevice's callback stops coming, no exception anywhere.
+    The blocks raise OSError after about MIC_DEAD_S of nothing (Review Focus 3)."""
+    monkeypatch.setattr(dictation, "MIC_DEAD_S", 0.3)
+    FakeStream.instances.clear()
+    mic = dictation.sounddevice_mic(FakeSd())
+    began = time.monotonic()
+    with pytest.raises(OSError):
+        with mic() as blocks:
+            s = FakeStream.instances[-1]
+            s.feed([1, 2, 3])
+            for _block in blocks:      # nothing more ever arrives
+                assert time.monotonic() - began < WAIT
+    assert time.monotonic() - began < 1.5
+
+
+def test_mic_raises_when_the_stream_is_no_longer_active():
+    FakeStream.instances.clear()
+    mic = dictation.sounddevice_mic(FakeSd())
+    began = time.monotonic()
+    with pytest.raises(OSError):
+        with mic() as blocks:
+            FakeStream.instances[-1].active = False
+            for _block in blocks:
+                assert time.monotonic() - began < WAIT
+    assert time.monotonic() - began < 0.5
+
+
+def test_mic_quiet_but_alive_does_not_raise(monkeypatch):
+    """Blocks of silence keep coming from a live device: that is not a lost microphone."""
+    monkeypatch.setattr(dictation, "MIC_DEAD_S", 0.3)
+    FakeStream.instances.clear()
+    mic = dictation.sounddevice_mic(FakeSd())
+    with mic() as blocks:
+        s = FakeStream.instances[-1]
+        it = iter(blocks)
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            s.feed([0] * 10)
+            next(it)
+
+
+def test_a_hanging_close_does_not_block_the_next_press(monkeypatch):
+    """PortAudio's stop can hang after the device went away. The turn still ends with
+    "No microphone" and the next press opens the microphone again."""
+    monkeypatch.setattr(dictation, "MIC_DEAD_S", 0.2)
+    monkeypatch.setattr(dictation, "MIC_CLOSE_TIMEOUT_S", 0.2)
+    FakeStream.instances.clear()
+    hang = threading.Event()
+    sd = FakeSd(stop_gate=hang)
+
+    class Keys:
+        def held(self):
+            return False
+
+        def type(self, text):
+            raise AssertionError("nothing may be typed")
+
+    d = dictation.Dictation(dictation.sounddevice_mic(sd), lambda audio: "x", Keys(),
+                            lambda: "free", lambda: None)
+    try:
+        d.press()
+        _wait(lambda: d.status().get("message") == dictation.NO_MIC, "No microphone")
+        assert len(FakeStream.instances) == 1
+        d.press()
+        _wait(lambda: len(FakeStream.instances) == 2, "the next press to open the microphone")
+    finally:
+        d.close()
+        hang.set()
 
 
 # -- dictation_windows: deferred minor 7 ---------------------------------------------------

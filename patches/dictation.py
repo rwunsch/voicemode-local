@@ -487,6 +487,8 @@ VOICE_STATE_TIMEOUT_S = 0.3
 MIC_OPEN_TIMEOUT_S = 3.0
 MIC_BLOCK_S = 0.05
 MIC_POLL_S = 0.1
+MIC_DEAD_S = 1.0           # this long with no audio at all: the microphone is gone
+MIC_CLOSE_TIMEOUT_S = 1.0  # closing the stream gives up after this (a stop can hang)
 
 
 def choose_key(text):
@@ -557,7 +559,10 @@ def sounddevice_mic(sd=None, open_timeout=MIC_OPEN_TIMEOUT_S):
     """mic() for Dictation (ruling R7): sounddevice's InputStream, 16 kHz mono int16. Opening
     gives up after open_timeout (TimeoutError; a stream that opens later is closed at once), so
     status never sticks at listening. The blocks come at least every 0.1 s, empty when the
-    device sent nothing. Audio stays in memory."""
+    device sent nothing. An unplugged microphone often just stops the callback, with no error:
+    the blocks raise OSError when the stream is no longer active or after MIC_DEAD_S with no
+    audio, so the turn says "No microphone". Closing is bounded (_close_stream). Audio stays
+    in memory."""
 
     @contextlib.contextmanager
     def mic():
@@ -600,11 +605,19 @@ def sounddevice_mic(sd=None, open_timeout=MIC_OPEN_TIMEOUT_S):
         stream = state["stream"]
 
         def blocks():
+            last = time.monotonic()
             while True:
                 try:
-                    yield blocks_q.get(timeout=MIC_POLL_S)
+                    block = blocks_q.get(timeout=MIC_POLL_S)
                 except queue.Empty:
+                    if not getattr(stream, "active", True):
+                        raise OSError("the microphone stream stopped") from None
+                    if time.monotonic() - last >= MIC_DEAD_S:
+                        raise OSError("the microphone sent nothing") from None
                     yield np.zeros(0, dtype=np.int16)
+                else:
+                    last = time.monotonic()
+                    yield block
         try:
             yield blocks()
         finally:
@@ -613,13 +626,23 @@ def sounddevice_mic(sd=None, open_timeout=MIC_OPEN_TIMEOUT_S):
 
 
 def _close_stream(stream) -> None:
+    """Stop and close the stream on its own thread, waiting at most MIC_CLOSE_TIMEOUT_S: after
+    the device went away PortAudio's stop can hang, and the turn (and so the next press) must
+    not wait for it. A stream left hanging is logged by name only."""
     if stream is None:
         return
-    for step in ("stop", "close"):
-        try:
-            getattr(stream, step)()
-        except Exception:  # noqa: BLE001 - closing on the way out
-            pass
+
+    def work():
+        for step in ("stop", "close"):
+            try:
+                getattr(stream, step)()
+            except Exception:  # noqa: BLE001 - closing on the way out
+                pass
+    t = threading.Thread(target=work, name="dictation-mic-close", daemon=True)
+    t.start()
+    t.join(MIC_CLOSE_TIMEOUT_S)
+    if t.is_alive():
+        log.warning("dictation: mic_close_timeout")
 
 
 Endpoint = dictation_client.Endpoint   # stdlib only, so it lives beside the client
