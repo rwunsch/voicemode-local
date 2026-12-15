@@ -125,11 +125,20 @@ When the user says voice mode ends the turn too late or too early, or background
 ## Dictation (Windows, branch feat/dictation)
 
 Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are typed at the
-cursor in any app, through the local speech server. Off by default: `VOICEMODE_DICTATE=on`, or
-`voicemode_native.py dictate on|off|status`. Windows only, and only while voice is running.
+cursor in any app, through a local speech server. Windows only. Off by default.
+**Standalone (2026-12-15):** the helper runs on its own, with or without voice; the voice host no
+longer starts it, and `VOICEMODE_DICTATE=on` in an environment starts nothing. Switch it with
+`voicemode_native.py dictate on|off|status`: on writes `voicemode-dictation.cmd` to the Startup
+folder (start at sign-in), fills `VOICEMODE_DICTATE_VOICE_HOME` once (the WSL `~/.voicemode`, read
+only over `\\wsl.localhost`, so WSL voice listening, muted or paused blocks dictation) and starts
+the helper now; off removes the entry and stops it. Speech server: `VOICEMODE_DICTATE_STT_URLS`,
+else loopback `VOICEMODE_STT_BASE_URLS` (local, then the voice home's), first to answer `/health`
+in 0.5 s; none = the native whisper.cpp, leased for STT only, released after 10 min idle. Words
+show in the helper's own box (Win32, never takes the focus); the pill no longer shows dictation
+(`VOICEMODE_PILL_DICTATION=true` = old behaviour). Helper problems show in `dictate status`.
 Nothing is stored: no audio or words on disk, in logs or in command lines. Push-to-talk's key is
-now `VOICEMODE_PTT_KEY` (default Ctrl+Space), matched with exactly its modifiers; the same keys
-for both = dictation registers nothing and the pill says so. See `docs/dictation/README.md`.
+`VOICEMODE_PTT_KEY` (default Ctrl+Space), matched with exactly its modifiers; the same keys for
+both = dictation registers nothing. Not yet run on real Windows. See `docs/dictation/README.md`.
 
 ## Never End a Voice Conversation on Your Own Initiative
 

@@ -28,23 +28,33 @@ another session (FELIX-MAC, FELIX-voice) and not re-run here; **inferred** = rea
 ## Dictation (branch feat/dictation; not merged or tagged)
 
 Hold a shortcut, speak, let go: the words are typed at the cursor in any app. Windows only. Full
-description: `docs/dictation/README.md`. What FELIX needs (inferred from code, not run in FELIX):
+description: `docs/dictation/README.md`. What FELIX needs (inferred from code, not run in FELIX or
+on real Windows):
 
-- **Copy** `hotkeys.py`, `dictation_core.py`, `dictation.py`, `dictation_client.py` and, on
-  Windows, `dictation_windows.py`. Both manifests list them.
-- **Start** `<runtime python> -m voice_mode.dictation` with FELIX's speech services, one per
-  install, only while `VOICEMODE_DICTATE` is `on`. Stop it when that goes off.
-- **Settings in the environment:** `VOICEMODE_DICTATE=on`; `VOICEMODE_DICTATE_KEY` only to change
-  Ctrl+Alt+Space; `VOICEMODE_PTT_KEY` only to change Ctrl+Space (pass it to the push-to-talk
-  listener too); `VOICEMODE_STT_BASE_URLS` with FELIX's local whisper first (loopback only, or
-  dictation says "No local speech recognition").
-- **Same base folder for pill backend and helper:** the helper serves its status at
-  `<base>\dictation.sock`, and the pill backend (state in `<base>\pill`) reads it there. Base is
-  `VOICEMODE_BASE_DIR`, else `~/.voicemode`. Give both processes the same value. The pill's
-  `-DataDir` does not change this.
-- **Behaviour change:** with `VOICEMODE_DICTATE=on` the pill process stays up (hidden) while the
-  helper runs. Push-to-talk now needs exactly the talk key's modifiers. The list of behaviour
-  changes is in `docs/dictation/README.md`.
+- **Standalone since 2026-12-15.** The helper runs on its own, with or without voice. The voice
+  host no longer starts or stops it, and `VOICEMODE_DICTATE=on` in a connector's environment
+  starts nothing. **FELIX calls `dictate on`** to switch dictation on, and `dictate off` to
+  switch it off:
+  `& <python> <repo>\scripts\windows\voicemode_native.py dictate on|off|status`.
+  On writes `VOICEMODE_DICTATE=on`, the sign-in entry `voicemode-dictation.cmd` in the Startup
+  folder, `VOICEMODE_DICTATE_VOICE_HOME` once when WSL has a `~/.voicemode`, and starts the helper
+  now. Off removes the entry and stops the helper. It needs the native setup.
+- **Copy** `hotkeys.py`, `dictation_core.py`, `dictation.py`, `dictation_client.py`,
+  `dictation_voice_home.py` and, on Windows, `dictation_windows.py` and
+  `dictation_box_windows.py`; the patch step `patch_listening_beat.py` (after
+  `patch_echo_in_chat.py`). The manifests list them.
+- **Settings in `voicemode.env`, not only the environment:** the sign-in entry starts with the
+  user's own environment, not FELIX's. `VOICEMODE_DICTATE_KEY` only to change Ctrl+Alt+Space;
+  `VOICEMODE_PTT_KEY` only to change Ctrl+Space (pass it to the push-to-talk listener too);
+  `VOICEMODE_DICTATE_STT_URLS` to name dictation's own loopback speech servers, else the loopback
+  entries of `VOICEMODE_STT_BASE_URLS` are tried in order, the first that answers `/health` in
+  0.5 s wins; none answers = the install's native whisper.cpp, leased for STT only.
+- **The words show in the helper's own box**, not in the pill. The pill no longer asks the helper
+  (`VOICEMODE_PILL_DICTATION=true` = the old pill view, only with a shared base folder). The
+  helper's problems (shortcut taken, same keys) show in `dictate status`.
+- **Behaviour changes:** the pill no longer stays up for the helper; a press no longer starts the
+  pill; push-to-talk needs exactly the talk key's modifiers. The full list is in
+  `docs/dictation/README.md`.
 
 ## What the next release after v1.2.9 changes (branch fix/tts-long-text; not merged or tagged)
 
