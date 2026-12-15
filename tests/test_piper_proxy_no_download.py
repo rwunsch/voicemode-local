@@ -271,3 +271,13 @@ def test_two_downloads_of_the_same_file_each_use_their_own_part(tmp_path, monkey
     assert len(set(parts)) == 2 and all(p.parent == dest.parent for p in parts)
     assert dest.read_bytes() == GOOD_ONNX
     assert sorted(p.name for p in tmp_path.iterdir()) == [dest.name]     # no part left behind
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_a_downloaded_model_gets_the_umask_mode_not_mkstemp_0600(tmp_path, monkeypatch):
+    pp = _load()
+    monkeypatch.setattr(pp, "_UMASK", 0o022)
+    monkeypatch.setattr(pp, "fetch_url", lambda url, part: pathlib.Path(part).write_bytes(GOOD_ONNX))
+    dest = tmp_path / f"{MODEL}.onnx"
+    pp.download_checked("https://example.invalid/x.onnx", dest, _sha(GOOD_ONNX))
+    assert (dest.stat().st_mode & 0o777) == 0o644

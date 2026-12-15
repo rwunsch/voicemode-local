@@ -22,9 +22,10 @@ A local server that FAILED (FELIX review, 2026-12-15): Piper dead (connection re
 the request also falls back when every local endpoint tried either lacks the voice or failed as a
 server (is_server_failure: connection error, timeout, 5xx), but ONLY to a voice of the
 requested voice's language that a local server lists (choose_same_language; review ruling
-2026-12-15: rule 3, another language, is for an uninstalled voice only). None: the failure stands,
-noted "Voice X failed; no other <language> voice is available here."; the note then says "Voice X failed; spoke with Y." (or
-"tried Y, which failed."). A server that is down lists nothing, so its voices are never chosen;
+2026-12-15: rule 3, another language, is for an uninstalled voice only). With no such voice the
+failure stands, noted "Voice X failed; no other <language> voice is available here." When a
+stand-in is spoken, the note says "Voice X failed; spoke with Y." (or "tried Y, which failed."
+if it failed too). A server that is down lists nothing, so its voices are never chosen;
 dm_martin is listed only where the German Kokoro model is installed, so it is chosen only where
 it can speak. Where the stand-in request goes (review 2026-12-15): only to local servers, and not
 to one that timed out or could not be reached this turn (restrict_endpoints, which the wrapped
@@ -34,7 +35,8 @@ patch_tts_no_double_synthesis.py exists to prevent; it is not asked for its voic
 server that answered 5xx stays allowed (its other voices may speak). Never the cloud, in either
 path: with VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak any voice. A reply in parts (tts_chunks) whose later part failed
 after earlier ones played is not retried: the retry sends the whole text and would repeat them.
-No stand-in once the user stopped, held or barged in (user_stopped, as tts_chunks._cut). A voice this turn already sent (the requested one, the resolved one the attempts name, the
+No stand-in once the user stopped, held or barged in (user_stopped, as tts_chunks._cut; checked
+before the voice lists are fetched and again just before the stand-in is sent). A voice this turn already sent (the requested one, the resolved one the attempts name, the
 resolver's stand-in) is never the stand-in, and a resolver stand-in that failed keeps its single
 note "tried Y, which failed." (review 2026-12-15). Any other failure (a 401, a local playback failure
 "TTS request failed", a cloud-only failure) keeps today's result.
@@ -369,6 +371,10 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
             _record(note_server_none(voice))
         return first
     logger.warning(f"voice fallback: voice {voice} {what}; trying {fallback}")
+    if user_stopped(control_state if control_state is not None else _control_state()):
+        # The stop may have come while the voice lists were fetched (up to 2 s per server).
+        logger.info(f"voice fallback: voice {voice} failed, the user stopped during the voice lists; no stand-in")
+        return first
     route = ROUTE.set(frozenset(avoid))
     try:
         second = await call(text, fallback, model, **kwargs)

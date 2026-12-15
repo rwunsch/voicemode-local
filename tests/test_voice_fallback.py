@@ -821,3 +821,23 @@ def test_a_broken_control_state_does_not_stop_the_fallback():
             raise RuntimeError("socket gone")
     (ok, _, _), _, calls = _run_with_control(Broken())
     assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+def test_a_stop_during_the_voice_list_fetch_sends_no_stand_in():
+    """The stop arrives while the servers' voice lists are fetched (up to 2 s each): the
+    stand-in is not sent and no note says "spoke with"."""
+    control = _Control()
+
+    def fetch(url):
+        control.snap.is_stopped = True
+        return {"voices": ["dm_martin"]}
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", "p_de_thorsten", None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=[], is_local=_local,
+                                            fetch=fetch, control_state=control)
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []

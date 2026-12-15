@@ -132,6 +132,16 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
+def _read_umask():
+    # os.umask can only be read by setting it, so it is read once at import (no race with threads).
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+_UMASK = _read_umask()
+
+
 def download_checked(url, dest, sha256=None):
     """Download url to dest through a temporary <name>.<random>.part beside it, its own for each
     download, so two first requests for a voice cannot clobber each other's file; with sha256, a
@@ -147,6 +157,7 @@ def download_checked(url, dest, sha256=None):
             got = sha256_of(part)
             if got.lower() != str(sha256).lower():
                 raise ValueError(f"sha256 of {dest.name} is {got}, expected {sha256}")
+        os.chmod(part, 0o666 & ~_UMASK)  # mkstemp makes 0600; a model file is not a secret
         os.replace(part, dest)
     finally:
         if part.exists():
