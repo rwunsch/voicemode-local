@@ -1652,7 +1652,13 @@ def voices_in_use(base=None, exclude=None) -> dict:
     registers, so a second one starting meanwhile must not be given the same (review,
     2026-11-29). The override of a process that has exited (pid_gone: a positive answer, never
     an error) is removed: voice_stop unregisters a session but keeps it, so live_sessions never
-    prunes it once the chat exits."""
+    prunes it once the chat exits.
+
+    Also the voice a live session's last turn spoke when it is of another language than its
+    choice in force: a caller voice of another language is spoken over the user's pick
+    (effective_voice), and the chat goes on passing it while it writes that language, so a new
+    chat of that language must not be given it (Talos #2219 r3). One of the same language is
+    not: the next turn speaks the pick."""
     out, seen = {}, set()
     for s in live_sessions(base):
         seen.add(s["pid"])
@@ -1663,6 +1669,9 @@ def voices_in_use(base=None, exclude=None) -> dict:
                  or _install_default())
         if voice:
             out.setdefault(voice, s["pid"])
+        spoke = s.get("voice")
+        if spoke and spoke != voice and _other_language(spoke, voice):
+            out.setdefault(spoke, s["pid"])
     for path in sorted(_base(base).glob("override-*.json")):
         try:
             pid = int(path.stem.split("-", 1)[1])
@@ -1682,6 +1691,12 @@ def voices_in_use(base=None, exclude=None) -> dict:
         if voice:
             out.setdefault(voice, pid)
     return out
+
+
+def _other_language(a, b) -> bool:
+    """Both voices' languages are known and differ."""
+    la, lb = _language_from_id(a), _language_from_id(b)
+    return la is not None and lb is not None and la != lb
 
 
 def keep_other_chats(exclude, base=None, home=None) -> None:
