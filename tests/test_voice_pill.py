@@ -222,6 +222,27 @@ def test_main_exits_with_exit_done_when_it_quits(ctx, monkeypatch):
     assert vp.main([]) == vp.EXIT_DONE
 
 
+# FELIX #2177 (2026-12-02, a Mac): voice started with the pill only in the menu bar. ui.json
+# kept "minimized": true from the last pill, and the page restores its UI from it once, so a
+# new pill window came up as the menu-bar dot (the tray icon on Windows). A new backend means
+# the window starts: it starts shown; the rest of the saved UI is kept.
+def test_a_new_pill_starts_shown_even_if_the_last_one_was_minimized(ctx, monkeypatch):
+    st.save_ui({"minimized": True, "expanded": True, "appearance": "classic"}, ctx.base)
+    seen = []
+    monkeypatch.setattr(vp, "Context", lambda: ctx)
+    monkeypatch.setattr(vp, "run_stdio", lambda c: seen.append(vp.gather(c)["ui"]) or vp.EXIT_DONE)
+    assert vp.main([]) == vp.EXIT_DONE
+    assert seen == [{"minimized": False, "expanded": True, "appearance": "classic"}]
+
+
+def test_a_new_pill_leaves_a_ui_without_minimized_as_it_is(ctx, monkeypatch):
+    st.save_ui({"docked": True}, ctx.base)
+    monkeypatch.setattr(vp, "Context", lambda: ctx)
+    monkeypatch.setattr(vp, "run_stdio", lambda c: vp.EXIT_DONE)
+    vp.main([])
+    assert st.load_ui(ctx.base) == {"docked": True}
+
+
 def test_floor_follows_conch_holder_and_sessions_get_states():
     s = snap(sessions=[sess(10, "a"), sess(11, "b"), sess(12, "c")],
              conch={"holder": {"pid": 10, "label": "x", "voice": None},
@@ -303,7 +324,7 @@ def test_snapshot_shape_and_json_serialisable():
     assert set(s) == {"visible", "phase", "floor", "sessions", "voice", "language",
                       "barge", "beeps", "platform", "ui", "play", "wake", "german_available", "german_voices", "ptt",
                       "voices_by_language", "orb", "appearance", "audio_level", "playback_id", "mic_muted",
-                      "still_listening", "voice_per_chat", "voice_choices"}
+                      "still_listening", "voice_per_chat", "voice_choices", "show_at"}
     assert s["mic_muted"] is False
     assert s["play"] is None and s["wake"] is None
     assert s["platform"] == "mac" and s["ui"] == {"docked": True}
@@ -481,6 +502,13 @@ def test_set_language_english_keeps_an_english_voice(ctx, child):
     vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
     vp.handle_command({"cmd": "set_language", "language": "English"}, ctx)
     assert st.get_override(child.pid, ctx.base) == {"voice": "bf_emma", "language": "English"}
+
+
+def test_a_show_request_reaches_the_page_in_the_snapshot(ctx):
+    # FELIX #2177: "show the pill" with the window minimized; the page restores on a new value.
+    assert vp.gather(ctx)["show_at"] is None
+    st.request_show(ctx.base)
+    assert vp.gather(ctx)["show_at"] == st.show_requested(ctx.base)
 
 
 def test_save_ui_round_trips_into_snapshot(ctx):

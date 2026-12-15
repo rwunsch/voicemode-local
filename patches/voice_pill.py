@@ -515,7 +515,7 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
                    german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
                    mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None,
-                   voice_per_chat=True) -> dict:
+                   voice_per_chat=True, show_at=None) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -597,7 +597,9 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             "german_voices": list(german_list) if german_list is not None else list(GERMAN_VOICES),
             "ptt": (platform != "mac") if ptt_listener is None else bool(ptt_listener),
             "voices_by_language": dict(voices or {}),
-            "voice_per_chat": bool(voice_per_chat), "voice_choices": choices}
+            "voice_per_chat": bool(voice_per_chat), "voice_choices": choices,
+            # FELIX #2177: when "show the pill" was last asked; a new value un-minimizes.
+            "show_at": show_at if isinstance(show_at, float) else None}
 
 
 def _barge_enabled(home) -> bool:
@@ -713,7 +715,8 @@ def gather(ctx) -> dict:
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
-        still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home))
+        still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home),
+        show_at=st.show_requested(ctx.base))
     # The Orb on screen, not just chosen: a closed or minimized (dot) pill shows no Orb.
     orb_shown = snap["orb"] and snap["visible"] and not (snap.get("ui") or {}).get("minimized")
     warning = ctx.level_watch.observe(snap["phase"], status, orb_shown, _monotonic())
@@ -1345,6 +1348,7 @@ def main(argv=None) -> int:
     ctx.on_turn()
     ctx.launch = st._read_json(ctx.base / "autostart.json")
     st.set_blocked(None, ctx.base)
+    st.start_shown(ctx.base)   # before the page's first snapshot (FELIX #2177)
     code = 0
     try:
         code = run_stdio(ctx) or 0

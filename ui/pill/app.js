@@ -16,7 +16,7 @@
   var lastBargeCount = null, interruptedUntil = null;   // the Interrupted flash (model.js interruptFlash)
   var anotherAnswer = null;   // the backend's answer to an Another voice that changed nothing
   var previewAnswer = null;   // the backend's last preview answer, stamped with when it came
-  var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false;
+  var hidden = false, quitting = false, snapshot = null, lastSeen = null, ui = null, lastMode = null, lastPhase = null, floorPid = null, filled = false, showSeen; // showSeen: undefined until the first snapshot
   var orbPill = window.setupOrbPill(send, saveUi, card, orbButton);
 
   function send(obj) {
@@ -243,6 +243,9 @@
     if (hidden && !h) lastMode = null; // resend the mode so the wrapper shows the window again
     hidden = h;
     if (ui === null) ui = Object.assign({}, s.ui); // restore once; afterwards the page owns it
+    var asked = M.showRequest(showSeen, s.show_at); // "show the pill" (FELIX #2177)
+    showSeen = asked.seen;
+    if (asked.restore && ui.minimized) saveUi({ minimized: false });
     if (M.appearanceOf(s, ui).orb && s.platform === "mac" && ui.minimized === true) {
       ui = Object.assign({}, ui, { minimized: false });
       send({ cmd: "save_ui", ui: ui });

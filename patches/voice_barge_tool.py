@@ -107,8 +107,11 @@ def _pill_show() -> str:
     if found and 0 <= time.time() - found["at"] < pill_autostart.LAUNCH_SPACING_S:
         return _refusal(found)
     if up:
+        # It may be minimized to the tray or menu bar (FELIX #2177): ask it to come back.
+        voice_pill_state.request_show()
         kept = pill_autostart.older_kept()
-        return ("The pill is already showing (its window is running); any earlier close is undone."
+        return ("The pill is already showing (its window is running); if it was minimized to the "
+                "tray or menu bar it was asked to come back, and any earlier close is undone."
                 + (f" It runs an older version and was not replaced: {kept}." if kept else ""))
     return _pill_why_not()
 

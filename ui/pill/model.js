@@ -495,6 +495,17 @@
 
   // What an incoming message is: the tray's "restore", a command the window could not
   // deliver ("dropped": the backend is restarting), another window message, or a snapshot.
+  // FELIX #2177: "show the pill" while the pill runs minimized. The backend sends when it was
+  // last asked (show_at); a new value restores. The first value a page sees is only noted: a
+  // request from before this window opened is not for it (a new window starts shown anyway).
+  // seen: undefined until the first snapshot.
+  function showRequest(seen, at) {
+    var valid = typeof at === "number" && isFinite(at);
+    if (seen === undefined) return { seen: valid ? at : null, restore: false };
+    if (!valid || at === seen) return { seen: seen, restore: false };
+    return { seen: at, restore: true };
+  }
+
   function incomingKind(s) {
     if (!s || typeof s !== "object") return "ignore";
     if (s.cmd === "restore") return "restore";
@@ -509,7 +520,7 @@
 
   var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, anotherVoiceFloor: anotherVoiceFloor,
     anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
-    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
+    interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, showRequest: showRequest, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
     orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelTarget: orbLevelTarget, orbHaloTarget: orbHaloTarget, orbLevelFollow: orbLevelFollow, orbHaloStyle: orbHaloStyle, orbHaloLoop: orbHaloLoop, ORB_HALO: ORB_HALO, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
