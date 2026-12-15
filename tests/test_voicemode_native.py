@@ -2923,3 +2923,68 @@ def test_dictation_on_turns_the_control_channel_on(vn, home, monkeypatch):
     assert vn.CONTROL_CHANNEL not in vn.voice_mode_settings()
     _env_file(home, "VOICEMODE_DICTATE=on\n")
     assert vn.voice_mode_settings()[vn.CONTROL_CHANNEL] == "true"
+
+
+# -- the dictation helper's own speech recognition (dictation standalone, Task 4) -----------------
+
+def test_runtime_environment_names_the_stt_only_serve_command_for_dictation(vn, tmp_path, monkeypatch):
+    """The dictation helper starts native STT through `serve --stt-only`: a lease holder whose
+    command keeps `voicemode_native.py serve` together, so every host (also one started before
+    this change) sees the lease as live."""
+    from vml_profiles import claude as profile_values
+    runtime = tmp_path / "root" / "runtime" / "abc"
+    python = str(vn.venv_program(runtime, "python"))
+    command = json.loads(vn.runtime_environment(runtime)["VOICEMODE_DICTATE_STT_COMMAND"])
+    assert command == [python, str(vn.SCRIPT), "serve", "--stt-only"]
+    assert any(marker in " ".join(command) for marker in profile_values.LEASE_MARKERS)
+    monkeypatch.setattr(vn, "ALLOW_OUTSIDE", True)
+    command = json.loads(vn.runtime_environment(runtime)["VOICEMODE_DICTATE_STT_COMMAND"])
+    assert command == [python, str(vn.SCRIPT), "serve", "--stt-only", "--allow-root-outside-profile"]
+
+
+def _serve_world(vn, monkeypatch, tmp_path, ports):
+    root = tmp_path / "root"
+    runtime = _fake_runtime(vn, root)
+    monkeypatch.setattr(vn, "manifest", lambda: ({}, "digest"))
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    monkeypatch.setattr(vn, "check_models", lambda runtime: None)
+    calls = []
+
+    def ensure_services(profile, pid, hooks=None, resolved=None, kinds=None):
+        calls.append(("ensure", kinds, sorted(profile.services)))
+        return dict(ports), []
+    monkeypatch.setattr(sv_services, "ensure_services", ensure_services)
+    monkeypatch.setattr(sv_services, "release", lambda profile, pid: calls.append(("release", pid)) or [])
+    monkeypatch.setattr(vn.sys, "stdin", __import__("io").StringIO(""))
+    return root, calls
+
+
+def test_serve_stt_only_leases_stt_alone_with_the_whole_profile_and_prints_its_port(
+        vn, tmp_path, monkeypatch, capsys):
+    root, calls = _serve_world(vn, monkeypatch, tmp_path, {"stt": 22023})
+    assert vn.serve(root, only=("stt",)) == 0
+    assert json.loads(capsys.readouterr().out) == {"stt": 22023}
+    assert calls[0][:2] == ("ensure", ("stt",)) and {"tts", "stt"} <= set(calls[0][2])
+    assert calls[-1][0] == "release"
+
+
+def test_serve_stt_only_without_stt_fails_and_releases(vn, tmp_path, monkeypatch, capsys):
+    root, calls = _serve_world(vn, monkeypatch, tmp_path, {})
+    with pytest.raises(vn.VoiceError):
+        vn.serve(root, only=("stt",))
+    assert capsys.readouterr().out == ""
+    assert calls[-1][0] == "release"
+
+
+def test_stt_only_goes_with_serve_only(vn):
+    with pytest.raises(SystemExit):
+        vn.main(["launch", "--stt-only"])
+
+
+def test_a_relaunch_under_the_runtime_python_keeps_stt_only(vn, tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vn, "WINDOWS", True)
+    monkeypatch.setattr(vn, "native_root", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(vn, "restart_with_runtime_python", lambda root, args: seen.append(args) or 7)
+    assert vn.main(["serve", "--stt-only"]) == 7
+    assert seen == [["serve", "--stt-only"]]

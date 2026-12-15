@@ -18,7 +18,9 @@ Commands
   setup   install a runtime into <root>\\runtime\\<digest>-<random>, select it in active.json
   launch  the MCP command: leased speech services, the pill and push-to-talk listener when
           enabled, then voice-mode on this process's stdin and stdout
-  serve   the leased speech services only, until stdin closes (diagnosis and tests)
+  serve   the leased speech services only, until stdin closes (diagnosis and tests); with
+          --stt-only the lease asks for STT alone: the dictation helper's own speech
+          recognition, VOICEMODE_DICTATE_STT_COMMAND in its environment
   status  what is installed and running; starts nothing
   stop    stop this install's voice host, services and helpers
   watch   internal (POSIX): stops the services once no connector is left, then exits
@@ -143,6 +145,10 @@ SWITCH_COMMANDS = {"barge": "barge", "pill": "pill", "ptt": "ptt", "dictate": "d
 # into its environment at start, so under a connector only these are real overrides.
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
 BARGE_COMMAND_SETTING = "VOICEMODE_BARGE_CONTROL_COMMAND"
+# The dictation helper's native speech recognition (patches/dictation.py NativeSpeech): `serve
+# --stt-only`, a lease holder for STT alone. `serve` right after the script, so the lease marker
+# `voicemode_native.py serve` matches in every host.
+DICTATE_STT_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
 # status: one line per optional helper, in this order, each running, off, or not running and why.
 STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice",
@@ -727,6 +733,7 @@ def runtime_environment(runtime, ports=None):
     flag = ["--allow-root-outside-profile"] if ALLOW_OUTSIDE else []
     env[BARGE_COMMAND_SETTING] = json.dumps([python, str(SCRIPT), *flag, "barge"])
     env["VOICEMODE_BARGE_PYTHON"] = python
+    env[DICTATE_STT_COMMAND_SETTING] = json.dumps([python, str(SCRIPT), "serve", "--stt-only", *flag])
     env["VOICEMODE_NATIVE_ROOT"] = str(Path(runtime).parent.parent)
     # Where vml_supervisor.failures keeps why a helper is not running: voice-mode's first turn
     # of a session names them (patches/voice_pill_state.py, _helpers_note_once).
@@ -1214,10 +1221,18 @@ def recorded_log(entry):
     return entry.get("log") or data.get("log")
 
 
-def ensure_speech(profile, helpers=True):
+def ensure_speech(profile, helpers=True, only=None):
     """Lease this connector and make sure the speech services answer (vml_supervisor); with
-    helpers, the trigger and the listener follow their modes too. Returns the services' ports."""
+    helpers, the trigger and the listener follow their modes too. Returns the services' ports.
+    only: the services this lease asks for (serve --stt-only: ("stt",)), with no helpers; the
+    profile stays whole, so a host started here can serve a voice connector later."""
     write_port_settings(profile.root)
+    if only is not None:
+        ports, results = sv_services.ensure_services(profile, os.getpid(), kinds=tuple(only))
+        say(results)
+        if any(kind not in ports for kind in only):
+            raise failure(results, profile.runtime_dir)
+        return {kind: ports[kind] for kind in only}
     if helpers:
         profile_values.write_modes(profile.run_dir, launch_modes())
         ports, results = sv_host.ensure(profile, os.getpid())
@@ -1668,14 +1683,15 @@ def launch(root):
         leave(profile)
 
 
-def serve(root):
-    """The leased speech services alone, until stdin closes. Prints their ports as one JSON line."""
+def serve(root, only=None):
+    """The leased speech services alone, until stdin closes. Prints their ports as one JSON line.
+    only=("stt",) (--stt-only): the lease asks for STT alone (the dictation helper)."""
     data, expected = manifest()
     runtime, _ = configured_runtime(root, expected)
     check_models(runtime)
     profile = profile_of(root, runtime)
     try:
-        ports = ensure_speech(profile, helpers=False)
+        ports = ensure_speech(profile, helpers=False, only=only)
         print(json.dumps(ports), flush=True)
         sys.stdin.read()
         return 0
@@ -1919,6 +1935,8 @@ def main(argv=None):
                         help="setup: ask nothing (VOICEMODE_WHISPER_GPU stays as it is, auto if unset)")
     parser.add_argument("--no-piper", action="store_true",
                         help="setup: write VOICEMODE_NATIVE_PIPER=false to voicemode.env and set up without Piper")
+    parser.add_argument("--stt-only", action="store_true",
+                        help="serve: lease speech recognition alone (the dictation helper)")
     args = parser.parse_args(argv)
     if (args.command in SWITCH_COMMANDS) != (args.action is not None):
         parser.error("on, off or status goes with barge, pill, ptt and dictate only, and they need one")
@@ -1926,6 +1944,8 @@ def main(argv=None):
         parser.error("auto is for barge only")
     if args.no_piper and args.command != "setup":
         parser.error("--no-piper goes with setup only")
+    if args.stt_only and args.command != "serve":
+        parser.error("--stt-only goes with serve only")
     global ALLOW_OUTSIDE
     ALLOW_OUTSIDE = args.allow_root_outside_profile
     try:
@@ -1935,7 +1955,8 @@ def main(argv=None):
         if args.command == "remove-data":  # never under the runtime it deletes
             return remove_data(root)
         if WINDOWS and args.command != "setup":
-            restarted = restart_with_runtime_python(root, [args.command, *([args.action] if args.action else [])])
+            restarted = restart_with_runtime_python(root, [args.command, *([args.action] if args.action else []),
+                                                           *(["--stt-only"] if args.stt_only else [])])
             if restarted is not None:
                 return restarted
         if args.command == "setup":
@@ -1958,6 +1979,8 @@ def main(argv=None):
             return watch(root)
         if args.command in SWITCH_COMMANDS:
             return switch(root, SWITCH_COMMANDS[args.command], args.action)
+        if args.command == "serve" and args.stt_only:
+            return serve(root, only=("stt",))
         return {"launch": launch, "serve": serve, "status": status}[args.command](root)
     except OffNetwork as error:
         print(f"voicemode-local: {error}", file=sys.stderr)
