@@ -171,7 +171,8 @@ test("animations off: the Orb holds still and its controls stay usable", () => {
   assert.match(orbReduced, /\.orb-pigment:not\(\.orb-blue\)::after \{ display: none; \}/);   // the recorded motion frames
   assert.match(orbReduced, /\[data-orb-reveal\] :is\(#orbStrip, #orbStatus\) \{ transition: none; transform: none; \}/);
   assert.match(pillReduced, /\.orb-pigment, \.orb-stars \{ animation: none; \}/);
-  assert.match(pillReduced, /\[data-orb-motion=true\] \.orb-bubble \{ opacity: 0; \}/);       // the level halo
+  // the level halo holds a steady ring instead of pulsing (v1.4.4; before, it was hidden)
+  assert.match(pillReduced, /\[data-orb-motion=true\] \.orb-bubble \{ opacity: \.\d+; transform: scale\(1\.\d+\); \}/);
   // no rule there hides a control
   for (const m of (orbReduced + pillReduced).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     if (/#orb(Strip|Status|Primary|End|Mute)|sp-(action-)?button/.test(m[1])) {
@@ -264,4 +265,64 @@ test("Preview right after picking another Orb voice previews the new voice (Talo
   p.$("orbVoice").value = "am_adam"; p.$("orbVoice").dispatch("change");
   p.$("orbPreview").click();                                  // before the backend's next snapshot
   assert.deepEqual(p.commands().at(-1), { cmd: "preview_voice", voice: "am_adam" });
+});
+
+// Mac report 2026-12-07 (n=1): "Classic looked highlighted while the Orb was active". Which
+// button is marked (Spectrum's `selected`, the highlight, and aria-checked) for each look,
+// whether the backend's value, the page's own choice, or a pinned one decides it.
+test("Appearance marks exactly the look in force, in the Orb's settings", () => {
+  const cases = [
+    [{ value: "orb", locked: false }, {}, "orb"],
+    [{ value: "classic", locked: false }, { appearance: "orb" }, "orb"],     // just chosen here, not yet echoed
+    [{ value: "orb", locked: true }, { appearance: "classic" }, "orb"],    // pinned wins over the page
+    [{ value: "classic", locked: true }, {}, "classic"],
+    [{ value: "orb", locked: false }, { appearance: "classic" }, "classic"],
+  ];
+  for (const [appearance, ui, want] of cases) {
+    const p = page();
+    p.show(snap({ appearance, orb: appearance.value === "orb" }), ui);
+    p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+    const orb = p.$("orbAppearanceOrb"), classic = p.$("orbAppearanceClassic");
+    const what = JSON.stringify([appearance, ui]);
+    assert.equal(orb.hasAttribute("selected"), want === "orb", what);
+    assert.equal(classic.hasAttribute("selected"), want === "classic", what);
+    assert.equal(orb.getAttribute("aria-checked"), String(want === "orb"), what);
+    assert.equal(classic.getAttribute("aria-checked"), String(want === "classic"), what);
+    // and again after another snapshot with the panel open
+    p.show(snap({ appearance, orb: appearance.value === "orb" }), ui);
+    assert.equal(orb.hasAttribute("selected"), want === "orb", what);
+    assert.equal(classic.hasAttribute("selected"), want === "classic", what);
+  }
+});
+
+// The static markup, before any render: the Orb's row marks Orb (the panel only exists in the
+// Orb), classic's row marks Classic. Neither starts with `selected` on the wrong one.
+test("Appearance markup starts on the right look in each panel", () => {
+  const html = fs.readFileSync(path.join(UI, "index.html"), "utf8");
+  const tag = (id) => html.match(new RegExp("<[^>]*id=\"" + id + "\"[^>]*>"))[0];
+  assert.match(tag("orbAppearanceOrb"), /aria-checked="true"/);
+  assert.match(tag("orbAppearanceClassic"), /aria-checked="false"/);
+  assert.doesNotMatch(tag("orbAppearanceClassic"), /\sselected/);
+  assert.match(tag("appearanceClassic"), /aria-checked="true"/);
+  assert.match(tag("appearanceOrb"), /aria-checked="false"/);
+});
+
+// In the light theme Spectrum marks a selected quiet button with a dark fill, so the
+// unselected one is the lighter of the two and can read as the lit one (browser renders
+// 2026-12-15, WebKit and Chromium). Emphasized marks the selected one with the accent blue
+// in both themes.
+test("Appearance buttons are emphasized, so the selected one is the accent-coloured one", () => {
+  const html = fs.readFileSync(path.join(UI, "index.html"), "utf8");
+  for (const id of ["orbAppearanceOrb", "orbAppearanceClassic"]) {
+    assert.match(html.match(new RegExp("<[^>]*id=\"" + id + "\"[^>]*>"))[0], /\semphasized[\s>]/, id);
+  }
+});
+
+// Talos on FELIX #2219 r3: with the controls opened above the anchor, .top is bottom-aligned
+// but #drag kept top: 0, so the Orb sat 34 px above its row, over the status text (checked in
+// headless WebKit and Chromium, 2026-12-15). In above mode the Orb sits on the last row.
+test("controls above: the Orb stays on its row, level with the strip", () => {
+  const css = fs.readFileSync(path.join(UI, "orb-pill.css"), "utf8");
+  assert.match(css, /body\[data-orb-layout\]\[data-orb-above=true\] #drag \{ top: auto; bottom: 0; \}/);
+  assert.match(css, /\[data-orb-above=true\] #orbStatus \{ top: auto; bottom: calc\(var\(--orb-row\) - 6px\); \}/);
 });

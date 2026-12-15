@@ -1652,7 +1652,15 @@ def voices_in_use(base=None, exclude=None) -> dict:
     registers, so a second one starting meanwhile must not be given the same (review,
     2026-11-29). The override of a process that has exited (pid_gone: a positive answer, never
     an error) is removed: voice_stop unregisters a session but keeps it, so live_sessions never
-    prunes it once the chat exits."""
+    prunes it once the chat exits.
+
+    Also the voice a live session's last turn spoke when it is of another language than its
+    choice in force: a caller voice of another language is spoken over the user's pick
+    (effective_voice), and the chat goes on passing it while it writes that language, so a new
+    chat of that language must not be given it (Talos #2219 r3). One of the same language is
+    not: the next turn speaks the pick. So after the user switches a chat's pick to another
+    language, the voice that chat last spoke stays reserved until its next turn (then it is
+    released), and until the chat exits."""
     out, seen = {}, set()
     for s in live_sessions(base):
         seen.add(s["pid"])
@@ -1663,6 +1671,9 @@ def voices_in_use(base=None, exclude=None) -> dict:
                  or _install_default())
         if voice:
             out.setdefault(voice, s["pid"])
+        spoke = s.get("voice")
+        if spoke and spoke != voice and _other_language(spoke, voice):
+            out.setdefault(spoke, s["pid"])
     for path in sorted(_base(base).glob("override-*.json")):
         try:
             pid = int(path.stem.split("-", 1)[1])
@@ -1682,6 +1693,12 @@ def voices_in_use(base=None, exclude=None) -> dict:
         if voice:
             out.setdefault(voice, pid)
     return out
+
+
+def _other_language(a, b) -> bool:
+    """Both voices' languages are known and differ."""
+    la, lb = _language_from_id(a), _language_from_id(b)
+    return la is not None and lb is not None and la != lb
 
 
 def keep_other_chats(exclude, base=None, home=None) -> None:
@@ -2012,6 +2029,31 @@ def load_ui(base=None) -> dict:
 
 def save_ui(ui: dict, base=None) -> None:
     _write_json(_base(base) / "ui.json", ui)
+
+
+def start_shown(base=None) -> None:
+    """A pill window that starts is shown, not minimized (FELIX #2177): the page restores its
+    UI from ui.json once, so a "minimized" kept from the last pill brought the next one up as
+    the menu-bar dot or tray icon only. The rest of the saved UI is kept."""
+    ui = load_ui(base)
+    if ui.get("minimized"):
+        save_ui({**ui, "minimized": False}, base)
+
+
+def request_show(base=None) -> None:
+    """"Show the pill" while a pill runs (FELIX #2177): the time asked goes to the page as
+    show_at, and a new value brings a pill minimized to the tray or menu bar back. A file of
+    its own, not a field in ui.json: the page writes ui.json and would overwrite it."""
+    _write_atomic(_base(base) / "show_request", repr(time.time()))
+
+
+def show_requested(base=None):
+    """When "show the pill" was last asked, or None."""
+    try:
+        v = float((_base(base) / "show_request").read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
 
 
 # -- control socket (shared by the barge trigger and the pill backend) -------

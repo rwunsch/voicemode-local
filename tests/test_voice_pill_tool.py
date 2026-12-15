@@ -127,6 +127,23 @@ def test_show_with_a_window_already_up(tool):
     assert "already" in out.lower()
 
 
+# FELIX #2177 (2026-12-02, a Mac): "show the pill" answered "already showing" while the pill
+# was minimized to the menu bar, and left it there. A running pill is asked to come back.
+def test_show_brings_back_a_running_pill_that_is_minimized(tool):
+    mod, st, pa, _ = tool
+    pa.alive, pa.result = True, False
+    assert st.show_requested() is None
+    out = run(mod, "show")
+    assert isinstance(st.show_requested(), float)
+    assert "already" in out.lower() and "minimized" in out.lower()
+
+
+def test_show_asks_nothing_of_a_pill_it_just_started(tool):
+    mod, st, pa, _ = tool
+    run(mod, "show")
+    assert st.show_requested() is None
+
+
 def test_show_names_why_the_window_was_not_started(tool):
     """A chat asked to open the pill must be able to say why it did not: the reasons are the ones
     pill_autostart.should_start/ensure already apply, so the tool names them, and a start that is

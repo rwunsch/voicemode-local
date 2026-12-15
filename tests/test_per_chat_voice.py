@@ -672,3 +672,36 @@ def test_a_one_turn_voice_of_another_language_leaves_the_users_pick_in_force(bas
     st.set_override(ME, "bf_emma", None, base, assigned="random")
     enter(ME, "p_de_thorsten", base)
     assert st.session_voice(ME, base) == ("p_de_thorsten", "German")
+
+
+# Talos #2219 r3: a chat with the user's English pick that passes a German voice speaks German
+# that turn (precedence 1: the voice follows the language of the text), but voices_in_use
+# counted only the English pick, so a new German chat could be given the same German voice.
+
+def test_a_one_turn_voice_of_another_language_is_in_use_too(base, others, monkeypatch):
+    pool = {**POOL, "German": ["p_de_thorsten", "p_de_eva"]}
+    monkeypatch.setattr(st, "VOICE_POOL", lambda home=None: {k: list(v) for k, v in pool.items()})
+    enter(ME, None, base)
+    st.set_override(ME, "am_puck", None, base)              # the user's pick for this chat
+    enter(ME, "p_de_thorsten", base)                        # spoken: German text, German voice
+    assert st._read_json(st._session_path(ME, base))["voice"] == "p_de_thorsten"
+    in_use = st.voices_in_use(base)
+    assert in_use.get("am_puck") == ME and in_use.get("p_de_thorsten") == ME
+    st.set_last_choice(None, "German", base)                # a new chat of German
+    c, = others(1)
+    enter(c, None, base)
+    assert st.get_override(c, base)["voice"] == "p_de_eva"
+    # the next turn speaks English again (no voice passed): only the pick is in use
+    enter(ME, None, base)
+    assert "p_de_thorsten" not in st.voices_in_use(base, exclude=c)
+
+
+def test_a_voice_of_the_same_language_as_the_pick_is_not_held_as_well(base, others):
+    """The last turn spoke a voice of the pick's language before the user picked: the next turn
+    speaks the pick, so only the pick is in use (no stale reservation)."""
+    enter(ME, None, base)
+    a, = others(1)
+    enter(a, "bf_emma", base)                               # its own English voice
+    st.set_override(a, "am_puck", None, base)               # then the user's pick, not spoken yet
+    in_use = st.voices_in_use(base)
+    assert in_use.get("am_puck") == a and "bf_emma" not in in_use

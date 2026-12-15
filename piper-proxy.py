@@ -9,15 +9,27 @@ Piper CLI:          piper --model <path> --output_file <tmp.wav>
 
 Usage:
     python3 piper-proxy.py [--port 8881] [--voices-file voices/piper-voices.json] [--models-dir models/piper]
-                           [--no-warmup]
+                           [--no-warmup] [--no-download]
 
 Warm-up (default on; off with --no-warmup or env VOICEMODE_PIPER_WARMUP=0): after pre-loading
 the default voice, it speaks "Hallo." once and converts the audio before the proxy serves, so
 the first real request does not pay the first-call cost (2026-11-18, n=3: the lazy scipy
 import in convert_wav, 3.8-7.6 s). Log line: "[piper-proxy] warm-up: <seconds> s".
+
+Downloads (2026-12-15, FELIX review): a listed voice whose model is missing is downloaded from
+Hugging Face rhasspy/piper-voices v1.0.0 on first use, as before. When the voice's entry in the
+voices file has "sha256": {"onnx": ..., "onnx.json": ...}, each file is written beside its
+target as its own temporary <name>.<random>.part, checked, and moved into place only when it matches (else HTTP 502 and the
+part is removed). --no-download (or env VOICEMODE_PIPER_NO_DOWNLOAD=1/true/yes/on), as
+kokoro-onnx-server.py --no-download: a missing model file is never downloaded. At start a
+missing file of the default voice exits 1 naming it and its URL; per request it is HTTP 503
+naming the file; /v1/audio/voices lists only the voices whose two files are present.
+Only p_de_thorsten and p_de_eva carry a sha256 in voices/piper-voices.json; the other voices
+have no hash yet and are downloaded unchecked unless --no-download is set.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -57,6 +69,99 @@ def resolve_piper_bin():
     if cand.exists():
         return str(cand)
     return "piper"
+
+
+NO_DOWNLOAD_ENV = "VOICEMODE_PIPER_NO_DOWNLOAD"
+MODEL_SUFFIXES = (".onnx", ".onnx.json")   # piper loads <model>.onnx and <model>.onnx.json
+
+
+def no_download_enabled(flag):
+    """--no-download, or VOICEMODE_PIPER_NO_DOWNLOAD saying 1, true, yes or on."""
+    if flag:
+        return True
+    return os.environ.get(NO_DOWNLOAD_ENV, "").strip().strip("\"'").lower() in ("1", "true", "yes", "on")
+
+
+def model_base_url(piper_model):
+    """The Hugging Face URL of a model, without its suffix.
+
+    Model name format: <lang_REGION>-<name>-<quality>, e.g. de_DE-thorsten-high:
+    lang = de, lang_REGION = de_DE, name = thorsten, quality = high. Some names have
+    underscores (eva_k) or a single segment (x), so it is split from both ends."""
+    parts = piper_model.split("-")
+    lang_region = parts[0]             # de_DE
+    # Last part is always quality
+    quality = parts[-1] if len(parts) > 2 else (parts[1] if len(parts) == 2 else "medium")
+    # Middle parts (joined) are the name
+    if len(parts) > 2:
+        name = "-".join(parts[1:-1])
+    elif len(parts) == 2:
+        # ambiguous: could be name or quality. Treat as name with default quality.
+        name = parts[1]
+    else:
+        name = "unknown"
+    lang = lang_region.split("_")[0]   # de
+    return (f"https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0"
+            f"/{lang}/{lang_region}/{name}/{quality}/{piper_model}")
+
+
+def model_files(models_dir, piper_model):
+    """[(path, suffix)] of the two files a Piper voice needs."""
+    return [(pathlib.Path(models_dir) / f"{piper_model}{suffix}", suffix) for suffix in MODEL_SUFFIXES]
+
+
+def missing_files(models_dir, piper_model):
+    return [(path, suffix) for path, suffix in model_files(models_dir, piper_model) if not path.exists()]
+
+
+def missing_explanation(path, url):
+    return (f"--no-download is set, so it is not downloaded. Get it from {url} and save it as "
+            f"{path} (or run without --no-download).")
+
+
+def fetch_url(url, dest):
+    """Download url to dest (tests replace this)."""
+    urllib.request.urlretrieve(url, dest)
+
+
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _read_umask():
+    # os.umask can only be read by setting it, so it is read once at import (no race with threads).
+    current = os.umask(0)
+    os.umask(current)
+    return current
+
+
+_UMASK = _read_umask()
+
+
+def download_checked(url, dest, sha256=None):
+    """Download url to dest through a temporary <name>.<random>.part beside it, its own for each
+    download, so two first requests for a voice cannot clobber each other's file; with sha256, a
+    part that does not match is removed and ValueError raised, so a bad file never takes the
+    model's place."""
+    dest = pathlib.Path(dest)
+    fd, name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".part", dir=dest.parent)
+    os.close(fd)
+    part = pathlib.Path(name)
+    try:
+        fetch_url(url, part)
+        if sha256:
+            got = sha256_of(part)
+            if got.lower() != str(sha256).lower():
+                raise ValueError(f"sha256 of {dest.name} is {got}, expected {sha256}")
+        os.chmod(part, 0o666 & ~_UMASK)  # mkstemp makes 0600; a model file is not a secret
+        os.replace(part, dest)
+    finally:
+        if part.exists():
+            part.unlink()
 
 
 # Warm cache of loaded PiperVoice models, keyed by model path. Loading the
@@ -181,6 +286,7 @@ class PiperProxyHandler(BaseHTTPRequestHandler):
     voices_config = {}
     models_dir = pathlib.Path("models/piper")
     piper_bin = "piper"
+    no_download = False   # --no-download / VOICEMODE_PIPER_NO_DOWNLOAD
 
     def do_GET(self):
         if self.path == "/health":
@@ -199,6 +305,9 @@ class PiperProxyHandler(BaseHTTPRequestHandler):
             })
         elif self.path == "/v1/audio/voices":
             voices = self.voices_config.get("voices", [])
+            if self.no_download:
+                # Only what can speak: a voice whose files are missing would only fail.
+                voices = [v for v in voices if not missing_files(self.models_dir, v.get("piper_model", ""))]
             # Emit BOTH shapes: "data" for OpenAI-style clients, and "voices"
             # for voice-mode's discovery probe (voice_mode/voices.py only
             # accepts a {"voices": [...]} wrapper or a bare list — an
@@ -242,17 +351,28 @@ class PiperProxyHandler(BaseHTTPRequestHandler):
         piper_model = voice_entry["piper_model"]
         model_path = self.models_dir / f"{piper_model}.onnx"
 
-        # Download model if missing
-        if not model_path.exists():
+        # Download the model if missing; never with --no-download.
+        missing = missing_files(self.models_dir, piper_model)
+        if missing and self.no_download:
+            path, suffix = missing[0]
+            self.send_error(503, f"Model file missing: {path}",
+                            missing_explanation(path, model_base_url(piper_model) + suffix))
+            return
+        if missing:
             try:
-                self._download_model(piper_model, model_path)
+                self._download_model(piper_model, model_path, voice_entry.get("sha256"))
             except Exception as e:
                 self.send_error(502, f"Failed to download model: {e}")
                 return
 
         # Synthesize. Prefer the in-process piper Python API (model stays warm
         # across requests); fall back to the CLI only if the API is unavailable.
-        voice = load_piper_voice(model_path)
+        try:
+            voice = load_piper_voice(model_path)
+        except Exception as e:
+            # A corrupt file: answer, rather than drop the connection with no response.
+            self.send_error(500, f"could not load the voice model {model_path.name}: {str(e)[:200]}")
+            return
         if voice is not None:
             try:
                 wav_bytes = synthesize_wav_bytes(voice, text)
@@ -316,48 +436,15 @@ class PiperProxyHandler(BaseHTTPRequestHandler):
             if tmp_path and os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
-    def _download_model(self, piper_model, model_path):
-        """Download .onnx and .onnx.json from HuggingFace rhasspy/piper-voices.
-
-        Model name format: de_DE-thorsten-high
-          lang        = de
-          lang_REGION = de_DE
-          name        = thorsten
-          quality     = high
-        """
-        # Parse model name: <lang_REGION>-<name>-<quality>
-        # Examples: de_DE-thorsten-high, de_DE-eva_k-x_low, ko_KR-x_medium
-        # The name and quality are everything between the first and last hyphen,
-        # but some models have underscores in names (eva_k) or single-segment
-        # names (x). We split from both ends to handle all cases.
-        parts = piper_model.split("-")
-        # First part is always lang_REGION
-        lang_region = parts[0]             # de_DE
-        # Last part is always quality
-        quality = parts[-1] if len(parts) > 2 else (parts[1] if len(parts) == 2 else "medium")
-        # Middle parts (joined) are the name
-        if len(parts) > 2:
-            name = "-".join(parts[1:-1])
-        elif len(parts) == 2:
-            # ambiguous: could be name or quality. Treat as name with default quality.
-            name = parts[1]
-        else:
-            name = "unknown"
-
-        lang = lang_region.split("_")[0]   # de
-
-        base_url = (
-            f"https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0"
-            f"/{lang}/{lang_region}/{name}/{quality}/{piper_model}"
-        )
-
-        model_path.parent.mkdir(parents=True, exist_ok=True)
-
-        for suffix in [".onnx", ".onnx.json"]:
+    def _download_model(self, piper_model, model_path, sha256=None):
+        """Download the missing .onnx / .onnx.json from HuggingFace rhasspy/piper-voices, each
+        checked against sha256 ({"onnx": ..., "onnx.json": ...}) where the voice has one."""
+        base_url = model_base_url(piper_model)
+        pathlib.Path(model_path).parent.mkdir(parents=True, exist_ok=True)
+        for dest, suffix in missing_files(pathlib.Path(model_path).parent, piper_model):
             url = base_url + suffix
-            dest = model_path.parent / (model_path.name.replace(".onnx", suffix) if suffix == ".onnx.json" else model_path.name)
             print(f"[piper-proxy] Downloading {url}")
-            urllib.request.urlretrieve(url, dest)
+            download_checked(url, dest, (sha256 or {}).get(suffix.lstrip(".")))
 
     def _json_response(self, data, status=200):
         body = json.dumps(data).encode()
@@ -393,6 +480,12 @@ def main():
         help="Only pre-load the default voice; skip its one tiny synthesis before serving "
              "(also: env VOICEMODE_PIPER_WARMUP=0)",
     )
+    parser.add_argument(
+        "--no-download",
+        action="store_true",
+        help="Never download a missing model: exit 1 if the default voice's is missing, answer "
+             "503 for another voice's (also: env VOICEMODE_PIPER_NO_DOWNLOAD=1)",
+    )
     args = parser.parse_args()
 
     voices_path = pathlib.Path(args.voices_file)
@@ -412,6 +505,24 @@ def main():
     PiperProxyHandler.voices_config = voices_config
     PiperProxyHandler.models_dir = models_dir
     PiperProxyHandler.piper_bin = resolve_piper_bin()
+    PiperProxyHandler.no_download = no_download_enabled(args.no_download)
+
+    default_voice = voices_config.get("default_voice", "")
+    default_entry = next(
+        (v for v in voices_config.get("voices", []) if v["id"] == default_voice),
+        None,
+    )
+    if PiperProxyHandler.no_download and default_entry is not None:
+        missing = missing_files(models_dir, default_entry["piper_model"])
+        for path, suffix in missing:
+            url = model_base_url(default_entry["piper_model"]) + suffix
+            print(f"Error: Piper model file missing: {path}\n"
+                  f"  --no-download is set, so it is not downloaded. Get it from:\n"
+                  f"  {url}\n"
+                  f"  and save it as {path} (or run without --no-download).",
+                  file=sys.stderr, flush=True)
+        if missing:
+            sys.exit(1)
 
     # ThreadingHTTPServer, not HTTPServer: the proxies are shared by every
     # concurrent voice-mode process on this machine. A single-threaded
@@ -426,11 +537,6 @@ def main():
 
     # Pre-warm the default voice so the FIRST request isn't a cold model load
     # (which would time out the caller and trigger an OpenAI fallback).
-    default_voice = voices_config.get("default_voice", "")
-    default_entry = next(
-        (v for v in voices_config.get("voices", []) if v["id"] == default_voice),
-        None,
-    )
     if default_entry is not None:
         model_path = models_dir / f"{default_entry['piper_model']}.onnx"
         if model_path.exists():

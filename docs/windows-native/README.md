@@ -370,7 +370,9 @@ its `piper-tts` line never ran for that mode (it is gone now), and the launcher 
 **What runs.** `piper-proxy.py`, the same OpenAI-compatible server as on Linux, copied into
 `runtime\services` with `services\piper-voices.json`, which lists only the installed voices
 (`p_de_thorsten`, de_DE-thorsten-high, and `p_de_eva`, de_DE-eva_k-x_low), so it never offers or
-downloads another. It is a third service of the profile (`piper`, readiness `/health` answering
+downloads another. If one of their files disappears while it runs, it is downloaded again only
+through a SHA-256 check (the voices carry the same `sha256` as `dependencies.json`, 2026-12-15);
+`--no-download` / `VOICEMODE_PIPER_NO_DOWNLOAD=1` forbids even that (not passed by this profile). It is a third service of the profile (`piper`, readiness `/health` answering
 `{"status": "ok"}`), started, watched, restarted and stopped by the voice host like TTS and STT,
 on `127.0.0.1` only, on the first free port of **28900-28919**, or `VOICEMODE_NATIVE_PIPER_PORT`
 first. That range avoids 8880-8882, 2022, 9000, FELIX's 18880-18899 and 12022-12041, and our TTS
