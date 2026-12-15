@@ -60,6 +60,21 @@ def test_voice_home_from_the_setting(raw, want):
     assert vh.voice_home(read) == want
 
 
+@pytest.mark.parametrize("raw", [r"\\wsl.localhost\Ubuntu\home\u\.voicemode",
+                                 r'"\\wsl.localhost\Ubuntu\home\u\.voicemode"'])
+def test_a_wsl_localhost_home_keeps_its_windows_form(raw):
+    """Parked from Task 2: on Linux Path(raw) == Path(raw) proves nothing; the text handed on
+    must still be the same UNC path as Windows reads it."""
+    from pathlib import PureWindowsPath
+    read = lambda name, default=None: raw if name == vh.HOME_SETTING else default  # noqa: E731
+    got = PureWindowsPath(str(vh.voice_home(read)))
+    assert got == PureWindowsPath(r"\\wsl.localhost\Ubuntu\home\u\.voicemode")
+    assert got.anchor == "\\\\wsl.localhost\\Ubuntu\\"
+    assert got.parts[1:] == ("home", "u", ".voicemode")
+    assert PureWindowsPath(str(got / "pill" / "listening.json")) == \
+        PureWindowsPath(r"\\wsl.localhost\Ubuntu\home\u\.voicemode\pill\listening.json")
+
+
 def test_voice_home_reads_the_environment_by_default(home, monkeypatch):
     assert vh.voice_home() is None
     monkeypatch.setenv(vh.HOME_SETTING, str(home))

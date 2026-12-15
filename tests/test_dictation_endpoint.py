@@ -387,6 +387,163 @@ def test_main_off_windows_says_not_supported_and_exits_0(monkeypatch, capsys):
     assert "not supported here" in capsys.readouterr().err
 
 
+def test_main_picks_the_keys_module_of_the_platform():
+    """Dictation standalone Task 6: main loads the platform's keys module by name; none here."""
+    assert dictation.platform_keys("win32") is dw
+    assert dictation.platform_keys("linux") is None
+
+
+class _MainWorld:
+    """main() on a pretend Windows with FakeKeys; the stop handlers are not installed (they
+    would replace pytest's Ctrl-C handler)."""
+
+    def __init__(self, monkeypatch, keys=None):
+        self.keys = keys or FakeKeys()
+        self.handlers = []
+        monkeypatch.setattr(dictation.sys, "platform", "win32")
+        monkeypatch.setattr(dictation, "platform_keys", lambda platform=None: self.keys)
+        monkeypatch.setattr(dictation, "install_stop_handlers", lambda stop: self.handlers.append(stop))
+
+
+@posix
+def test_a_second_dictate_run_exits_0_at_once_when_the_endpoint_is_taken(base, monkeypatch, tmp_path):
+    log_file = tmp_path / "run" / "dictation.log"
+    with Helper(base) as first:
+        _wait(first.keys.looping.is_set, "the first loop")
+        world = _MainWorld(monkeypatch)
+        began = time.monotonic()
+        assert dictation.main(["--log", str(log_file)]) == 0
+        assert time.monotonic() - began < 1.0
+        assert world.keys.registered == []                      # never took the shortcut
+        assert dictation_client.status(base)["state"] == "idle"   # the first still answers
+    text = log_file.read_text(encoding="utf-8")
+    assert "already_running" in text
+    assert "voice_mode.dictation" in text                       # the helper's own log lines
+    # The handler is gone again: a later log line does not reach the file.
+    logging.getLogger("voice_mode.dictation").warning("after main")
+    assert "after main" not in log_file.read_text(encoding="utf-8")
+
+
+@posix
+def test_main_with_log_writes_the_helpers_lines_to_that_file_and_runs_until_stopped(base, monkeypatch, tmp_path):
+    log_file = tmp_path / "deeper" / "run" / "dictation.log"
+    world = _MainWorld(monkeypatch)
+    monkeypatch.setattr(dictation, "recogniser", lambda: None)
+    monkeypatch.setattr(dictation, "sounddevice_mic", lambda: _no_mic)
+    monkeypatch.setattr(dictation, "_own_box", lambda: None)
+    rc = []
+    t = threading.Thread(target=lambda: rc.append(dictation.main(["--log", str(log_file)])), daemon=True)
+    t.start()
+    _wait(world.keys.looping.is_set, "the loop")
+    assert dictation_client.status(base)["state"] == "idle"
+    world.handlers[0].set()                                     # what Ctrl-C or SIGTERM does
+    t.join(WAIT)
+    assert rc == [0]
+    text = log_file.read_text(encoding="utf-8")
+    assert "dictation: ready" in text and "dictation: stopped" in text
+
+
+def test_main_says_not_supported_off_windows_also_with_a_log(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(dictation.sys, "platform", "linux")
+    log_file = tmp_path / "dictation.log"
+    assert dictation.main(["--log", str(log_file)]) == 0
+    assert "not supported here" in capsys.readouterr().err
+
+
+# -- the local voice state: one read in flight (parked from Task 2) -----------------------
+
+def test_a_stuck_local_voice_state_read_is_not_started_again(monkeypatch):
+    gate = threading.Event()
+    calls = []
+
+    def status():
+        calls.append(1)
+        gate.wait(WAIT)
+        return {}
+    read = dictation.voice_state_reader(status=status, paused=lambda: False, muted=lambda: False,
+                                        timeout=0.05, homes=[])
+    try:
+        for _ in range(3):
+            began = time.monotonic()
+            with pytest.raises(TimeoutError):
+                read()
+            assert time.monotonic() - began < 0.3
+        assert len(calls) == 1                                  # one stuck read, not three
+        assert sum(t.name == "dictation-voice-state" for t in threading.enumerate()) == 1
+    finally:
+        gate.set()
+    _wait(lambda: not any(t.name == "dictation-voice-state" for t in threading.enumerate()), "the read")
+    assert read() == "free"                                     # unstuck: read again
+    assert len(calls) == 2
+
+
+# -- the voice home's talk key, missed at start: read again later, never at a press -------
+
+@posix
+def test_a_home_talk_key_missed_at_start_is_read_again_off_the_press_path(base, monkeypatch, caplog):
+    import dictation_voice_home as vh
+    home = base / "wsl-home"
+    (home / "pill").mkdir(parents=True)
+    (home / "voicemode.env").write_text("VOICEMODE_PTT_KEY=ctrl+alt+space\n", encoding="utf-8")
+    monkeypatch.setenv(vh.HOME_SETTING, str(home))
+    monkeypatch.setattr(vh, "HOME_ENV_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(dictation, "TALK_RECHECK_S", 0.05)
+    gate = threading.Event()
+    real = vh._read_home_env
+    readers = []
+
+    def slow_then_real(h):
+        readers.append(threading.current_thread().name)
+        if len(readers) == 1:
+            gate.wait(WAIT)                                     # WSL slow at helper start
+        return real(h)
+    monkeypatch.setattr(vh, "_read_home_env", slow_then_real)
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")                # started with the key: no clash seen
+        assert h.keys.registered == [parse("ctrl+alt+space")]
+        gate.set()
+        _wait(lambda: dictation_client.status(base).get("state") == "problem", "the late clash")
+        got = dictation_client.status(base)
+        assert "push-to-talk" in got["message"] and "Ctrl+Alt+Space" in got["message"]
+        assert got["message"] != dictation.KEYS_STOPPED         # the reason, not "stopped working"
+        assert h.keys.stopped.is_set()                          # the shortcut is given up
+        time.sleep(0.2)
+        assert h.thread.is_alive()                              # still serving status
+        assert dictation_client.status(base)["message"] == got["message"]
+    assert "key_same_as_talk_late" in caplog.text
+    assert all(name.startswith("dictation-voice-home") for name in readers)
+
+
+@posix
+def test_a_home_talk_key_read_again_without_a_clash_stops_reading(base, monkeypatch):
+    import dictation_voice_home as vh
+    home = base / "wsl-home"
+    (home / "pill").mkdir(parents=True)
+    (home / "voicemode.env").write_text("VOICEMODE_PTT_KEY=f8\n", encoding="utf-8")
+    monkeypatch.setenv(vh.HOME_SETTING, str(home))
+    monkeypatch.setattr(vh, "HOME_ENV_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(dictation, "TALK_RECHECK_S", 0.05)
+    gate = threading.Event()
+    real = vh._read_home_env
+    reads = []
+
+    def slow_then_real(h):
+        reads.append(1)
+        if len(reads) == 1:
+            gate.wait(WAIT)
+        return real(h)
+    monkeypatch.setattr(vh, "_read_home_env", slow_then_real)
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        gate.set()
+        _wait(lambda: len(reads) >= 2, "the second read")
+        time.sleep(0.4)
+        assert len(reads) == 2                                  # read once more, then no more
+        assert dictation_client.status(base)["state"] == "idle"
+        assert not h.keys.stopped.is_set()
+
+
 # -- the wiring --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("status,paused,want", [

@@ -2826,7 +2826,7 @@ def test_status_survives_a_pill_backend_check_that_fails(vn, home, tmp_path, mon
     assert "Pill: not running; it starts with the voice connector." in _helper_lines(capsys.readouterr().out)
 
 
-# ----- dictation (Task 5): the helper, started and stopped by VOICEMODE_DICTATE -------------------
+# ----- dictation: the helper runs on its own (dictation standalone Task 6), VOICEMODE_DICTATE ------
 
 
 def test_dictate_is_a_switch(vn):
@@ -2844,6 +2844,13 @@ def test_dictate_on_off_status_reach_the_dictation_switch(vn, home, monkeypatch)
     assert seen == [["dictation", "on"], ["dictation", "off"], ["dictation", "status"]]
     with pytest.raises(SystemExit):
         vn.main(["dictate", "auto"])          # auto is barge's only
+
+
+@pytest.mark.parametrize("command", ["pill", "ptt", "barge"])
+def test_run_is_dictates_only(vn, home, monkeypatch, command):
+    monkeypatch.setattr(vn, "native_root", lambda allow_outside=False: Path("/nowhere"))
+    with pytest.raises(SystemExit):
+        vn.main([command, "run"])
 
 
 @pytest.mark.parametrize("value,on", [("on", True), ("ON", True), ('"on"', True), ("true", True),
@@ -2864,48 +2871,52 @@ def test_dictation_unset_is_not_started_at_launch(vn, home, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("host", [False, True])
-def test_dictation_on_is_started_at_launch(vn, home, tmp_path, monkeypatch, host):
+def test_dictation_on_is_not_started_by_the_voice_host(vn, home, tmp_path, monkeypatch, host):
+    """Dictation standalone Task 6: VOICEMODE_DICTATE in a voice connector's environment starts
+    nothing; the helper runs on its own (`dictate run`)."""
     root = tmp_path / "root"
     world = FakeWorld(vn, monkeypatch, root, host=host)
     runtime = _fake_runtime(vn, root)
     monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
     monkeypatch.setattr(vn, "check_models", lambda runtime: None)
     monkeypatch.setenv("VOICEMODE_DICTATE", "on")
+    _env_file(home, "VOICEMODE_DICTATE=on\n")
     assert vn.launch(root) == 0
-    events = _non_events(world.events)
-    at = events.index
-    assert at("spawn:stt") < at("spawn:dictation") < at("spawn:voice-mode")
-    assert "kill:dictation" in world.events            # stopped with the last connector
+    assert "spawn:voice-mode" in world.events
+    assert "spawn:dictation" not in world.events
+    assert "dictation" not in (json.loads((root / "run" / "state.json").read_text())
+                               if (root / "run" / "state.json").exists() else {})
+    modes = root / "run" / "modes.json"
+    assert "dictation" not in (json.loads(modes.read_text()) if modes.exists() else {})
 
 
-def test_dictate_switch_starts_and_stops_the_helper(vn, home, tmp_path, monkeypatch, capsys):
+def test_dictate_switch_writes_the_setting_and_leaves_the_voice_host_alone(vn, home, tmp_path, monkeypatch,
+                                                                          capsys):
     s = Switch(vn, home, tmp_path, monkeypatch)
     assert vn.switch(s.root, "dictation", "on") == 0
     assert "VOICEMODE_DICTATE=on" in s.env_file()
-    assert [e for e in s.events if e.startswith("spawn:")] == ["spawn:dictation"]
-    entry = s.state()["dictation"]
-    assert _owned(vn, entry) and str(s.runtime) in " ".join(entry["command"])
-    assert "voice_mode.dictation" in " ".join(entry["command"])
-    assert _host_mode(vn, s.root, "dictation") == ("on", None)   # the host's next look keeps it
+    assert [e for e in s.events if e.startswith("spawn:")] == []        # no host helper
+    assert "dictation" not in (s.state() if (s.root / "run" / "state.json").exists() else {})
     out = capsys.readouterr().out
-    assert "Dictation is on: VOICEMODE_DICTATE=on" in out and f"started (process {entry['pid']})" in out
-    s.events.clear()
+    assert "Dictation is on: VOICEMODE_DICTATE=on" in out
+    assert "dictate run" in out
     assert vn.switch(s.root, "dictation", "off") == 0
     assert "VOICEMODE_DICTATE=off" in s.env_file()
-    assert s.events == ["kill:dictation"]
-    assert "dictation" not in s.state()
-    assert _host_mode(vn, s.root, "dictation") == ("off", None)
+    assert [e for e in s.events if e.startswith(("spawn:", "kill:"))] == []
+    modes = s.root / "run" / "modes.json"
+    assert "dictation" not in (json.loads(modes.read_text()) if modes.exists() else {})
 
 
-def test_dictate_status_is_on_or_off_then_the_helper(vn, home, tmp_path, monkeypatch, capsys):
+def test_dictate_status_is_on_or_off_then_how_the_helper_runs(vn, home, tmp_path, monkeypatch, capsys):
     s = Switch(vn, home, tmp_path, monkeypatch)
     vn.switch(s.root, "dictation", "status")
-    assert capsys.readouterr().out.splitlines() == ["off", "helper: not running"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "off" and len(lines) == 2 and "dictate run" in lines[1]
     vn.switch(s.root, "dictation", "on")
     capsys.readouterr()
     vn.switch(s.root, "dictation", "status")
-    pid = s.state()["dictation"]["pid"]
-    assert capsys.readouterr().out.splitlines() == ["on", f"helper: running (process {pid})"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "on" and "dictate run" in lines[1]
 
 
 def test_status_has_a_dictation_line(vn, home, tmp_path):
@@ -2913,16 +2924,132 @@ def test_status_has_a_dictation_line(vn, home, tmp_path):
     lines = vn.helper_status_lines(root, {}, {})
     assert "Dictation: off." in lines
     _env_file(home, "VOICEMODE_DICTATE=on\n")
-    lines = vn.helper_status_lines(root, {}, {"dictation": {"pid": 42}})
-    assert "Dictation: running (process 42)." in lines
+    lines = [line for line in vn.helper_status_lines(root, {}, {}) if line.startswith("Dictation")]
+    assert len(lines) == 1 and "on its own" in lines[0]
+    assert "starts with the voice connector" not in lines[0]
 
 
 def test_dictation_on_turns_the_control_channel_on(vn, home, monkeypatch):
-    """The helper reads the voice server's status (is it listening?) over the control channel."""
+    """A native voice's listening stays visible to the helper: it reads the voice server's
+    status (is it listening?) over the control channel, also now that it runs on its own."""
     _clear(monkeypatch, *SPEECH_SETTINGS)
     assert vn.CONTROL_CHANNEL not in vn.voice_mode_settings()
     _env_file(home, "VOICEMODE_DICTATE=on\n")
     assert vn.voice_mode_settings()[vn.CONTROL_CHANNEL] == "true"
+
+
+# -- dictate run: the helper on its own ------------------------------------------------------------
+
+def test_dictate_run_without_a_runtime_is_one_line_naming_setup(vn, home, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    root.mkdir()
+    monkeypatch.setattr(vn, "native_root", lambda allow_outside=False: root)
+    monkeypatch.setattr(vn, "WINDOWS", True)    # no restart under the runtime's Python either
+    monkeypatch.setattr(vn, "restart_with_runtime_python",
+                        lambda root, args: pytest.fail("dictate run needs no psutil"))
+    assert vn.main(["dictate", "run"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    lines = err.splitlines()
+    assert len(lines) == 1 and "setup" in lines[0]
+
+
+# The only environment names the fake helper records: never the whole environment (it may hold
+# tokens, and a failing assert would print it).
+_SEEN_KEYS = {"VOICEMODE_DICTATE_KEY", "VOICEMODE_DICTATE_VOICE_HOME", "VOICEMODE_DICTATE_STT_URLS",
+              "VOICEMODE_PTT_KEY", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "VOICEMODE_DICTATE_STT_COMMAND",
+              "VOICEMODE_NATIVE_ROOT", "VOICEMODE_STT_BASE_URLS"}
+
+
+def _helper_runtime(vn, root, code=0):
+    """A runtime whose helper Python is this interpreter and whose voice_mode.dictation is a fake
+    that records its argv, its environment and the install's run folder as it found it."""
+    runtime = _fake_runtime(vn, root)
+    python = vn.helper_python(runtime)
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    package = runtime / "voice_mode"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "dictation.py").write_text(
+        "import json, os, sys\n"
+        f"run = {str(root / 'run')!r}\n"
+        "found = sorted(os.listdir(run)) if os.path.isdir(run) else None\n"
+        "with open(os.path.join(os.getcwd(), 'seen.json'), 'w') as f:\n"
+        f"    keys = {sorted(_SEEN_KEYS)!r}\n"
+        "    env = {k: os.environ[k] for k in keys if k in os.environ}\n"
+        "    json.dump({'argv': sys.argv, 'env': env, 'run': found}, f)\n"
+        f"sys.exit({code})\n")
+    return runtime
+
+
+def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root, code=7)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    assert vn.dictate_run(root) == 7
+    seen = json.loads((runtime / "seen.json").read_text())
+    assert seen["argv"][1:] == ["--log", str(root / "run" / "dictation.log")]
+    assert seen["argv"][0].endswith(str(Path("voice_mode") / "dictation.py"))
+
+
+def test_the_helper_python_is_pythonw_on_windows(vn, tmp_path, monkeypatch):
+    runtime = tmp_path / "runtime" / "abc"
+    monkeypatch.setattr(vn, "WINDOWS", True)
+    assert vn.helper_python(runtime) == runtime / ".venv/Scripts/pythonw.exe"
+    assert vn.dictation_command(tmp_path, runtime) == [
+        str(runtime / ".venv/Scripts/pythonw.exe"), "-m", "voice_mode.dictation",
+        "--log", str(tmp_path / "run" / "dictation.log")]
+
+
+def test_dictate_run_command_line_holds_no_setting_values_and_no_words(vn, home, tmp_path, monkeypatch):
+    """Settings reach the helper through its environment only (Global Constraints: nothing of
+    the settings or of what is dictated on a command line)."""
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    secret = {"VOICEMODE_DICTATE_KEY": "ctrl+alt+f9", "VOICEMODE_DICTATE_VOICE_HOME": "/wsl/voicehome",
+              "VOICEMODE_DICTATE_STT_URLS": "http://127.0.0.1:2022/v1", "VOICEMODE_PTT_KEY": "f8"}
+    for name, value in secret.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.delenv("VOICEMODE_STT_BASE_URLS", raising=False)   # none set here: none added
+    calls = []
+    real_popen = vn.subprocess.Popen
+    monkeypatch.setattr(vn.subprocess, "Popen", lambda argv, **kw: calls.append(list(argv)) or real_popen(argv, **kw))
+    assert vn.dictate_run(root) == 0
+    assert calls == [vn.dictation_command(root, runtime)]
+    line = " ".join(calls[0])
+    for value in secret.values():
+        assert value not in line
+    assert calls[0][1:] == ["-m", "voice_mode.dictation", "--log", str(root / "run" / "dictation.log")]
+    env = json.loads((runtime / "seen.json").read_text())["env"]
+    for name, value in secret.items():
+        assert env[name] == value                       # the environment carries them
+    assert "HTTPS_PROXY" not in env and "https_proxy" not in env
+    assert "127.0.0.1" in env["NO_PROXY"]
+    command = json.loads(env["VOICEMODE_DICTATE_STT_COMMAND"])
+    assert command[1:] == [str(vn.SCRIPT), "serve", "--stt-only"]
+    assert env["VOICEMODE_NATIVE_ROOT"] == str(root)
+    # The helper's own speech-server order (dictation_speech.candidates) is not overridden.
+    assert "VOICEMODE_STT_BASE_URLS" not in env
+
+
+def test_dictate_run_starts_the_helper_with_no_voice_host_no_lease_and_no_pill(vn, home, tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    _env_file(home, "VOICEMODE_DICTATE=on\nVOICEMODE_PILL=true\n")
+    never = lambda *a, **k: pytest.fail("dictate run started a voice host, a service or the pill")  # noqa: E731
+    monkeypatch.setattr(sv_host, "start_host", never)
+    monkeypatch.setattr(vn, "ensure_speech", never)
+    monkeypatch.setattr(vn, "start_pill", never)
+    assert vn.dictate_run(root) == 0
+    seen = json.loads((runtime / "seen.json").read_text())
+    assert seen["run"] in ([], None)                    # no state, lease, host or modes file
+    after = sorted(p.name for p in (root / "run").iterdir()) if (root / "run").exists() else []
+    assert set(after) <= {"dictation.log"}
+    assert not (root / "active.json").exists()          # nothing selected or written
 
 
 # -- the dictation helper's own speech recognition (dictation standalone, Task 4) -----------------

@@ -1139,11 +1139,12 @@ def test_the_helper_start_check_needs_a_voice_connector_not_any_lease(tmp_path, 
     assert checks[0]() is True
 
 
-def test_the_voice_connector_leaving_stops_barge_and_ptt_but_not_the_dictation_helper(tmp_path, monkeypatch):
-    """Review of Task 4: with only the dictation helper's STT lease left, the trigger and the
-    listener stop, but the dictation helper itself keeps running (its serve child holds that very
-    lease; stopping it would end the lease and dictation that runs on its own). Its start check
-    needs any lease, not a voice connector."""
+def test_the_voice_connector_leaving_stops_every_helper(tmp_path, monkeypatch):
+    """Dictation standalone Task 6: the dictation helper is no longer one of the host's helpers,
+    so no helper is exempt (the Task 4 VOICE_FREE_HELPERS exemption is gone). With only an
+    STT-only lease left (the standalone helper's serve child), every helper stops, whatever its
+    name, and none may start."""
+    assert not hasattr(host, "VOICE_FREE_HELPERS")
     spec = lambda name: HelperSpec([name], name, f"{name}.log", (), False)  # noqa: E731
     world = _host_world(tmp_path, monkeypatch,
                         helpers={"barge": spec("b"), "ptt": spec("p"), "dictation": spec("d")})
@@ -1164,8 +1165,6 @@ def test_the_voice_connector_leaving_stops_barge_and_ptt_but_not_the_dictation_h
     monkeypatch.setattr(host, "start_helper", start_helper)
     (world.root / "run/host.pid").write_text("99")
     assert host.host_main(world.file) == 0
-    assert "barge" in stopped and "ptt" in stopped
-    assert "dictation" not in stopped
+    assert {"barge", "ptt", "dictation"} <= set(stopped)
     monkeypatch.setattr(host, "live_leases", lambda profile: [21])
-    assert checks["dictation"]() is True
-    assert checks["barge"]() is False
+    assert checks and all(check() is False for check in checks.values())

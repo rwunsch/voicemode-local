@@ -116,6 +116,12 @@ def _read_home_env(home) -> dict:
 def home_setting(home, name):
     """`name` from the voice home's voicemode.env, or None (missing, unreadable, or slower than
     HOME_ENV_TIMEOUT_S). Read only."""
+    return home_setting_read(home, name)[0]
+
+
+def home_setting_read(home, name):
+    """(value, timed_out): home_setting's value, and whether the read was given up as too slow
+    (the home may still hold the setting: the caller can read again later)."""
     box, done = {}, threading.Event()
 
     def run():
@@ -128,6 +134,6 @@ def home_setting(home, name):
     threading.Thread(target=run, name=THREAD_NAME + "-env", daemon=True).start()
     if not done.wait(HOME_ENV_TIMEOUT_S):
         log.warning("dictation: voice_home_env_timeout")
-        return None
+        return None, True
     env = box.get("env")
-    return env.get(name) if isinstance(env, dict) else None
+    return (env.get(name) if isinstance(env, dict) else None), False

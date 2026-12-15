@@ -16,12 +16,14 @@ A press while a turn listens or writes is ignored, and so is a release with no t
 
 Nothing dictated is stored or logged: the log holds times, lengths, counts and result codes.
 
-The helper (Task 5): ``python -m voice_mode.dictation``, started by the voice host while
-VOICEMODE_DICTATE is on (vml_profiles/claude.py, kind "dictation"). ``main()`` runs on Windows
-only for now. ``run()`` serves the status at <base>/dictation.sock (``Endpoint``; read it with
-dictation_client.status), registers VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid
-one falls back to the default and says why in the status message) and runs the shortcut loop
-until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
+The helper: ``python -m voice_mode.dictation [--log FILE]``, on its own (dictation standalone
+Task 6): on Windows ``voicemode_native.py dictate run`` starts it (the runtime's pythonw.exe, its
+log in <root>\\run\\dictation.log), never the voice host, and it takes no lease itself.
+``main()`` loads the platform's keys module (PLATFORM_KEYS; Windows only for now) and, with
+--log, writes the helper's log lines (no words) to that file. ``run()`` serves the status at
+<base>/dictation.sock (``Endpoint``; read it with dictation_client.status), registers
+VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid one falls back to the default and
+says why in the status message) and runs the shortcut loop until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
 Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
 default ctrl+space; Task 7), which the helper then does not register at all. One helper per install: a second one that finds the endpoint answering exits.
 
@@ -45,7 +47,9 @@ environment only, never from a settings file.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
+import importlib
 import io
 import ipaddress
 import json
@@ -946,6 +950,7 @@ TALK_ENABLED_SETTING = "VOICEMODE_PTT_ENABLED"
 _OFF_WORDS = ("false", "0", "no", "off")
 KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
+TALK_RECHECK_S = 15.0      # a voice home's talk key missed at start (too slow) is read again this often
 MIC_OPEN_TIMEOUT_S = 3.0
 MIC_BLOCK_S = 0.05
 MIC_POLL_S = 0.1
@@ -959,7 +964,7 @@ def choose_key(text):
     return choose(text, DEFAULT_KEY)
 
 
-def same_as_talk(hk, setting=None, homes=None) -> str:
+def same_as_talk(hk, setting=None, homes=None, missed=None) -> str:
     """"" or why dictation must not take hk: push-to-talk (VOICEMODE_PTT_KEY, its default
     Ctrl+Space, on a Mac the old modifier setting) uses the same keys. One press would then
     talk and dictate at once. Not while VOICEMODE_PTT_ENABLED says off (false/0/no/off):
@@ -969,7 +974,7 @@ def same_as_talk(hk, setting=None, homes=None) -> str:
     Also VOICEMODE_PTT_KEY in each voice home's voicemode.env (`homes`; default: the
     VOICEMODE_DICTATE_VOICE_HOME setting), since the WSL relay listener reads it there. Read
     only, and a home that is missing or slow (dictation_voice_home.HOME_ENV_TIMEOUT_S) adds
-    nothing."""
+    nothing; a slow one is appended to `missed` (a list) when given, to be read again later."""
     read = setting or _st().setting
     if (read(TALK_ENABLED_SETTING, None) or "").strip().strip("\"'").strip().lower() in _OFF_WORDS:
         return ""
@@ -979,7 +984,9 @@ def same_as_talk(hk, setting=None, homes=None) -> str:
         home = dictation_voice_home.voice_home(read)
         homes = [home] if home is not None else []
     for home in homes:
-        word = dictation_voice_home.home_setting(home, TALK_KEY_SETTING)
+        word, slow = dictation_voice_home.home_setting_read(home, TALK_KEY_SETTING)
+        if slow and missed is not None:
+            missed.append(home)
         if word and word.strip():
             talks.append(talk_key(word, None, mac=mac)[0])
     for talk in talks:
@@ -1003,7 +1010,9 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
     once here, not at each press), read only (dictation_voice_home.remote_state): the first
     that is not free wins. All of it within the one `timeout`: a home still reading then counts
     as free, and a home whose earlier read is still stuck is not read again (no thread pile-up).
-    A local error or timeout is raised only when no home says listening or muted."""
+    A local error or timeout is raised only when no home says listening or muted. Like a home,
+    the local read is single-flight: while an earlier one is still stuck, none is started and
+    the local state counts as timed out at once (no thread pile-up on repeated presses)."""
     if status is None:
         status = lambda: _st()._status(_st().control_socket_path())  # noqa: E731
     if paused is None:
@@ -1022,10 +1031,16 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
         home = dictation_voice_home.voice_home()
         homes = [home] if home is not None else []
     readers = [dictation_voice_home.HomeReader(h, now) for h in homes]
+    local_busy = [None]   # the last local read's done event
+    busy_lock = threading.Lock()
 
     def read():
         deadline = time.monotonic() + timeout
         box, done = {}, threading.Event()
+        with busy_lock:
+            stuck = local_busy[0] is not None and not local_busy[0].is_set()
+            if not stuck:
+                local_busy[0] = done
 
         def run_it():
             try:
@@ -1034,9 +1049,16 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
                 box["error"] = exc
             finally:
                 done.set()
-        threading.Thread(target=run_it, name="dictation-voice-state", daemon=True).start()
+        if not stuck:
+            try:
+                threading.Thread(target=run_it, name="dictation-voice-state", daemon=True).start()
+            except RuntimeError:
+                done.set()
+                box["error"] = TimeoutError("the voice state could not be read")
         pending = [r.start() for r in readers]
-        if not done.wait(timeout):
+        if stuck:
+            local = TimeoutError("an earlier voice state read is still stuck")
+        elif not done.wait(timeout):
             local = TimeoutError("the voice state took too long")
         elif "error" in box:
             local = box["error"]
@@ -1248,7 +1270,8 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
     label = "+".join(shown(hk))
     if key_problem:
         log.warning("dictation: key_invalid, using %s", label)
-    same_keys = same_as_talk(hk, st.setting)
+    missed = []   # voice homes whose talk key was too slow to read now: read again later
+    same_keys = same_as_talk(hk, st.setting, missed=missed)
     if recognise is _DEFAULT:
         recognise = recogniser()
     if recognise is None:
@@ -1304,12 +1327,36 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 return
             log.info("dictation: ready key=%s", label)
             keys.loop(dictation.press, dictation.release)
-            if not stop.is_set():
+            if not stop.is_set() and not clash:
                 view.fail(KEYS_STOPPED)
                 log.warning("dictation: loop_ended")
         except Exception as exc:  # noqa: BLE001 - said in status; the helper stays up
             view.fail(FAILED)
             log.error("dictation: keys_failed %s", type(exc).__name__)
+
+    # A voice home's talk key missed at start (WSL slow): read again every TALK_RECHECK_S on
+    # its own thread, never at a press, until it is read. Found to be the dictation key: the
+    # shortcut is given up and the status says why, as at start.
+    clash = []
+    talk = {"homes": [] if same_keys else list(missed), "thread": None}
+
+    def talk_look():
+        still = []
+        try:
+            why = same_as_talk(hk, st.setting, homes=talk["homes"], missed=still)
+        except Exception as exc:  # noqa: BLE001 - said by name; read again later
+            log.warning("dictation: talk_key_read_failed %s", type(exc).__name__)
+            return
+        talk["homes"] = still
+        if why:
+            clash.append(why)
+            view.fail(why)
+            log.warning("dictation: key_same_as_talk_late key=%s", label)
+            try:
+                keys.stop()
+            except Exception as exc:  # noqa: BLE001 - the status says why already
+                log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
+            dictation.close()      # a held shortcut gets no release now (as at a stop, R13)
 
     # One loop per process (ruling R15): register() and loop() on this one thread.
     thread = threading.Thread(target=key_thread, name="dictation-keys", daemon=True)
@@ -1318,7 +1365,13 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         ready()
     try:
         next_look = time.monotonic() + IDLE_LOOK_S
+        next_talk = time.monotonic() + TALK_RECHECK_S
         while not stop.wait(0.1):
+            if talk["homes"] and not clash and time.monotonic() >= next_talk and \
+                    (talk["thread"] is None or not talk["thread"].is_alive()):
+                next_talk = time.monotonic() + TALK_RECHECK_S
+                talk["thread"] = threading.Thread(target=talk_look, name="dictation-talk-key", daemon=True)
+                talk["thread"].start()
             if idle_check is not None and time.monotonic() >= next_look:
                 next_look = time.monotonic() + IDLE_LOOK_S
                 # Its own thread: a release may take NATIVE_STOP_WAIT_S, and a stop must not wait.
@@ -1361,18 +1414,62 @@ def install_stop_handlers(stop: threading.Event) -> None:
             pass
 
 
-def main(argv=None) -> int:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
-    if sys.platform != "win32":
-        print("dictation: not supported here (Windows only for now)", file=sys.stderr)
-        return 0
+# The keys module of each platform: register, loop, stop, Keyboard (dictation_windows' interface).
+PLATFORM_KEYS = {"win32": "dictation_windows"}
+LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
+
+
+def platform_keys(platform=None):
+    """The keys module of `platform` (default: this one), beside this module (voice_mode) or in
+    patches/; None where dictation does not run yet."""
+    name = PLATFORM_KEYS.get(platform or sys.platform)
+    if name is None:
+        return None
+    return importlib.import_module(f"{__package__}.{name}" if __package__ else name)
+
+
+def _file_log(path):
+    """A handler writing the helper's log lines (logger voice_mode.dictation: times, lengths,
+    codes, never words) to `path`, its folder made; None when it cannot be opened."""
     try:
-        from . import dictation_windows as keys
-    except ImportError:
-        import dictation_windows as keys
-    stop = threading.Event()
-    install_stop_handlers(stop)
-    return run(keys, stop=stop)
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.FileHandler(path, encoding="utf-8")
+    except OSError:
+        return None
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    return handler
+
+
+def main(argv=None) -> int:
+    """`python -m voice_mode.dictation [--log FILE]`. With --log (dictate run gives
+    <root>\\run\\dictation.log; pythonw has no stderr) the lines go to that file, else to stderr."""
+    parser = argparse.ArgumentParser(prog="python -m voice_mode.dictation",
+                                     description="The dictation helper: hold the shortcut, speak, let go.")
+    parser.add_argument("--log", help="write the helper's log lines (no words) to this file")
+    args = parser.parse_args(argv)
+    logger = logging.getLogger("voice_mode.dictation")
+    handler = _file_log(args.log) if args.log else None
+    level = logger.level
+    if handler is not None:
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO)
+    else:
+        logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+    try:
+        keys = platform_keys()
+        if keys is None:
+            print("dictation: not supported here (Windows only for now)", file=sys.stderr)
+            log.info("dictation: not_supported platform=%s", sys.platform)
+            return 0
+        log.info("dictation: starting pid=%d", os.getpid())
+        stop = threading.Event()
+        install_stop_handlers(stop)
+        return run(keys, stop=stop)
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
+            logger.setLevel(level)
+            handler.close()
 
 
 if __name__ == "__main__":

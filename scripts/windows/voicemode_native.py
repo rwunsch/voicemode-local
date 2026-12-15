@@ -29,8 +29,12 @@ Commands
   barge on|off|status, pill on|off|status, ptt on|off|status, dictate on|off|status
           the native switch: writes VOICEMODE_VOICE_BARGE / VOICEMODE_PILL /
           VOICEMODE_PTT_ENABLED / VOICEMODE_DICTATE to voicemode.env and, while a connector
-          runs, starts or stops the trigger, the pill window, the push-to-talk listener or the
-          dictation helper at once
+          runs, starts or stops the trigger, the pill window or the push-to-talk listener at once
+  dictate run
+          the dictation helper on its own (dictation standalone): the active runtime's
+          pythonw.exe -m voice_mode.dictation --log <root>\\run\\dictation.log, until it ends; exits
+          with its code. No voice host, no lease (its native speech server, `serve --stt-only`,
+          leases for itself), no pill; settings only through the environment
   info    internal: one JSON line for install.ps1 (root, runtime, a stable Python for the
           MCP entry); starts nothing
 
@@ -150,6 +154,7 @@ BARGE_COMMAND_SETTING = "VOICEMODE_BARGE_CONTROL_COMMAND"
 # `voicemode_native.py serve` matches in every host.
 DICTATE_STT_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
+DICTATION_LOG = "dictation.log"   # in <root>\run: the standalone helper's own log (dictate run)
 # status: one line per optional helper, in this order, each running, off, or not running and why.
 STATUS_TITLES = {"pill": "Pill", "ptt": "Push-to-talk", "barge": "Interrupt by voice",
                  "dictation": "Dictation"}
@@ -711,9 +716,7 @@ def runtime_environment(runtime, ports=None):
     the native switch as the barge control command (the voice_barge tool and the pill's
     toggle run it). Kokoro's URL first, then Piper's when ports has one."""
     ports = ports or {"tts": profile_values.TTS_PORTS[0], "stt": profile_values.STT_PORTS[0]}
-    env = {key: value for key, value in os.environ.items()
-           if key.lower() not in PROXY_VARIABLES and key.lower() != "no_proxy"
-           and key not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")}
+    env = _clean_environment()
     env.update(
         VOICEMODE_TTS_BASE_URLS=",".join([url(ports["tts"]), *([url(ports["piper"])] if ports.get("piper") else [])]),
         VOICEMODE_STT_BASE_URLS=url(ports["stt"]),
@@ -723,17 +726,13 @@ def runtime_environment(runtime, ports=None):
         # Set and empty, so no voicemode.env can forward the connector to a remote server.
         VOICEMODE_MCP_URL="",
         FASTMCP_CHECK_FOR_UPDATES="off",
-        PYTHONUTF8="1",
-        PYTHONNOUSERSITE="1",
-        NO_PROXY=LOCAL_HOSTS,
-        no_proxy=LOCAL_HOSTS,
     )
-    env["PATH"] = os.pathsep.join([str(venv_program(runtime, "python").parent), env.get("PATH", "")])
+    _runtime_python_first(env, runtime)
     python = str(venv_program(runtime, "python"))  # has psutil: no restart needed
     flag = ["--allow-root-outside-profile"] if ALLOW_OUTSIDE else []
     env[BARGE_COMMAND_SETTING] = json.dumps([python, str(SCRIPT), *flag, "barge"])
     env["VOICEMODE_BARGE_PYTHON"] = python
-    env[DICTATE_STT_COMMAND_SETTING] = json.dumps([python, str(SCRIPT), "serve", "--stt-only", *flag])
+    env[DICTATE_STT_COMMAND_SETTING] = dictate_stt_command(runtime)
     env["VOICEMODE_NATIVE_ROOT"] = str(Path(runtime).parent.parent)
     # Where vml_supervisor.failures keeps why a helper is not running: voice-mode's first turn
     # of a session names them (patches/voice_pill_state.py, _helpers_note_once).
@@ -741,6 +740,81 @@ def runtime_environment(runtime, ports=None):
     if ENV_SETTINGS not in env:
         env[ENV_SETTINGS] = ",".join(name for name in SWITCHES.values() if name in os.environ)
     return env
+
+
+def _clean_environment():
+    """The user's environment without proxies and without the Python variables that would load
+    other code, loopback never proxied, UTF-8 and no user site."""
+    env = {key: value for key, value in os.environ.items()
+           if key.lower() not in PROXY_VARIABLES and key.lower() != "no_proxy"
+           and key not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE")}
+    env.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1", NO_PROXY=LOCAL_HOSTS, no_proxy=LOCAL_HOSTS)
+    return env
+
+
+def _runtime_python_first(env, runtime):
+    env["PATH"] = os.pathsep.join([str(venv_program(runtime, "python").parent), env.get("PATH", "")])
+
+
+def dictate_stt_command(runtime):
+    """VOICEMODE_DICTATE_STT_COMMAND: `serve --stt-only` under the runtime's Python (psutil), as
+    one JSON list; `serve` right after the script, so the lease marker matches."""
+    flag = ["--allow-root-outside-profile"] if ALLOW_OUTSIDE else []
+    return json.dumps([str(venv_program(runtime, "python")), str(SCRIPT), "serve", "--stt-only", *flag])
+
+
+def helper_python(runtime):
+    """The dictation helper's Python: the runtime's pythonw.exe on Windows (no console window),
+    its python elsewhere."""
+    return venv_program(runtime, "pythonw" if WINDOWS else "python")
+
+
+def dictation_command(root, runtime):
+    """The standalone dictation helper's command line: no setting values and no words, only its
+    log file (<root>\\run\\dictation.log). Settings reach it through dictation_environment."""
+    return [str(helper_python(runtime)), "-m", "voice_mode.dictation",
+            "--log", str(Path(root) / "run" / DICTATION_LOG)]
+
+
+def dictation_environment(runtime):
+    """What the standalone helper gets: the user's environment, cleaned (_clean_environment), with
+    the runtime's Python first on PATH, its native speech server's command and the install root.
+    Its speech-server order is its own (VOICEMODE_DICTATE_STT_URLS, then VOICEMODE_STT_BASE_URLS
+    from the settings): no speech URL is set here."""
+    env = _clean_environment()
+    _runtime_python_first(env, runtime)
+    env[DICTATE_STT_COMMAND_SETTING] = dictate_stt_command(runtime)
+    env["VOICEMODE_NATIVE_ROOT"] = str(Path(runtime).parent.parent)
+    return env
+
+
+def dictate_run(root):
+    """`dictate run`: the active runtime's dictation helper on its own, until it ends; its exit
+    code. No voice host, no lease, no pill: the helper takes no lease itself, and its native
+    speech server (`serve --stt-only`) leases for itself. No runtime: one line naming setup, 1.
+    A second helper finds the first one's endpoint and exits 0 at once (patches/dictation.py)."""
+    root = Path(root)
+    try:
+        runtime, _ = configured_runtime(root, manifest()[1])
+    except (VoiceError, OSError, ValueError) as error:
+        line = (f"voicemode-local: dictation cannot start: {error} "
+                f'Set it up first: "{sys.executable}" "{SCRIPT}" setup')
+        print(line, file=sys.stderr, flush=True)
+        if (root / "run").is_dir():   # pythonw has no stderr: the log says it too
+            with contextlib.suppress(OSError):
+                with (root / "run" / DICTATION_LOG).open("a", encoding="utf-8") as log:
+                    log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
+        return 1
+    (root / "run").mkdir(parents=True, exist_ok=True)
+    child = subprocess.Popen(dictation_command(root, runtime), env=dictation_environment(runtime),
+                             cwd=str(runtime), stdin=subprocess.DEVNULL)
+    try:
+        return child.wait()
+    except KeyboardInterrupt:
+        child.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(STOP_TIMEOUT)
+        return 130
 
 
 def configured_runtime(root, expected):
@@ -1448,6 +1522,11 @@ def switch(root, kind, action):
         print(f"Note: {name}={current} is set in the environment, which wins over voicemode.env: "
               f"a voice connector started with it still treats this as {current}. Remove it there "
               "to make this stick.")
+    if kind == "dictation":
+        # The helper runs on its own (dictation standalone Task 6), never under the voice host.
+        print(f"The dictation helper runs on its own: {dictate_run_line()}" if on else
+              "A dictation helper that runs now keeps running until it is ended.")
+        return 0
     if not can_inspect():
         print("Nothing is running here to change: voicemode-local is not set up natively.")
         return 0
@@ -1543,11 +1622,19 @@ def switch_status(root, kind):
     else:
         line = "on" if is_on(kind, resolver().file_first_setting(SWITCHES[kind], "")) else "off"
     print(line)
-    entry = (read_json(root / "run" / "state.json", {}) or {}).get(kind)
     noun = SWITCH_NOUNS[kind]
+    if kind == "dictation":
+        print(f"{noun}: runs on its own, not with the voice connector: {dictate_run_line()}")
+        return 0
+    entry = (read_json(root / "run" / "state.json", {}) or {}).get(kind)
     running = can_inspect() and procs.owned(entry)
     print(f"{noun}: running (process {entry['pid']})" if running else f"{noun}: not running")
     return 0
+
+
+def dictate_run_line():
+    """How the standalone dictation helper is started by hand."""
+    return f'"{sys.executable}" "{SCRIPT}" dictate run'
 
 
 def barge_cannot_run():
@@ -1773,6 +1860,9 @@ def helper_status_lines(root, state, running):
         if kind not in wanted:
             lines.append(f"{title}: off.")
             continue
+        if kind == "dictation":
+            lines.append(f"{title}: on; it runs on its own (dictate run), not with the voice connector.")
+            continue
         entry = running.get(kind)
         if entry is not None:
             lines.append(f"{title}: running (process {entry['pid']}).")
@@ -1927,8 +2017,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=["setup", "launch", "serve", "status", "stop", "watch",
                                             "barge", "pill", "ptt", "dictate", "info", "remove-data"])
-    parser.add_argument("action", nargs="?", choices=["on", "off", "auto", "status"],
-                        help="for barge, pill, ptt and dictate: on, off or status; barge also auto")
+    parser.add_argument("action", nargs="?", choices=["on", "off", "auto", "status", "run"],
+                        help="for barge, pill, ptt and dictate: on, off or status; barge also auto; "
+                             "dictate also run (the helper on its own)")
     parser.add_argument("--allow-root-outside-profile", action="store_true",
                         help="accept a VOICEMODE_NATIVE_ROOT outside the profile and LOCALAPPDATA")
     parser.add_argument("--no-questions", action="store_true",
@@ -1942,6 +2033,8 @@ def main(argv=None):
         parser.error("on, off or status goes with barge, pill, ptt and dictate only, and they need one")
     if args.action == "auto" and args.command != "barge":
         parser.error("auto is for barge only")
+    if args.action == "run" and args.command != "dictate":
+        parser.error("run is for dictate only")
     if args.no_piper and args.command != "setup":
         parser.error("--no-piper goes with setup only")
     if args.stt_only and args.command != "serve":
@@ -1954,6 +2047,9 @@ def main(argv=None):
             return info(root)
         if args.command == "remove-data":  # never under the runtime it deletes
             return remove_data(root)
+        if args.command == "dictate" and args.action == "run":
+            # Needs no psutil: never restarted under the runtime's Python, never in a job.
+            return dictate_run(root)
         if WINDOWS and args.command != "setup":
             restarted = restart_with_runtime_python(root, [args.command, *([args.action] if args.action else []),
                                                            *(["--stt-only"] if args.stt_only else [])])
