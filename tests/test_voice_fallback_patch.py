@@ -339,3 +339,19 @@ def test_a_stand_in_that_fails_to_synthesize_is_named_in_the_note(package):
         ok, _, _ = asyncio.run(failover.simple_tts_failover("Hi", "bf_nobody"))
     assert not ok
     assert notes == ["Voice bf_nobody is not installed here; tried bm_george, which failed."]
+
+
+def test_converse_passes_the_raw_requested_voice_and_the_note_is_confirmed(package):
+    """Real upstream converse calls TTS with voice=voice (the requested id, not the resolved
+    one), so _confirm_spoken must match the pending stand-in on the requested id. Driven
+    through the wrapped simple_tts_failover, as converse does."""
+    name, _ = package
+    failover = importlib.import_module(f"{name}.simple_failover")
+    vf = importlib.import_module(f"{name}.voice_fallback")
+    failover.INSTALLED.add("bf_nobody")  # upstream's own resolver speaks the request with bm_george
+    with vf.notes_scope() as notes:
+        used = vf.resolution_fallback("bf_nobody", base_urls=[], configured=["bm_george"],
+                                      is_local=lambda u: True, installed=lambda: [("bm_george", "English")])
+        assert used == "bm_george" and notes == []
+        ok, _, _ = asyncio.run(failover.simple_tts_failover("Hi", "bf_nobody"))   # RAW requested id
+    assert ok and notes == ["Voice bf_nobody is not installed here; spoke with bm_george."]
