@@ -2983,6 +2983,18 @@ def _helper_runtime(vn, root, code=0):
     return runtime
 
 
+def test_dictate_run_finds_the_runtime_without_the_manifest(vn, home, tmp_path, monkeypatch):
+    """Review of Task 6 (minor 3): no manifest digest, whisper choice or nvidia-smi at start."""
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root)
+    seen = []
+    monkeypatch.setattr(vn, "manifest", lambda *a, **k: pytest.fail("dictate run computed the manifest"))
+    monkeypatch.setattr(vn, "whisper_choice", lambda *a, **k: pytest.fail("dictate run chose a whisper build"))
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: seen.append(expected) or (runtime, True))
+    assert vn.dictate_run(root) == 0
+    assert seen == [None]
+
+
 def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, tmp_path, monkeypatch):
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root, code=7)

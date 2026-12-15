@@ -791,11 +791,13 @@ def dictation_environment(runtime):
 def dictate_run(root):
     """`dictate run`: the active runtime's dictation helper on its own, until it ends; its exit
     code. No voice host, no lease, no pill: the helper takes no lease itself, and its native
-    speech server (`serve --stt-only`) leases for itself. No runtime: one line naming setup, 1.
+    speech server (`serve --stt-only`) leases for itself. The runtime is the one active.json
+    names, found without the manifest digest (no whisper choice, no nvidia-smi at sign-in).
+    No runtime: one line naming setup, 1.
     A second helper finds the first one's endpoint and exits 0 at once (patches/dictation.py)."""
     root = Path(root)
     try:
-        runtime, _ = configured_runtime(root, manifest()[1])
+        runtime, _ = configured_runtime(root, None)
     except (VoiceError, OSError, ValueError) as error:
         line = (f"voicemode-local: dictation cannot start: {error} "
                 f'Set it up first: "{sys.executable}" "{SCRIPT}" setup')
