@@ -42,6 +42,15 @@ class Hotkey:
     key: str  # "space", "a", "7", "f9"
 
 
+QUOTE_MAX = 40   # the raw setting quoted in a problem or log line (fix round 1)
+
+
+def _q(text: str) -> str:
+    """Text as quoted in a message: at most QUOTE_MAX characters, "..." when cut."""
+    text = text.strip()
+    return text if len(text) <= QUOTE_MAX else text[:QUOTE_MAX] + "..."
+
+
 def parse(text: str) -> Hotkey:
     """The shortcut written in text. Raises ValueError saying what is wrong."""
     if not isinstance(text, str):
@@ -53,25 +62,25 @@ def parse(text: str) -> Hotkey:
     for raw in text.split("+"):
         part = raw.strip().lower()
         if not part:
-            raise ValueError(f"The shortcut '{text.strip()}' has an empty part. "
+            raise ValueError(f"The shortcut '{_q(text)}' has an empty part. "
                              "Write it like ctrl+alt+space.")
         part = _SYNONYMS.get(part, part)
         if part in MODIFIERS:
             if part in mods:
-                raise ValueError(f"'{part}' is named twice in '{text.strip()}'.")
+                raise ValueError(f"'{part}' is named twice in '{_q(text)}'.")
             mods.add(part)
         elif part in _PLAIN_KEYS or part in _F_KEYS:
             if key is not None:
-                raise ValueError(f"'{text.strip()}' names two keys, '{key}' and '{part}'. "
+                raise ValueError(f"'{_q(text)}' names two keys, '{key}' and '{_q(part)}'. "
                                  "Use one key and any modifiers.")
             key = part
         else:
-            raise ValueError(f"'{raw.strip()}' is not a key name. Use space, a-z, 0-9, "
+            raise ValueError(f"'{_q(raw)}' is not a key name. Use space, a-z, 0-9, "
                              "f1-f24, or ctrl, alt, shift, cmd.")
     if key is None:
-        raise ValueError(f"'{text.strip()}' has no key, only modifiers. Add a key, such as space.")
+        raise ValueError(f"'{_q(text)}' has no key, only modifiers. Add a key, such as space.")
     if key not in _F_KEYS and not mods & {"ctrl", "alt", "cmd"}:
-        raise ValueError(f"'{text.strip()}' needs ctrl, alt or cmd with '{key}', "
+        raise ValueError(f"'{_q(text)}' needs ctrl, alt or cmd with '{key}', "
                          "or typing would start it. An F key may stand alone.")
     return Hotkey(frozenset(mods), key)
 

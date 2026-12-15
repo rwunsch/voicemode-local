@@ -2,6 +2,7 @@
 
 Plain names like "Ctrl + Alt+SPACE" in, a Hotkey out; a plain reason when a name is wrong.
 """
+import re
 import sys
 from pathlib import Path
 
@@ -116,3 +117,15 @@ def test_talk_key_on_a_mac_keeps_the_old_modifier_setting_and_the_new_one_wins()
     # which is the Mac's input-source shortcut.
     hk, problem = talk_key("ctrl+bogus", "cmd", mac=True)
     assert hk == Hotkey(frozenset({"cmd"}), "space") and problem.endswith("; using Cmd+Space")
+
+
+# Fix round 1: the raw setting quoted in a problem or log line is at most 40 characters.
+@pytest.mark.parametrize("text", ["ctrl+" + "x" * 200, "y" * 200, "ctrl+alt+" + "z" * 200 + "+space",
+                                  "ctrl+ctrl+space" + "+" * 100])
+def test_the_raw_text_quoted_in_a_problem_is_capped_at_40_characters(text):
+    _hk, problem = talk_key(text)
+    assert problem and problem.endswith("; using Ctrl+Space")
+    for quoted in re.findall(r"'([^']*)'", problem):
+        assert len(quoted) <= 43, quoted          # 40 and "..."
+    _hk, problem = choose(text, "ctrl+alt+space")
+    assert all(len(q) <= 43 for q in re.findall(r"'([^']*)'", problem))
