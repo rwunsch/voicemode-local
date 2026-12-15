@@ -574,6 +574,8 @@ class Keyboard:
             code = api.last_error()
             if sent:   # Ctrl (and V) went down: let go of them, or Ctrl stays held
                 api.send(_keys([(VK_V, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)]))
+            if sent >= 2:   # V went down: the app may be pasting now (review M4)
+                self._sleep(RESTORE_WAIT_S)
             facts["restored"] = self.give_back(saved, ours)
             error = OSError(code, f"Windows refused the paste (error {code})")
             error.facts = facts

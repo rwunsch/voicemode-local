@@ -380,6 +380,17 @@ def test_a_partly_taken_paste_lets_go_of_ctrl_and_v():
     assert api.batches[1] == [(1, 0x56, 0, 2), (1, 0x11, 0, 2)]
 
 
+@pytest.mark.parametrize("taken,waits", [(0, []), (1, []), (2, [0.3]), (3, [0.3])])
+def test_a_partly_taken_paste_with_v_down_waits_before_the_restore(taken, waits):
+    """Review M4: once V went down the app may be reading the clipboard: give it the same wait."""
+    api = FakeApi(clip=OLD, sent_per_call=taken)
+    sleeps = Sleeps()
+    with pytest.raises(OSError):
+        paster(api, sleeps).type("w")
+    assert sleeps.waits == waits
+    assert api.clip[CF_UNICODETEXT] == OLD[CF_UNICODETEXT]
+
+
 def test_a_busy_clipboard_is_tried_again_briefly():
     api = FakeApi(clip=OLD)
     api.open_fails = 3
