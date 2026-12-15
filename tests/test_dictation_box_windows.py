@@ -94,7 +94,7 @@ def test_the_last_230_characters_never_split_a_surrogate_pair():
 def test_the_box_hides_at_done_and_a_problem_1_5_s_later():
     """A real turn (fakes for mic, speech and keys): Listening, Writing, typed = done = hidden at
     once; a problem shows for CLEAR_S (1.5 s), then idle hides it."""
-    import numpy as np
+    np = pytest.importorskip("numpy", reason="dictation.py needs numpy, not on this Python")
     import dictation
     assert dictation.CLEAR_S == 1.5
     views = []
