@@ -1244,17 +1244,19 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 threading.Thread(target=idle_look, name="dictation-idle", daemon=True).start()
     finally:
         dictation.close()          # ruling R13: a held shortcut gets no release on stop
+        try:
+            keys.stop()
+        except Exception as exc:  # noqa: BLE001 - shutting down
+            log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
+        endpoint.close()
+        # Last: the release can wait NATIVE_STOP_WAIT_S twice; the shortcut and the endpoint
+        # are free by then.
         close_speech = getattr(recognise, "close", None)
         if close_speech is not None:   # the native speech server's lease goes with the helper
             try:
                 close_speech()
             except Exception as exc:  # noqa: BLE001 - shutting down
                 log.warning("dictation: speech_close_failed %s", type(exc).__name__)
-        try:
-            keys.stop()
-        except Exception as exc:  # noqa: BLE001 - shutting down
-            log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
-        endpoint.close()
         thread.join(2.0)
         log.info("dictation: stopped")
     return 0

@@ -368,3 +368,38 @@ def test_run_looks_for_idle_and_releases_at_the_end(monkeypatch, tmp_path):
     stop.set()
     t.join(WAIT)
     assert closed == [1]
+
+
+def test_run_stops_the_keys_and_the_endpoint_before_the_speech_server_release(monkeypatch, tmp_path):
+    """Review of Task 4: the release can wait NATIVE_STOP_WAIT_S twice; the shortcut and the
+    endpoint go first, so a stop does not keep them for that long."""
+    from test_dictation_endpoint import FakeKeys, SpyDictation, _no_mic  # noqa: F401
+    if not hasattr(__import__("socket"), "AF_UNIX"):
+        pytest.skip("AF_UNIX socket")
+    monkeypatch.setenv("VOICEMODE_BASE_DIR", str(tmp_path))
+    order = []
+    real_close = dictation.Endpoint.close
+
+    def endpoint_close(self, *args, **kwargs):
+        order.append("endpoint")
+        return real_close(self, *args, **kwargs)
+    monkeypatch.setattr(dictation.Endpoint, "close", endpoint_close)
+
+    class Keys(FakeKeys):
+        def stop(self):
+            order.append("keys")
+            super().stop()
+
+    def recognise(audio):
+        return ""
+    recognise.idle_check = lambda: False
+    recognise.close = lambda: order.append("speech")
+    stop, ready = threading.Event(), threading.Event()
+    t = threading.Thread(target=dictation.run, args=(Keys(),), kwargs=dict(
+        base=tmp_path, mic=_no_mic, recognise=recognise, voice_state=lambda: "free", stop=stop,
+        ready=ready.set, dictation=SpyDictation()), daemon=True)
+    t.start()
+    assert ready.wait(WAIT)
+    stop.set()
+    t.join(WAIT)
+    assert order == ["keys", "endpoint", "speech"]
