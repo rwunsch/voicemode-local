@@ -309,7 +309,7 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   administrator. Nothing is written there. "Not written" may show, or nothing at all. The
   clipboard is put back either way.
 - **The clipboard while pasting.** What cannot be saved is lost when the clipboard is put back:
-  GDI handles (`CF_BITMAP`, metafiles, palettes; Windows also offers a bitmap as `CF_DIB`, which
+  GDI handles (`CF_BITMAP`, metafiles, palettes, the `CF_GDIOBJ*` range; Windows also offers a bitmap as `CF_DIB`, which
   is saved, so a copied picture survives), programs' private handle formats, and data whose
   program does not hand it over. The count is in the log (`lost_formats`). Data a program renders
   only when asked (delayed rendering) is asked for at the paste; a hung program can slow that.

@@ -356,7 +356,8 @@ def test_formats_that_cannot_be_saved_are_counted_and_the_rest_restored():
 @pytest.mark.parametrize("fmt,ok", [(1, True), (2, False), (3, False), (8, True), (9, False),
                                     (13, True), (14, False), (15, True), (0x80, False), (0x81, True),
                                     (0x82, False), (0x83, False), (0x8E, False), (0x200, False),
-                                    (0x2FF, False), (0x300, True), (0xC000, True)])
+                                    (0x2FF, False), (0x300, False), (0x3FF, False), (0x400, True),
+                                    (0xC000, True)])
 def test_saveable_formats(fmt, ok):
     assert dw.saveable(fmt) is ok
 

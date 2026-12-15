@@ -82,10 +82,12 @@ MARKERS = (("ExcludeClipboardContentFromMonitorProcessing", b"\0\0\0\0"),
            ("CanUploadToCloudClipboard", b"\0\0\0\0"))
 # Formats whose handle is not an HGLOBAL of plain bytes (winuser.h): CF_BITMAP, CF_METAFILEPICT
 # (holds an HMETAFILE), CF_PALETTE, CF_ENHMETAFILE, CF_OWNERDISPLAY, CF_DSPBITMAP,
-# CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE; and CF_PRIVATEFIRST..CF_PRIVATELAST, whose handle means
-# what its program says. Windows also offers a bitmap as CF_DIB (synthesized), which is saved.
+# CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE; CF_PRIVATEFIRST..CF_PRIVATELAST, whose handle means
+# what its program says; and CF_GDIOBJFIRST..CF_GDIOBJLAST, left out too (review M2) although
+# Microsoft says they hold GlobalAlloc handles. Windows also offers a bitmap as CF_DIB
+# (synthesized), which is saved.
 _NOT_SAVEABLE = frozenset({2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E})
-_PRIVATE = range(0x200, 0x300)
+_PRIVATE = range(0x200, 0x400)   # CF_PRIVATEFIRST 0x200 .. CF_GDIOBJLAST 0x3FF
 
 
 class ClipboardBusy(OSError):
