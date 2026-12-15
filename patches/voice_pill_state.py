@@ -2031,6 +2031,15 @@ def save_ui(ui: dict, base=None) -> None:
     _write_json(_base(base) / "ui.json", ui)
 
 
+def start_shown(base=None) -> None:
+    """A pill window that starts is shown, not minimized (FELIX #2177): the page restores its
+    UI from ui.json once, so a "minimized" kept from the last pill brought the next one up as
+    the menu-bar dot or tray icon only. The rest of the saved UI is kept."""
+    ui = load_ui(base)
+    if ui.get("minimized"):
+        save_ui({**ui, "minimized": False}, base)
+
+
 # -- control socket (shared by the barge trigger and the pill backend) -------
 
 def control_socket_path() -> Path:

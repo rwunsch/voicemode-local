@@ -222,6 +222,27 @@ def test_main_exits_with_exit_done_when_it_quits(ctx, monkeypatch):
     assert vp.main([]) == vp.EXIT_DONE
 
 
+# FELIX #2177 (2026-12-02, a Mac): voice started with the pill only in the menu bar. ui.json
+# kept "minimized": true from the last pill, and the page restores its UI from it once, so a
+# new pill window came up as the menu-bar dot (the tray icon on Windows). A new backend means
+# the window starts: it starts shown; the rest of the saved UI is kept.
+def test_a_new_pill_starts_shown_even_if_the_last_one_was_minimized(ctx, monkeypatch):
+    st.save_ui({"minimized": True, "expanded": True, "appearance": "classic"}, ctx.base)
+    seen = []
+    monkeypatch.setattr(vp, "Context", lambda: ctx)
+    monkeypatch.setattr(vp, "run_stdio", lambda c: seen.append(vp.gather(c)["ui"]) or vp.EXIT_DONE)
+    assert vp.main([]) == vp.EXIT_DONE
+    assert seen == [{"minimized": False, "expanded": True, "appearance": "classic"}]
+
+
+def test_a_new_pill_leaves_a_ui_without_minimized_as_it_is(ctx, monkeypatch):
+    st.save_ui({"docked": True}, ctx.base)
+    monkeypatch.setattr(vp, "Context", lambda: ctx)
+    monkeypatch.setattr(vp, "run_stdio", lambda c: vp.EXIT_DONE)
+    vp.main([])
+    assert st.load_ui(ctx.base) == {"docked": True}
+
+
 def test_floor_follows_conch_holder_and_sessions_get_states():
     s = snap(sessions=[sess(10, "a"), sess(11, "b"), sess(12, "c")],
              conch={"holder": {"pid": 10, "label": "x", "voice": None},

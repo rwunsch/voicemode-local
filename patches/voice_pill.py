@@ -1345,6 +1345,7 @@ def main(argv=None) -> int:
     ctx.on_turn()
     ctx.launch = st._read_json(ctx.base / "autostart.json")
     st.set_blocked(None, ctx.base)
+    st.start_shown(ctx.base)   # before the page's first snapshot (FELIX #2177)
     code = 0
     try:
         code = run_stdio(ctx) or 0
