@@ -69,7 +69,7 @@ def test_reason_for_other_errors_names_the_keys_and_the_code():
 class FakeApi:
     """Stands in for the Win32 layer. Records what would have been sent; sends nothing."""
 
-    def __init__(self, sent_per_call=None, error=0, down=()):
+    def __init__(self, sent_per_call=None, error=0, down=(), clip=None):
         self.batches = []
         self.sent_per_call = sent_per_call
         self.error = error
@@ -78,11 +78,69 @@ class FakeApi:
         self.messages = []
         self.quit = threading.Event()
         self.tid = threading.get_ident()
+        # the clipboard: format -> bytes, in the order set
+        self.clip = dict(clip or {})
+        self.seq = 100
+        self.is_open = False
+        self.owners = []
+        self.opens = 0
+        self.open_fails = 0          # this many OpenClipboard calls fail (another app holds it)
+        self.fail_opens_after = None  # every OpenClipboard after this many fails
+        self.unreadable = set()
+        self.write_fails = set()
+        self.names = {}
+        self.at_send = []            # (open?, clipboard copy) at each SendInput
 
     # typing
     def send(self, inputs):
+        self.at_send.append((self.is_open, dict(self.clip)))
         self.batches.append([(i.type, i.ki.wVk, i.ki.wScan, i.ki.dwFlags) for i in inputs])
         return len(inputs) if self.sent_per_call is None else self.sent_per_call
+
+    # the clipboard
+    def open_clipboard(self, owner):
+        assert not self.is_open, "opened twice"
+        self.opens += 1
+        if self.fail_opens_after is not None and self.opens > self.fail_opens_after:
+            return False
+        if self.open_fails > 0:
+            self.open_fails -= 1
+            return False
+        self.is_open = True
+        self.owners.append(owner)
+        return True
+
+    def close_clipboard(self):
+        assert self.is_open, "closed while not open"
+        self.is_open = False
+
+    def empty_clipboard(self):
+        assert self.is_open
+        self.clip.clear()
+        self.seq += 1
+        return True
+
+    def clipboard_formats(self):
+        assert self.is_open
+        return list(self.clip)
+
+    def read_format(self, fmt):
+        assert self.is_open
+        return None if fmt in self.unreadable else self.clip.get(fmt)
+
+    def write_format(self, fmt, data):
+        assert self.is_open
+        if fmt in self.write_fails:
+            return False
+        self.clip[fmt] = bytes(data)
+        self.seq += 1
+        return True
+
+    def register_format(self, name):
+        return self.names.setdefault(name, 0xC000 + len(self.names))
+
+    def clipboard_sequence(self):
+        return self.seq
 
     def last_error(self):
         return self.error
@@ -125,11 +183,29 @@ def clean_state():
     dw._reset()
 
 
+class Sleeps:
+    """A fake sleep: records each wait; `then` runs at the wait it is given for (index)."""
+
+    def __init__(self, then=None):
+        self.waits = []
+        self.then = then or {}
+
+    def __call__(self, s):
+        self.waits.append(s)
+        hook = self.then.get(len(self.waits) - 1)
+        if hook is not None:
+            hook()
+
+
+def typer(api, sleep=None):
+    return dw.Keyboard(api, insert="type", sleep=sleep or Sleeps())
+
+
 def test_type_sends_one_call_per_character_as_unicode():
     """A character outside the BMP (an emoji) is a surrogate pair: both halves go in one
     SendInput call, so no other input can land between them."""
     api = FakeApi()
-    dw.Keyboard(api).type("ä😀b")
+    typer(api).type("ä😀b")
     assert api.batches == [
         [(1, 0, 0xE4, 0x4), (1, 0, 0xE4, 0x6)],
         [(1, 0, 0xD83D, 0x4), (1, 0, 0xD83D, 0x6), (1, 0, 0xDE00, 0x4), (1, 0, 0xDE00, 0x6)],
@@ -137,22 +213,210 @@ def test_type_sends_one_call_per_character_as_unicode():
     ]
 
 
+def test_type_pauses_40_ms_after_each_character():
+    """The new Notepad (Windows 11) garbles unpaced typing; 30 and 50 ms were clean (owner's
+    check, 2026-12-15)."""
+    sleeps = Sleeps()
+    typer(FakeApi(), sleeps).type("ä😀b")
+    assert dw.TYPE_PAUSE_S == 0.04
+    assert sleeps.waits == [0.04, 0.04, 0.04]
+
+
+def test_a_cancel_during_typing_stops_it():
+    api = FakeApi()
+    kb = None
+    sleeps = Sleeps(then={0: lambda: kb.cancel()})
+    kb = typer(api, sleeps)
+    kb.type("abc")
+    assert len(api.batches) == 1
+
+
 def test_a_partly_sent_surrogate_pair_is_a_failure():
     with pytest.raises(OSError):
-        dw.Keyboard(FakeApi(sent_per_call=2, error=0)).type("😀")
+        typer(FakeApi(sent_per_call=2, error=0)).type("😀")
 
 
 def test_a_blocked_send_raises_oserror_with_the_error_code():
     api = FakeApi(sent_per_call=0, error=5)  # UIPI: a window of higher integrity has the focus
     with pytest.raises(OSError) as e:
-        dw.Keyboard(api).type("hi")
+        typer(api).type("hi")
     assert e.value.errno == 5
     assert len(api.batches) == 1  # stops at the first refusal
 
 
 def test_a_partly_sent_pair_is_a_failure_too():
     with pytest.raises(OSError):
-        dw.Keyboard(FakeApi(sent_per_call=1, error=0)).type("x")
+        typer(FakeApi(sent_per_call=1, error=0)).type("x")
+
+
+def test_an_unknown_insert_method_is_refused():
+    with pytest.raises(ValueError):
+        dw.Keyboard(FakeApi(), insert="shout")
+
+
+# -- pasting, with a fake clipboard and a fake send ------------------------------------------
+
+CF_UNICODETEXT, CF_TEXT, CF_BITMAP, CF_DIB = 13, 1, 2, 8
+OLD = {CF_UNICODETEXT: "old words\0".encode("utf-16-le"), 0xC123: b"\x01\x02private"}
+CTRL_V = [(1, 0x11, 0, 0), (1, 0x56, 0, 0), (1, 0x56, 0, 2), (1, 0x11, 0, 2)]
+EXCLUDE, HISTORY, CLOUD = ("ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
+                           "CanUploadToCloudClipboard")
+
+
+def paster(api, sleep=None):
+    return dw.Keyboard(api, sleep=sleep or Sleeps())
+
+
+def _text(api, clip):
+    return clip[CF_UNICODETEXT].decode("utf-16-le")
+
+
+def test_paste_is_the_default():
+    api = FakeApi()
+    dw.Keyboard(api, sleep=Sleeps()).type("hi")
+    assert api.batches == [CTRL_V]
+
+
+def test_paste_puts_the_text_and_the_three_markers_then_presses_ctrl_v_in_one_call():
+    api = FakeApi(clip=OLD)
+    paster(api).type("grüß 😀")
+    assert api.batches == [CTRL_V]                       # one SendInput call, four events
+    was_open, clip = api.at_send[0]
+    assert not was_open                                  # closed before the paste
+    assert _text(api, clip) == "grüß 😀\0"
+    ids = api.names
+    assert set(ids) == {EXCLUDE, HISTORY, CLOUD}
+    assert ids[EXCLUDE] in clip                          # any data
+    assert clip[ids[HISTORY]] == b"\0\0\0\0"            # DWORD 0
+    assert clip[ids[CLOUD]] == b"\0\0\0\0"              # DWORD 0
+    assert set(clip) == {CF_UNICODETEXT, *ids.values()}  # nothing of the old clipboard left in it
+    assert api.owners[0] is None                         # no window of our own: no owner
+
+
+def test_paste_restores_the_saved_formats_after_the_wait_when_nothing_changed():
+    api = FakeApi(clip=OLD)
+    during = []
+    sleeps = Sleeps(then={0: lambda: during.append(dict(api.clip))})
+    facts = paster(api, sleeps).type("new words")
+    assert sleeps.waits == [dw.RESTORE_WAIT_S] and dw.RESTORE_WAIT_S == 0.3
+    assert _text(api, during[0]) == "new words\0"          # the wait came before the restore
+    assert api.clip[CF_UNICODETEXT] == OLD[CF_UNICODETEXT]
+    assert api.clip[0xC123] == OLD[0xC123]
+    # The restored item is kept out of history and the cloud too: it went there (or not) when it
+    # was first copied, so dictation leaves the history as it was.
+    assert api.clip[api.names[HISTORY]] == b"\0\0\0\0" and api.clip[api.names[CLOUD]] == b"\0\0\0\0"
+    assert api.names[EXCLUDE] in api.clip
+    assert not api.is_open
+    assert facts == {"insert": "paste", "restored": "yes", "lost_formats": 0}
+
+
+def test_paste_leaves_the_clipboard_alone_when_something_new_was_copied():
+    api = FakeApi(clip=OLD)
+
+    def user_copies():
+        api.open_clipboard(None)
+        api.empty_clipboard()
+        api.write_format(CF_UNICODETEXT, "theirs\0".encode("utf-16-le"))
+        api.close_clipboard()
+    facts = paster(api, Sleeps(then={0: user_copies})).type("new words")
+    assert api.clip == {CF_UNICODETEXT: "theirs\0".encode("utf-16-le")}
+    assert facts["restored"] == "changed"
+
+
+def test_an_empty_clipboard_is_restored_as_empty():
+    api = FakeApi(clip={})
+    facts = paster(api).type("new words")
+    assert api.clip == {}
+    assert facts["restored"] == "yes"
+
+
+def test_formats_that_cannot_be_saved_are_counted_and_the_rest_restored():
+    """CF_BITMAP is a GDI handle, not an HGLOBAL: it cannot be copied. Windows offers its CF_DIB
+    as well (synthesized), which is saved, so the picture survives as a DIB. A format whose data
+    cannot be read (delayed rendering that fails) is lost too."""
+    api = FakeApi(clip={CF_BITMAP: b"handle", CF_DIB: b"dib", 0xC200: b"x"})
+    api.unreadable.add(0xC200)
+    facts = paster(api).type("w")
+    assert facts["lost_formats"] == 2
+    assert api.clip[CF_DIB] == b"dib"
+    assert CF_BITMAP not in api.clip and 0xC200 not in api.clip
+
+
+@pytest.mark.parametrize("fmt,ok", [(1, True), (2, False), (3, False), (8, True), (9, False),
+                                    (13, True), (14, False), (15, True), (0x80, False), (0x81, True),
+                                    (0x82, False), (0x83, False), (0x8E, False), (0x200, False),
+                                    (0x2FF, False), (0x300, True), (0xC000, True)])
+def test_saveable_formats(fmt, ok):
+    assert dw.saveable(fmt) is ok
+
+
+def test_a_refused_paste_raises_with_the_error_code_and_restores_the_clipboard():
+    api = FakeApi(clip=OLD, sent_per_call=0, error=5)   # an administrator window has the focus
+    with pytest.raises(OSError) as e:
+        paster(api).type("new words")
+    assert e.value.errno == 5
+    assert e.value.facts["restored"] == "yes"
+    assert api.clip[CF_UNICODETEXT] == OLD[CF_UNICODETEXT] and api.clip[0xC123] == OLD[0xC123]
+    assert len(api.batches) == 1
+
+
+def test_a_partly_taken_paste_lets_go_of_ctrl_and_v():
+    """Windows took Ctrl down (and V down) only: Ctrl must not stay held."""
+    api = FakeApi(clip=OLD, sent_per_call=2)
+    with pytest.raises(OSError):
+        paster(api).type("w")
+    assert api.batches[1] == [(1, 0x56, 0, 2), (1, 0x11, 0, 2)]
+
+
+def test_a_busy_clipboard_is_tried_again_briefly():
+    api = FakeApi(clip=OLD)
+    api.open_fails = 3
+    sleeps = Sleeps()
+    paster(api, sleeps).type("w")
+    assert sleeps.waits[:3] == [dw.OPEN_RETRY_S] * 3 and dw.OPEN_RETRY_S == 0.02
+    assert api.batches == [CTRL_V]
+
+
+def test_a_clipboard_that_stays_busy_fails_cleanly():
+    api = FakeApi(clip=OLD)
+    api.open_fails = 1000
+    sleeps = Sleeps()
+    with pytest.raises(dw.ClipboardBusy) as e:
+        paster(api, sleeps).type("w")
+    assert isinstance(e.value, OSError)
+    assert api.opens == dw.OPEN_TRIES == 10
+    assert sleeps.waits == [dw.OPEN_RETRY_S] * 9          # no wait after the last try
+    assert api.batches == [] and api.clip == OLD
+
+
+def test_a_clipboard_busy_at_the_restore_is_reported_not_raised():
+    api = FakeApi(clip=OLD)
+    api.fail_opens_after = 1                               # the first open works, no later one
+    facts = paster(api).type("w")
+    assert facts["restored"] == "busy"
+    assert api.batches == [CTRL_V]
+
+
+def test_a_refused_clipboard_write_gives_the_old_clipboard_back_and_sends_nothing():
+    """A marker Windows will not take: the text must not stay on the clipboard without it."""
+    api = FakeApi(clip=OLD)
+    api.write_fails.add(api.register_format(HISTORY))
+    with pytest.raises(dw.ClipboardFailed):
+        paster(api).type("w")
+    assert api.batches == []
+    assert api.clip[CF_UNICODETEXT] == OLD[CF_UNICODETEXT] and api.clip[0xC123] == OLD[0xC123]
+    assert not api.is_open
+
+
+def test_paste_never_puts_the_text_in_an_error():
+    marker = "zanzibarquokka"
+    for api in (FakeApi(clip=OLD, sent_per_call=0, error=5), FakeApi(clip=OLD)):
+        if not api.sent_per_call == 0:
+            api.open_fails = 1000
+        with pytest.raises(OSError) as e:
+            paster(api).type(marker)
+        assert marker not in str(e.value) and marker not in repr(e.value.args)
+        assert marker not in repr(getattr(e.value, "facts", {}))
 
 
 @pytest.mark.parametrize("vk", [0x10, 0x11, 0x12, 0x5B, 0x5C])
@@ -365,3 +629,19 @@ def test_real_stop_ends_the_loop_and_unregisters():
     assert not t.is_alive()
     assert "press" not in out and "release" not in out
     assert _child(UNUSUAL) == "ok"
+
+
+def test_every_name_the_real_clipboard_test_uses_exists():
+    """tests/test_dictation_clipboard_windows.py runs only on Windows: a name it uses that is
+    gone would fail there and nowhere else. Its dw.<name> and api.<method> names are checked
+    here, against the module and the real Win32 layer's class."""
+    import re
+    text = (Path(__file__).resolve().parent / "test_dictation_clipboard_windows.py").read_text(encoding="utf-8")
+    module_names = set(re.findall(r"\bdw\.([A-Za-z_]\w*)", text))
+    api_names = set(re.findall(r"\bapi\.([A-Za-z_]\w*)", text))
+    keyboard_names = set(re.findall(r"\bkeyboard\.([A-Za-z_]\w*)", text))
+    assert module_names and api_names and keyboard_names
+    assert [n for n in sorted(module_names) if not hasattr(dw, n)] == []
+    assert [n for n in sorted(api_names) if not hasattr(dw._Win32, n)] == []
+    assert [n for n in sorted(keyboard_names) if not hasattr(dw.Keyboard, n)] == []
+    assert {n for n in api_names if hasattr(FakeApi, n)} == api_names   # the fake speaks it too

@@ -1,26 +1,44 @@
-"""Windows keys and typing for dictation (voicemode-local, 2026-12-04).
+"""Windows keys and writing for dictation (voicemode-local, 2026-12-04; paste 2026-12-15).
 
-Hold the shortcut, speak, let go: the words are typed at the cursor.
+Hold the shortcut, speak, let go: the words are written at the cursor, pasted by default.
 
   register(hk) -> str        ask Windows for the shortcut; "" or the reason it failed
   loop(on_press, on_release) wait for the shortcut on the registering thread; blocks
   stop()                     end loop() from any thread (posts WM_QUIT to that thread)
   unregister()               let go of the shortcut when loop() never ran
   Keyboard().held()          True while Ctrl, Alt, Shift or a Win key is down
-  Keyboard().type(text)      type text at the cursor; OSError when Windows refuses
+  Keyboard(insert=).type(text)  write text at the cursor by pasting (default) or typing;
+                             OSError when Windows refuses; returns facts (no words) for the log
+  Keyboard().cancel()        a typing in progress stops at the next character (close/stop)
   units(text)                the UTF-16 code units SendInput is given
+  saveable(fmt)              whether a clipboard format's data can be saved and put back
 
 How it works. RegisterHotKey tells us when the shortcut goes down; no key watching. It binds
 the shortcut to the calling thread's message queue, so register() and loop() run on the same
 thread. RegisterHotKey matches the modifier set exactly: a Ctrl+Alt+Space shortcut does not
 fire for Ctrl+Alt+Shift+Space. MOD_NOREPEAT stops auto-repeat from sending it again while
-held. The release is found by asking GetAsyncKeyState for the main key every 20 ms. Text is
-typed with SendInput and KEYEVENTF_UNICODE, one down and up pair per UTF-16 unit, so any
-character works on any keyboard layout. Windows refuses typing into a window of higher
-integrity (UIPI, an administrator window); type() raises OSError then.
+held. The release is found by asking GetAsyncKeyState for the main key every 20 ms.
+
+Writing (ruling R-PASTE, owner 2026-12-15). Typing with KEYEVENTF_UNICODE garbles text in the
+Windows 11 Notepad unless each character is paced (owner's check, n=1 per row: no gap, 10 ms
+and 20 ms lost or garbled letters; 30 ms and 50 ms clean), so the default is to paste:
+  1. open the clipboard (another program may hold it: OPEN_TRIES tries OPEN_RETRY_S apart, then
+     ClipboardBusy), save every format whose data is an HGLOBAL (saveable(); the others, GDI
+     handles and data that cannot be read, are lost on the restore and only counted), empty it,
+     put the text as CF_UNICODETEXT plus the three markers that keep it out of clipboard history
+     and the cloud clipboard (MARKERS), close it, note GetClipboardSequenceNumber;
+  2. press Ctrl+V: VK_CONTROL down, V down, V up, VK_CONTROL up, in one SendInput call;
+  3. wait RESTORE_WAIT_S, then put the saved formats back (with the markers, so the restore
+     adds nothing to the history either), but only while the sequence number is still ours:
+     anything copied meanwhile is left alone. An empty clipboard is restored as empty.
+VOICEMODE_DICTATE_INSERT=type types instead: one SendInput call per character (KEYEVENTF_UNICODE,
+a surrogate pair in one call), TYPE_PAUSE_S after each, so any character works on any layout.
+Windows refuses input into a window of higher integrity (UIPI, an administrator window): type()
+raises OSError then, and a paste puts the clipboard back first.
 
 user32 is loaded only when a function needs it, so the module imports anywhere (the tests
-run on Linux). Nothing is logged here; the text typed is never stored.
+run on Linux). Nothing is logged here; the text written and the clipboard's contents are never
+stored or put in an error (the clipboard holds the words only between the paste's steps 1 and 3).
 """
 from __future__ import annotations
 
@@ -43,6 +61,39 @@ VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN = 0x10, 0x11, 0x12, 0x5B, 0x5C
 MODIFIER_KEYS = (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)
 HOTKEY_ID = 1
 POLL_S = 0.02
+VK_V = 0x56
+
+INSERT_METHODS = ("paste", "type")
+TYPE_PAUSE_S = 0.04      # after each typed character (owner's check: 30 and 50 ms were clean)
+RESTORE_WAIT_S = 0.3     # after Ctrl+V, before the old clipboard is put back (the spike: enough)
+OPEN_TRIES = 10          # OpenClipboard while another program holds it: this many tries ...
+OPEN_RETRY_S = 0.02      # ... this far apart
+GMEM_MOVEABLE = 0x2
+CF_UNICODETEXT = 13
+# Registered formats whose names Windows knows (Microsoft Learn, "Clipboard Formats", section
+# "Cloud Clipboard and Clipboard History Formats",
+# https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats, checked 2026-12-15):
+#   ExcludeClipboardContentFromMonitorProcessing: any data; keeps all formats out of the history
+#     and off the user's other devices.
+#   CanIncludeInClipboardHistory: a serialized DWORD 0 keeps it out of the clipboard history.
+#   CanUploadToCloudClipboard: a serialized DWORD 0 keeps it from syncing to other devices.
+MARKERS = (("ExcludeClipboardContentFromMonitorProcessing", b"\0\0\0\0"),
+           ("CanIncludeInClipboardHistory", b"\0\0\0\0"),
+           ("CanUploadToCloudClipboard", b"\0\0\0\0"))
+# Formats whose handle is not an HGLOBAL of plain bytes (winuser.h): CF_BITMAP, CF_METAFILEPICT
+# (holds an HMETAFILE), CF_PALETTE, CF_ENHMETAFILE, CF_OWNERDISPLAY, CF_DSPBITMAP,
+# CF_DSPMETAFILEPICT, CF_DSPENHMETAFILE; and CF_PRIVATEFIRST..CF_PRIVATELAST, whose handle means
+# what its program says. Windows also offers a bitmap as CF_DIB (synthesized), which is saved.
+_NOT_SAVEABLE = frozenset({2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E})
+_PRIVATE = range(0x200, 0x300)
+
+
+class ClipboardBusy(OSError):
+    """Another program held the clipboard through every try."""
+
+
+class ClipboardFailed(OSError):
+    """Windows refused to empty the clipboard or to take the text or a marker."""
 
 
 # -- the INPUT structure (winuser.h); 40 bytes on 64-bit, 28 on 32-bit ----------
@@ -77,6 +128,25 @@ def units(text: str) -> list:
     """The UTF-16 code units of text; a character outside the BMP is two (a surrogate pair)."""
     raw = text.encode("utf-16-le")
     return [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+
+
+def saveable(fmt: int) -> bool:
+    """True when the format's data is an HGLOBAL that can be copied and put back."""
+    return fmt not in _NOT_SAVEABLE and fmt not in _PRIVATE
+
+
+def _keys(steps) -> "ctypes.Array":
+    """INPUT events for (virtual key, flags) pairs."""
+    events = (INPUT * len(steps))()
+    for event, (vk, flags) in zip(events, steps):
+        event.type = INPUT_KEYBOARD
+        event.ki.wVk, event.ki.wScan, event.ki.dwFlags = vk, 0, flags
+    return events
+
+
+def ctrl_v():
+    """Ctrl+V as four events for one SendInput call."""
+    return _keys([(VK_CONTROL, 0), (VK_V, 0), (VK_V, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)])
 
 
 def vk_for(key: str) -> int:
@@ -129,6 +199,33 @@ class _Win32:
         u.SendInput.restype = w.UINT
         k.GetCurrentThreadId.argtypes = []
         k.GetCurrentThreadId.restype = w.DWORD
+        # the clipboard
+        u.OpenClipboard.argtypes = [w.HWND]
+        u.OpenClipboard.restype = w.BOOL
+        u.CloseClipboard.argtypes = []
+        u.CloseClipboard.restype = w.BOOL
+        u.EmptyClipboard.argtypes = []
+        u.EmptyClipboard.restype = w.BOOL
+        u.EnumClipboardFormats.argtypes = [w.UINT]
+        u.EnumClipboardFormats.restype = w.UINT
+        u.GetClipboardData.argtypes = [w.UINT]
+        u.GetClipboardData.restype = w.HANDLE
+        u.SetClipboardData.argtypes = [w.UINT, w.HANDLE]
+        u.SetClipboardData.restype = w.HANDLE
+        u.RegisterClipboardFormatW.argtypes = [w.LPCWSTR]
+        u.RegisterClipboardFormatW.restype = w.UINT
+        u.GetClipboardSequenceNumber.argtypes = []
+        u.GetClipboardSequenceNumber.restype = w.DWORD
+        k.GlobalAlloc.argtypes = [w.UINT, ctypes.c_size_t]
+        k.GlobalAlloc.restype = w.HGLOBAL
+        k.GlobalLock.argtypes = [w.HGLOBAL]
+        k.GlobalLock.restype = ctypes.c_void_p
+        k.GlobalUnlock.argtypes = [w.HGLOBAL]
+        k.GlobalUnlock.restype = w.BOOL
+        k.GlobalSize.argtypes = [w.HGLOBAL]
+        k.GlobalSize.restype = ctypes.c_size_t
+        k.GlobalFree.argtypes = [w.HGLOBAL]
+        k.GlobalFree.restype = w.HGLOBAL
         self._u, self._k, self._msg = u, k, w.MSG
 
     def register(self, ident, mods, vk) -> int:
@@ -166,6 +263,62 @@ class _Win32:
 
     def last_error(self) -> int:
         return ctypes.get_last_error()
+
+    # the clipboard: bytes in and out, handles stay in here
+    def open_clipboard(self, owner) -> bool:
+        return bool(self._u.OpenClipboard(owner))
+
+    def close_clipboard(self) -> None:
+        self._u.CloseClipboard()
+
+    def empty_clipboard(self) -> bool:
+        return bool(self._u.EmptyClipboard())
+
+    def clipboard_formats(self) -> list:
+        found, fmt = [], 0
+        while True:
+            fmt = self._u.EnumClipboardFormats(fmt)
+            if not fmt:
+                return found
+            found.append(fmt)
+
+    def read_format(self, fmt):
+        """The format's bytes, or None when its data cannot be had as an HGLOBAL."""
+        handle = self._u.GetClipboardData(fmt)
+        if not handle:
+            return None
+        size = self._k.GlobalSize(handle)
+        if not size:
+            return None
+        where = self._k.GlobalLock(handle)
+        if not where:
+            return None
+        try:
+            return ctypes.string_at(where, size)
+        finally:
+            self._k.GlobalUnlock(handle)
+
+    def write_format(self, fmt, data) -> bool:
+        """SetClipboardData with a moveable HGLOBAL copy of data; the system owns it after."""
+        handle = self._k.GlobalAlloc(GMEM_MOVEABLE, max(len(data), 1))
+        if not handle:
+            return False
+        where = self._k.GlobalLock(handle)
+        if not where:
+            self._k.GlobalFree(handle)
+            return False
+        ctypes.memmove(where, data, len(data))
+        self._k.GlobalUnlock(handle)
+        if not self._u.SetClipboardData(fmt, handle):
+            self._k.GlobalFree(handle)
+            return False
+        return True
+
+    def register_format(self, name) -> int:
+        return self._u.RegisterClipboardFormatW(name)
+
+    def clipboard_sequence(self) -> int:
+        return self._u.GetClipboardSequenceNumber()
 
 
 _win = None
@@ -267,13 +420,23 @@ def stop(api=None) -> None:
         (api or state.api).post_quit(state.thread)
 
 
-# -- typing -----------------------------------------------------------------------
+# -- writing: paste (default) or type --------------------------------------------------
 
 class Keyboard:
-    """What patches/dictation.py's Dictation needs: held() and type(text)."""
+    """What patches/dictation.py's Dictation needs: held(), type(text) and cancel().
 
-    def __init__(self, api=None):
+    insert: "paste" (default, ruling R-PASTE) or "type". owner: the window that owns the
+    clipboard while the text is on it; the helper has no window of its own, so None.
+    sleep: the waits (tests pass a fake)."""
+
+    def __init__(self, api=None, insert="paste", sleep=time.sleep, owner=None):
+        if insert not in INSERT_METHODS:
+            raise ValueError(f"insert is paste or type, not {insert!r}")
         self._given = api
+        self.insert = insert
+        self._sleep = sleep
+        self._owner = owner
+        self._cancelled = threading.Event()
 
     @property
     def _a(self):
@@ -283,12 +446,30 @@ class Keyboard:
         """True while Ctrl, Alt, Shift or a Win key is down: typing then would be a shortcut."""
         return any(self._a.key_down(vk) for vk in MODIFIER_KEYS)
 
-    def type(self, text: str) -> None:
-        """Type text at the cursor. Raises OSError (the Windows error code) when Windows takes
-        fewer events than sent, for example while an administrator window has the focus.
-        What was typed before the refusal stays typed."""
+    def cancel(self) -> None:
+        """Stop a typing in progress at its next character; final (the helper is closing). A
+        paste is one Ctrl+V and is not cut short: its clipboard is still put back."""
+        self._cancelled.set()
+
+    def type(self, text: str) -> dict:
+        """Write text at the cursor by this keyboard's method. Returns facts for the log (no
+        words): insert, and for a paste restored (yes / changed / busy / failed) and lost_formats.
+        Raises OSError (the Windows error code) when Windows takes fewer events than sent, for
+        example while an administrator window has the focus; ClipboardBusy / ClipboardFailed
+        when the clipboard cannot be had. Errors never hold the text."""
+        if self.insert == "type":
+            return self._type(text)
+        return self._paste(text)
+
+    # -- type --------------------------------------------------------------------------------
+
+    def _type(self, text: str) -> dict:
+        """One SendInput call per character, TYPE_PAUSE_S after each. What was typed before a
+        refusal or a cancel stays typed."""
         api = self._a
         for char in text:
+            if self._cancelled.is_set():
+                return {"insert": "type", "stopped": True}
             codes = units(char)   # two for a surrogate pair: sent in one call, never split
             events = (INPUT * (2 * len(codes)))()
             steps = [(unit, flags) for unit in codes
@@ -299,3 +480,97 @@ class Keyboard:
             if api.send(events) != len(events):
                 code = api.last_error()
                 raise OSError(code, f"Windows refused the typing (error {code})")
+            self._sleep(TYPE_PAUSE_S)
+        return {"insert": "type"}
+
+    # -- paste -------------------------------------------------------------------------------
+
+    def _open(self, api) -> None:
+        """OpenClipboard, tried OPEN_TRIES times OPEN_RETRY_S apart; ClipboardBusy after."""
+        for attempt in range(OPEN_TRIES):
+            if api.open_clipboard(self._owner):
+                return
+            if attempt < OPEN_TRIES - 1:
+                self._sleep(OPEN_RETRY_S)
+        code = api.last_error()
+        raise ClipboardBusy(code, f"another program holds the clipboard (error {code})")
+
+    def _put(self, api, formats) -> bool:
+        """With the clipboard open and empty: each (format, bytes), then the markers that are
+        missing; True when Windows took every one. Nothing at all for an empty list."""
+        if not formats:
+            return True
+        ok = True
+        present = {fmt for fmt, _ in formats}
+        for fmt, data in formats:
+            ok = api.write_format(fmt, data) and ok
+        for name, data in MARKERS:
+            fmt = api.register_format(name)
+            if not fmt:
+                ok = False
+            elif fmt not in present:
+                ok = api.write_format(fmt, data) and ok
+        return ok
+
+    def take(self, text: str):
+        """Steps 1 of the paste: (saved formats, lost count, our sequence number). The
+        clipboard then holds the text and the markers. On a refusal the saved formats are put
+        back at once and ClipboardFailed is raised."""
+        api = self._a
+        self._open(api)
+        try:
+            saved, lost = [], 0
+            for fmt in api.clipboard_formats():
+                data = api.read_format(fmt) if saveable(fmt) else None
+                if data is None:
+                    lost += 1
+                else:
+                    saved.append((fmt, data))
+            if not api.empty_clipboard():
+                code = api.last_error()
+                raise ClipboardFailed(code, f"Windows would not empty the clipboard (error {code})")
+            if not self._put(api, [(CF_UNICODETEXT, (text + "\0").encode("utf-16-le"))]):
+                code = api.last_error()
+                api.empty_clipboard()
+                self._put(api, saved)
+                raise ClipboardFailed(code, f"Windows would not take the text (error {code})")
+        finally:
+            api.close_clipboard()
+        return saved, lost, api.clipboard_sequence()
+
+    def give_back(self, saved, ours) -> str:
+        """Step 3: the saved formats back, only while the sequence number is still `ours`.
+        "yes", "changed" (something new was copied: left alone), "busy" or "failed"."""
+        api = self._a
+        if api.clipboard_sequence() != ours:
+            return "changed"
+        try:
+            self._open(api)
+        except ClipboardBusy:
+            return "busy"
+        try:
+            if api.clipboard_sequence() != ours:   # copied between the look and the open
+                return "changed"
+            if not api.empty_clipboard():
+                return "failed"
+            return "yes" if self._put(api, saved) else "failed"
+        finally:
+            api.close_clipboard()
+
+    def _paste(self, text: str) -> dict:
+        api = self._a
+        saved, lost, ours = self.take(text)
+        facts = {"insert": "paste", "restored": "", "lost_formats": lost}
+        events = ctrl_v()
+        sent = api.send(events)
+        if sent != len(events):
+            code = api.last_error()
+            if sent:   # Ctrl (and V) went down: let go of them, or Ctrl stays held
+                api.send(_keys([(VK_V, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP)]))
+            facts["restored"] = self.give_back(saved, ours)
+            error = OSError(code, f"Windows refused the paste (error {code})")
+            error.facts = facts
+            raise error
+        self._sleep(RESTORE_WAIT_S)
+        facts["restored"] = self.give_back(saved, ours)
+        return facts

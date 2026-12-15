@@ -3478,6 +3478,25 @@ def test_dictate_run_runs_the_runtimes_helper_and_exits_with_its_code(vn, home, 
     assert seen["argv"][0].endswith(str(Path("voice_mode") / "dictation.py"))
 
 
+def test_dictate_run_logs_how_the_helper_ended(vn, home, tmp_path, monkeypatch, dictating):
+    """pythonw has no stderr: the exit code is the one trace of a helper that ended (Task 8b)."""
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root, code=3)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    assert vn.dictate_run(root) == 3
+    log = (root / "run" / "dictation.log").read_text(encoding="utf-8").splitlines()
+    assert log and log[-1].endswith("voicemode-local: the dictation helper ended (exit code 3).")
+
+
+def test_dictate_run_logs_a_clean_end_too(vn, home, tmp_path, monkeypatch, dictating):
+    root = tmp_path / "root"
+    runtime = _helper_runtime(vn, root, code=0)
+    monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+    assert vn.dictate_run(root) == 0
+    assert (root / "run" / "dictation.log").read_text(encoding="utf-8").rstrip().endswith(
+        "the dictation helper ended (exit code 0).")
+
+
 def test_the_helper_python_is_pythonw_on_windows(vn, tmp_path, monkeypatch):
     runtime = tmp_path / "runtime" / "abc"
     monkeypatch.setattr(vn, "WINDOWS", True)

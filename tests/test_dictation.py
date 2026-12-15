@@ -113,17 +113,24 @@ class Recogniser:
 
 
 class Keyboard:
-    def __init__(self, held=lambda: False, fail=None):
-        self._held, self.fail = held, fail
+    def __init__(self, held=lambda: False, fail=None, facts=None, during=None):
+        self._held, self.fail, self.facts, self.during = held, fail, facts, during
         self.typed = []
+        self.cancelled = 0
 
     def held(self):
         return self._held()
 
+    def cancel(self):
+        self.cancelled += 1
+
     def type(self, text):
+        if self.during:
+            self.during()
         if self.fail:
             raise self.fail
         self.typed.append(text)
+        return self.facts
 
 
 class Harness:
@@ -381,6 +388,63 @@ def test_typing_refused_says_not_written(made):
     h = make_turn(made, keyboard=Keyboard(fail=OSError("blocked")))
     h.d.press()
     assert h.wait_state("problem")["message"] == "Not written"
+
+
+def test_close_cancels_a_typing_in_progress(made):
+    """A stop during paced typing stops it (Keyboard.cancel), and the turn ends as closed."""
+    h = None
+
+    def close_now():
+        h.d.close()
+    h = make_turn(made, keyboard=Keyboard(during=close_now, facts={"insert": "type", "stopped": True}))
+    h.d.press()
+    h.wait_state("idle", after=1)
+    assert h.keyboard.cancelled >= 1
+    assert all(s["state"] != "done" for s in h.history)
+
+
+def test_a_keyboard_without_cancel_is_fine_at_close(made):
+    class Plain:
+        def held(self):
+            return False
+
+        def type(self, text):
+            pass
+    h = made(keyboard=Plain())
+    h.d.close()
+
+
+def test_the_insert_facts_are_logged_without_words(made, caplog):
+    caplog.set_level(logging.INFO)
+    h = make_turn(made, keyboard=Keyboard(facts={"insert": "paste", "restored": "changed",
+                                                 "lost_formats": 2, "other": "x"}))
+    h.d.press()
+    h.wait_state("done")
+    _wait_log(caplog, "result=typed")
+    line = next(r.getMessage() for r in caplog.records if "result=typed" in r.getMessage())
+    assert "insert=paste" in line and "restored=changed" in line and "lost_formats=2" in line
+    assert "other" not in line
+
+
+def test_a_refused_paste_logs_its_restore(made, caplog):
+    caplog.set_level(logging.INFO)
+    error = OSError(5, "refused")
+    error.facts = {"insert": "paste", "restored": "yes", "lost_formats": 0}
+    h = make_turn(made, keyboard=Keyboard(fail=error))
+    h.d.press()
+    assert h.wait_state("problem")["message"] == "Not written"
+    _wait_log(caplog, "result=type_failed")
+    line = next(r.getMessage() for r in caplog.records if "result=type_failed" in r.getMessage())
+    assert "restored=yes" in line and "error=OSError" in line
+
+
+def _wait_log(caplog, what):
+    end = time.monotonic() + WAIT
+    while time.monotonic() < end:
+        if any(what in r.getMessage() for r in caplog.records):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"no log line with {what}")
 
 
 # -- 60 s ----------------------------------------------------------------------------------

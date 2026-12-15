@@ -40,7 +40,7 @@ def base(monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(d))
     for key in ("VOICEMODE_DICTATE", "VOICEMODE_DICTATE_KEY", "VOICEMODE_STT_BASE_URLS",
                 "VOICEMODE_CONTROL_SOCKET", "VOICEMODE_PTT_KEY", "VOICEMODE_PTT_MACOS_MODIFIERS",
-                "VOICEMODE_PTT_ENABLED"):
+                "VOICEMODE_PTT_ENABLED", "VOICEMODE_DICTATE_INSERT"):
         monkeypatch.delenv(key, raising=False)
     yield d
     shutil.rmtree(d, ignore_errors=True)
@@ -167,6 +167,26 @@ def test_an_invalid_key_falls_back_to_the_default_and_says_why():
     assert ".;" not in problem
 
 
+# -- the insert setting (Task 8b, ruling R-PASTE) ---------------------------------------
+
+@pytest.mark.parametrize("text,method", [(None, "paste"), ("", "paste"), ("  ", "paste"),
+                                         ("paste", "paste"), ("type", "type"), (" 'Type' ", "type"),
+                                         ('"PASTE"', "paste")])
+def test_the_insert_setting(text, method):
+    assert dictation.choose_insert(text) == (method, "")
+
+
+def test_an_invalid_insert_setting_is_paste_and_says_why():
+    method, problem = dictation.choose_insert("shout")
+    assert method == "paste"
+    assert problem == "VOICEMODE_DICTATE_INSERT 'shout' is not paste or type; using paste"
+
+
+def test_a_long_invalid_insert_setting_is_cut_as_the_key_is():
+    _method, problem = dictation.choose_insert("x" * 100)
+    assert "'" + "x" * 40 + "...'" in problem
+
+
 # -- run(): the helper ----------------------------------------------------------------
 
 class FakeKeys:
@@ -196,6 +216,12 @@ class FakeKeys:
         self.stopped.set()
 
     class Keyboard:
+        made = []
+
+        def __init__(self, insert="paste"):
+            self.insert = insert
+            FakeKeys.Keyboard.made.append(insert)
+
         def held(self):
             return False
 
@@ -275,6 +301,40 @@ def test_an_invalid_key_uses_the_default_and_status_names_both(base, monkeypatch
         assert got["state"] != "problem"                        # R3: dictation still works
         assert "'banana' is not a key name" in got["message"]
         assert got["message"].endswith("; using Ctrl+Alt+Space")
+
+
+@posix
+@pytest.mark.parametrize("setting,method", [(None, "paste"), ("type", "type"), ("paste", "paste")])
+def test_the_helper_writes_by_the_insert_setting(base, monkeypatch, setting, method):
+    if setting is not None:
+        monkeypatch.setenv("VOICEMODE_DICTATE_INSERT", setting)
+    FakeKeys.Keyboard.made.clear()
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert FakeKeys.Keyboard.made == [method]
+        assert dictation_client.status(base)["message"] == ""
+
+
+@posix
+def test_an_invalid_insert_setting_pastes_and_status_says_why(base, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_DICTATE_INSERT", "shout")
+    FakeKeys.Keyboard.made.clear()
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        got = dictation_client.status(base)
+        assert FakeKeys.Keyboard.made == ["paste"]
+        assert got["state"] != "problem"
+        assert got["message"] == "VOICEMODE_DICTATE_INSERT 'shout' is not paste or type; using paste"
+
+
+@posix
+def test_both_setting_problems_are_said(base, monkeypatch):
+    monkeypatch.setenv("VOICEMODE_DICTATE_INSERT", "shout")
+    monkeypatch.setenv("VOICEMODE_DICTATE_KEY", "banana+space")
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        got = dictation_client.status(base)["message"]
+        assert "'banana' is not a key name" in got and "'shout' is not paste or type" in got
 
 
 @posix
@@ -441,6 +501,22 @@ def test_main_with_log_writes_the_helpers_lines_to_that_file_and_runs_until_stop
     assert rc == [0]
     text = log_file.read_text(encoding="utf-8")
     assert "dictation: ready" in text and "dictation: stopped" in text
+
+
+def test_main_logs_an_uncaught_error_by_its_type_and_exits_1(monkeypatch, tmp_path):
+    """pythonw has no stderr: an error that escapes the helper is logged by its type name (never
+    its text, which may hold anything), and the exit code says it failed (Task 8b)."""
+    _MainWorld(monkeypatch)
+    marker = "zanzibarquokka"
+
+    def boom(*a, **k):
+        raise LookupError(marker)
+    monkeypatch.setattr(dictation, "run", boom)
+    log_file = tmp_path / "dictation.log"
+    assert dictation.main(["--log", str(log_file)]) == 1
+    text = log_file.read_text(encoding="utf-8")
+    assert "dictation: crashed LookupError" in text
+    assert marker not in text
 
 
 def test_main_says_not_supported_off_windows_also_with_a_log(monkeypatch, tmp_path, capsys):

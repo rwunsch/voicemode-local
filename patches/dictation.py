@@ -6,7 +6,9 @@ same class serves Windows now and the Mac later, and the tests drive it with fak
 - ``mic()``: a context manager whose value is an iterable of int16 blocks. It must yield at
   least every 0.1 s while open (an empty block is fine), so a release is seen at once.
 - ``recognise(audio) -> str``: the local speech server, or None when there is none.
-- ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)``.
+- ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)`` (writes the text:
+  pastes or types; may return a dict of facts for the log, no words), optionally
+  ``keyboard.cancel()`` (called at close: a paced typing stops at its next character).
 - ``voice_state() -> "free" | "listening" | "muted"``.
 - ``show()``: called at each press, before anything else. Its errors are logged by name only.
 - ``clock()``: monotonic seconds; ``sleep(s)``: the wait between polls.
@@ -23,7 +25,9 @@ log in <root>\\run\\dictation.log), never the voice host, and it takes no lease 
 --log, writes the helper's log lines (no words) to that file. ``run()`` serves the status at
 <base>/dictation.sock (``Endpoint``; read it with dictation_client.status), registers
 VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid one falls back to the default and
-says why in the status message) and runs the shortcut loop until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
+says why in the status message), writes by VOICEMODE_DICTATE_INSERT (paste, the default, or
+type; ruling R-PASTE, Task 8b; an invalid one is paste and says why the same way) and runs the
+shortcut loop until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
 Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
 default ctrl+space; Task 7), which the helper then does not register at all. One helper per install: a second one that finds the endpoint answering exits.
 
@@ -74,12 +78,12 @@ try:
     from .dictation_core import MAX_S, RATE, Preview, heard, typed
     from . import dictation_client
     from . import dictation_voice_home
-    from .hotkeys import choose, shown, talk_key
+    from .hotkeys import _q as quoted, choose, shown, talk_key
 except ImportError:  # loaded on its own (tests, a script): the modules are beside this file
     from dictation_core import MAX_S, RATE, Preview, heard, typed
     import dictation_client
     import dictation_voice_home
-    from hotkeys import choose, shown, talk_key
+    from hotkeys import _q as quoted, choose, shown, talk_key
 
 log = logging.getLogger("voice_mode.dictation")
 
@@ -190,10 +194,17 @@ class Dictation:
             return dict(self._status)
 
     def close(self) -> None:
-        """Stop waiting: a running turn ends at its next look, status clears are dropped."""
+        """Stop waiting: a running turn ends at its next look, status clears are dropped; a
+        typing in progress stops at its next character (keyboard.cancel, where there is one)."""
         self._closed.set()
         with self._lock:
             self._released.set()
+        cancel = getattr(self._keyboard, "cancel", None)
+        if cancel is not None:
+            try:
+                cancel()
+            except Exception as exc:  # noqa: BLE001 - closing anyway
+                log.warning("dictation: cancel_failed %s", type(exc).__name__)
 
     # -- status ------------------------------------------------------------------------------
 
@@ -350,10 +361,14 @@ class Dictation:
         if self._closed.is_set():  # shutdown landed after recognition: never type
             return self._closed_end(turn, facts)
         try:
-            self._keyboard.type(out)
+            outcome = self._keyboard.type(out)
         except Exception as exc:
             facts["error"] = type(exc).__name__
+            _insert_facts(facts, getattr(exc, "facts", None))
             return self._problem(turn, facts, "type_failed", NOT_WRITTEN)
+        _insert_facts(facts, outcome)
+        if isinstance(outcome, dict) and outcome.get("stopped"):  # a close cut the typing short
+            return self._closed_end(turn, facts)
         facts["result"] = "typed"
         facts["written_after_s"] = clock() - written_from
         self._finish(turn, "done", text=out.rstrip(" "))
@@ -443,11 +458,24 @@ class Dictation:
                 self._change(state="idle", text="", message="")
 
 
+INSERT_FACTS = {"insert": str, "restored": str, "lost_formats": int}
+
+
+def _insert_facts(facts, outcome) -> None:
+    """The keyboard's facts for the log, only the known keys and kinds (never words)."""
+    if not isinstance(outcome, dict):
+        return
+    for key, kind in INSERT_FACTS.items():
+        value = outcome.get(key)
+        if isinstance(value, kind) and not isinstance(value, bool) and value != "":
+            facts[key] = value
+
+
 def _log_turn(facts) -> None:
     """One line per turn: result code, times, lengths and counts. Never text."""
     parts = [f"result={facts.get('result')}"]
     for key in ("mic_ready_s", "spoke_s", "previews", "preview_median_s", "recognise_s",
-                "written_after_s", "chars", "limit", "error"):
+                "written_after_s", "chars", "limit", "insert", "restored", "lost_formats", "error"):
         if key in facts:
             value = facts[key]
             parts.append(f"{key}={value:.2f}" if isinstance(value, float) else f"{key}={value}")
@@ -958,6 +986,23 @@ MIC_DEAD_S = 1.0           # this long with no audio at all: the microphone is g
 MIC_CLOSE_TIMEOUT_S = 1.0  # closing the stream gives up after this (a stop can hang)
 
 
+INSERT_SETTING = "VOICEMODE_DICTATE_INSERT"
+INSERT_METHODS = ("paste", "type")
+DEFAULT_INSERT = "paste"
+
+
+def choose_insert(text):
+    """(method, problem) from VOICEMODE_DICTATE_INSERT: paste (the default, ruling R-PASTE) or
+    type, any case, the quotes of a .env file dropped. Unset or empty: paste, no problem;
+    anything else: paste, and problem says why (as choose_key does for the key)."""
+    word = "" if text is None else str(text).strip().strip("\"'").strip()
+    if not word:
+        return DEFAULT_INSERT, ""
+    if word.lower() in INSERT_METHODS:
+        return word.lower(), ""
+    return DEFAULT_INSERT, f"{INSERT_SETTING} '{quoted(word)}' is not paste or type; using {DEFAULT_INSERT}"
+
+
 def choose_key(text):
     """(Hotkey, problem). An unset or empty setting is the default with no problem; an invalid
     one is the default, and problem names the reason and the default (ruling R3)."""
@@ -1270,6 +1315,9 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
     label = "+".join(shown(hk))
     if key_problem:
         log.warning("dictation: key_invalid, using %s", label)
+    insert, insert_problem = choose_insert(st.setting(INSERT_SETTING, None))
+    if insert_problem:
+        log.warning("dictation: insert_invalid, using %s", insert)
     missed = []   # voice homes whose talk key was too slow to read now: read again later
     same_keys = same_as_talk(hk, st.setting, missed=missed)
     if recognise is _DEFAULT:
@@ -1288,10 +1336,10 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         def show() -> None:
             if made:
                 to_box(made[0].status())
-        dictation = Dictation(mic or sounddevice_mic(), recognise, keys.Keyboard(),
+        dictation = Dictation(mic or sounddevice_mic(), recognise, keys.Keyboard(insert=insert),
                               voice_state or voice_state_reader(), show=show, on_change=to_box)
         made.append(dictation)
-    view = _View(dictation, label, key_problem)
+    view = _View(dictation, label, ". ".join(p for p in (key_problem, insert_problem) if p))
     endpoint = Endpoint(dictation_client.socket_path(base), view.answer)
     try:
         endpoint.start()
@@ -1325,7 +1373,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 view.fail(reason)
                 log.warning("dictation: register_failed key=%s", label)
                 return
-            log.info("dictation: ready key=%s", label)
+            log.info("dictation: ready key=%s insert=%s", label, insert)
             looping.set()
             try:
                 keys.loop(dictation.press, dictation.release)
@@ -1470,6 +1518,9 @@ def main(argv=None) -> int:
         stop = threading.Event()
         install_stop_handlers(stop)
         return run(keys, stop=stop)
+    except Exception as exc:  # noqa: BLE001 - pythonw has no stderr: say it by type, then exit 1
+        log.error("dictation: crashed %s", type(exc).__name__)
+        return 1
     finally:
         if handler is not None:
             logger.removeHandler(handler)

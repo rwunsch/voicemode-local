@@ -831,7 +831,8 @@ def dictate_run(root):
     speech server (`serve --stt-only`) leases for itself. The runtime is the one active.json
     names, found without the manifest digest (no whisper choice, no nvidia-smi at sign-in).
     No runtime, or no helper Python in it: one line naming setup, 1; a helper that cannot be
-    started: one line with the error's type, 1; each line also in the log. A second helper finds
+    started: one line with the error's type, 1; each line also in the log, and so is one line with
+    the helper's exit code when it ends (no words). A second helper finds
     the first one's endpoint and exits 0 at once (patches/dictation.py). VOICEMODE_DICTATE off
     (read as switch_status reads it: voicemode.env first, then the environment): one line,
     exit 0, nothing looked up or started, since the sign-in entry runs whatever the setting says."""
@@ -863,11 +864,15 @@ def dictate_run(root):
         # dictate off and dictate status find the helper by this record, checked with procs.owned.
         with contextlib.suppress(OSError):
             atomic_write(record, json.dumps({"pid": child.pid, "marker": DICTATION_MARKER}).encode("utf-8"))
-        return child.wait()
+        code = child.wait()
+        # pythonw has no stderr: this line is the one trace of how the helper ended (Task 8b).
+        _dictate_say(root, f"voicemode-local: the dictation helper ended (exit code {code}).")
+        return code
     except KeyboardInterrupt:
         child.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(STOP_TIMEOUT)
+        _dictate_say(root, "voicemode-local: the dictation helper was stopped (exit code 130).")
         return 130
     finally:
         with contextlib.suppress(OSError):
