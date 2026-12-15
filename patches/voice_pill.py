@@ -569,10 +569,13 @@ def pill_dictation(home=None) -> bool:
     return value in ("true", "1", "yes", "on")
 
 
-def read_dictation(ctx) -> dict:
+def read_dictation(ctx, enabled=None) -> dict:
     """The helper's status ({} when none answers; dictation_client.status never raises), and
-    remembers whether one answered. {} without asking while the pill's dictation is off."""
-    if dictation_client is None or not pill_dictation(ctx.home):
+    remembers whether one answered. {} without asking while the pill's dictation is off.
+    enabled: the setting as the caller already read it (None = read it here)."""
+    if enabled is None:
+        enabled = pill_dictation(ctx.home)
+    if dictation_client is None or not enabled:
         ctx.dictation_seen = False
         return {}
     status = dictation_client.status(ctx.dictation_home)
@@ -764,7 +767,7 @@ def gather(ctx) -> dict:
     sessions = st.live_sessions(ctx.base)
     ptt = st.ptt_recent(base=ctx.base)
     shows_dictation = pill_dictation(ctx.home)
-    dictation = read_dictation(ctx)
+    dictation = read_dictation(ctx, shows_dictation)
     # With the pill's dictation on (VOICEMODE_PILL_DICTATION=true), a running dictation helper
     # keeps the backend up (hidden while the pill is closed), so the words can show in the box;
     # the close itself is never changed by a dictation. Off (default), the helper is not asked.

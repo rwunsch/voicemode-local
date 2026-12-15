@@ -2182,6 +2182,15 @@ def test_a_dictation_press_does_not_keep_the_pill_up(ctx, helper, monkeypatch):
     assert all("dictation" not in x for x in lines)
 
 
+@pytest.mark.parametrize("on", [False, True])
+def test_gather_reads_the_pill_dictation_setting_once(ctx, helper, monkeypatch, on):
+    calls = []
+    monkeypatch.setattr(vp, "pill_dictation", lambda home=None: calls.append(home) or on)
+    helper.set(state="listening", text=WORDS)
+    snap_ = vp.gather(ctx)
+    assert len(calls) == 1 and ("dictation" in snap_) is on
+
+
 def test_old_behaviour_with_the_setting_on(ctx, helper, pill_dictation):
     helper.set(state="listening", text=WORDS)
     snap_ = vp.gather(ctx)
