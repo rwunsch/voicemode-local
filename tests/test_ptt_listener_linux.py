@@ -276,6 +276,24 @@ def test_ctrl_with_another_modifier_and_space_does_not_talk(listener, extra):
     assert sent == []
 
 
+@pytest.mark.parametrize("extra", ["shift", "alt"])
+def test_letting_go_of_the_extra_modifier_first_is_not_a_press(listener, extra):
+    """Fix round 1: Ctrl+Alt+Space held, Alt let go first; auto-repeat keeps sending Space
+    presses, now with exactly Ctrl down. That is not a fresh press of Ctrl+Space."""
+    key, sent = _hotkey(listener)
+    key.modifier(True, "ctrl", "ctrl_l")
+    key.modifier(True, extra, extra + "_l")
+    key.key(True, 10.0)
+    key.modifier(False, extra, extra + "_l")
+    key.key(True, 10.3)                      # auto-repeat
+    key.key(True, 10.4)
+    key.key(False, 11.5)
+    assert sent == []
+    key.key(True, 12.0)                      # a fresh press is one
+    key.key(False, 13.2)
+    assert sent == ["hold_start", "hold_release"]
+
+
 def test_another_talk_key_is_matched_exactly(listener):
     sent = []
     key = listener.Hotkey(_core().PTTKeyState(), sent.append, lambda: True, hotkey=_hk("ctrl+alt+f9"))

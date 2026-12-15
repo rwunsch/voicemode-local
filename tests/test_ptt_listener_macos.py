@@ -83,6 +83,20 @@ def test_space_without_the_modifiers_does_nothing():
     assert rig.sent == [] and rig.wakes == []
 
 
+def test_letting_go_of_the_extra_modifier_first_is_not_a_press():
+    """Fix round 1: the talk key seen down with other modifiers stays blocked until it goes
+    up; auto-repeat after letting go of the extra modifier does not start a hold."""
+    rig = Rig()
+    rig.key.space(True, 1.0, mods=False)     # Ctrl+Option+Shift+Space
+    rig.key.space(True, 1.3, mods=True)      # Shift let go, auto-repeat
+    rig.key.space(False, 2.5, mods=True)
+    rig.flush()
+    assert rig.sent == []
+    rig.press(5.0, 6.2)                      # a fresh press is one
+    rig.flush()
+    assert rig.sent == ["hold_start", "hold_release"]
+
+
 def test_idle_hold_wakes_the_last_session():
     rig = Rig(available=False)
     rig.press(5.0, 6.2)

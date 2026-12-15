@@ -112,6 +112,9 @@ class Hotkey:
         self._hk = hotkey if hotkey is not None else hotkeys.parse(hotkeys.TALK_DEFAULT)
         self._mods = set()  # (name, which) of each modifier key down; Ctrl is down while any is
         self._held = False
+        # The key seen down with other modifiers (Ctrl+Alt+Space) stays blocked until it goes
+        # up: auto-repeat after letting go of Alt is not a press of Ctrl+Space (fix round 1).
+        self._blocked = False
 
     def modifier(self, down: bool, name: str, which=None) -> None:
         """Track each modifier key on its own: with both Ctrl keys down, letting go of one
@@ -139,11 +142,17 @@ class Hotkey:
     def key(self, down: bool, ts: float) -> None:
         """The talk key's own key (Space by default) went down or up."""
         if down:
-            if self._held or not self._exact() or not self._focused():
+            if self._held or self._blocked:
+                return
+            if not self._exact():
+                self._blocked = True
+                return
+            if not self._focused():
                 return
             self._held = True
             action = self._state.on_press(ts)
         else:
+            self._blocked = False
             if not self._held:
                 return
             self._held = False

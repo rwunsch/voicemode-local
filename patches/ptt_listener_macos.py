@@ -239,6 +239,7 @@ class MacHotkey:
         self._wake, self._timer, self._touch = wake, timer, touch
         self._tail, self._wake_enabled = release_tail, wake_enabled
         self._held = False
+        self._blocked = False
         self._pending = None   # a hold_release waiting out its tail
         self._gen = 0          # bumped when a tail is sent early: its timer then does nothing
         self._idle_down = None      # when an idle press went down
@@ -255,8 +256,13 @@ class MacHotkey:
 
     def _space(self, down: bool, ts: float, mods: bool) -> None:
         if down:
-            if self._held or self._idle_down is not None or not mods:
-                return  # auto-repeat, or not our hotkey
+            if self._held or self._idle_down is not None or self._blocked:
+                return  # auto-repeat
+            if not mods:
+                # Not our hotkey (Ctrl+Option+Shift+Space): blocked until the key goes up, so
+                # auto-repeat after letting go of Shift is not a press (fix round 1).
+                self._blocked = True
+                return
             self._touch()
             if self._pending is not None:
                 self._send_pending()   # the earlier hold ends now, before the new one starts
@@ -266,6 +272,7 @@ class MacHotkey:
             self._held = True
             self._send(self._state.on_press(ts))
             return
+        self._blocked = False
         if self._idle_down is not None:
             held_for, self._idle_down = ts - self._idle_down, None
             if (self._wake_enabled and held_for >= self._state.tap_max - 1e-9
