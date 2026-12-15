@@ -171,7 +171,8 @@ test("animations off: the Orb holds still and its controls stay usable", () => {
   assert.match(orbReduced, /\.orb-pigment:not\(\.orb-blue\)::after \{ display: none; \}/);   // the recorded motion frames
   assert.match(orbReduced, /\[data-orb-reveal\] :is\(#orbStrip, #orbStatus\) \{ transition: none; transform: none; \}/);
   assert.match(pillReduced, /\.orb-pigment, \.orb-stars \{ animation: none; \}/);
-  assert.match(pillReduced, /\[data-orb-motion=true\] \.orb-bubble \{ opacity: 0; \}/);       // the level halo
+  // the level halo holds a steady ring instead of pulsing (v1.4.4; before, it was hidden)
+  assert.match(pillReduced, /\[data-orb-motion=true\] \.orb-bubble \{ opacity: \.\d+; transform: scale\(1\.\d+\); \}/);
   // no rule there hides a control
   for (const m of (orbReduced + pillReduced).matchAll(/([^{}]+)\{([^}]*)\}/g)) {
     if (/#orb(Strip|Status|Primary|End|Mute)|sp-(action-)?button/.test(m[1])) {

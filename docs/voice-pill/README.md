@@ -766,10 +766,16 @@ follows.
 ### Using the Orb
 
 - **The orb** shows who is speaking: violet, magenta and orange while the assistant speaks,
-  blue while it listens; the faint ring follows the measured microphone or speaker level (no
-  audio or words reach the pill). Idle shows the artwork dimmed. With the operating system's
-  animations off (Windows "Show animations", macOS "Reduce motion") it holds still and every
-  control stays usable.
+  blue while it listens; a halo around it rises with the measured microphone or speaker level
+  and falls in pauses (no audio or words reach the pill). Idle shows the artwork dimmed. With
+  the operating system's animations off (Windows "Show animations", macOS "Reduce motion") it
+  holds still, the halo shows as a steady ring while it speaks or listens, and every control
+  stays usable.
+- **How the halo moves** (v1.4.4): the backend sends the level about every 250 ms (a 40 ms RMS
+  sample of the audio being played or recorded). The page maps it in dB, from -50 dBFS (0, so
+  room noise stays down) to -20 dBFS (full), and eases towards it every display frame: up with a
+  50 ms time constant, down with 300 ms, so a syllable shows at once and a pause brings it back
+  to rest within about a second. Only transform and opacity change (`ORB_HALO` in model.js).
 - **Hover or click the orb** to show the strip. While it offers **Interrupt speech and listen**,
   a click interrupts that playback only; a click that lands after speech ended is ignored.
 - **The strip**: the same left button as the classic pill (**Pause** while speaking, **Done**

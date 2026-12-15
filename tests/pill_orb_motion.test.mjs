@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import model from "../ui/pill/model.js";
-const { orbMotion, orbSurfaceVisible, felixStep, surfaceVisibleAfter, orbLevel, orbLevelCss, levelResetMs } = model;
+const { orbMotion, orbSurfaceVisible, felixStep, surfaceVisibleAfter, orbLevel, orbLevelTarget, orbLevelFollow, orbHaloTarget, orbHaloStyle, ORB_HALO } = model;
 
 const APP = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui", "pill", "app.js"), "utf8");
 const on = { orbEnabled: true, visible: true, surfaceVisible: true, hidden: false, mode: "pill", tone: "speaking" };
@@ -27,19 +27,58 @@ test("motion is off when hidden, not visible, behind the surface, idle, classic,
   assert.equal(orbMotion({ ...on, mode: "tab" }), false);
 });
 
-test("speaking with levels gives a moving --level while motion is on", () => {
+test("speaking with levels gives a moving halo target while motion is on", () => {
   const snap = { audio_level: 0.25 };
   const level = orbLevel(snap, "speaking", 1000, 1200);
   assert.equal(level, 0.25);
-  assert.ok(orbLevelCss(level) > 0);
-  assert.equal(orbLevelCss(null), 0);
-  assert.equal(orbLevelCss(1), 1);   // capped
+  assert.ok(orbLevelTarget(level) > 0);
+  assert.equal(orbLevelTarget(null), 0);
+  assert.equal(orbLevelTarget(1), 1);   // capped
 });
 
-test("the --level timer zeroes the level once the snapshot is 501 ms old", () => {
-  assert.equal(levelResetMs(1000, 1000), 501);
-  assert.equal(levelResetMs(1300, 1000), 201);
-  assert.equal(levelResetMs(5000, 1000), 0);
+// The levels are small linear RMS values: 0.0005-0.105 while speaking (status pill_levels,
+// Mac, 2026-12-07, n=5). A square-root map left them nearly invisible; a dB map spreads them.
+test("the halo target maps linear levels in dB: room noise stays down, speech fills the range", () => {
+  assert.equal(orbLevelTarget(0), 0);
+  assert.equal(orbLevelTarget(0.0005), 0);                 // the quietest sample: below the floor
+  assert.ok(orbLevelTarget(0.005) > 0.1 && orbLevelTarget(0.005) < 0.3);
+  assert.ok(orbLevelTarget(0.03) > 0.55);
+  assert.ok(orbLevelTarget(0.105) >= 0.99);                // the loudest sample: full
+  let prev = -1;
+  for (const l of [0.001, 0.003, 0.01, 0.03, 0.06, 0.1]) { const v = orbLevelTarget(l); assert.ok(v >= prev); prev = v; }
+  for (const bad of [-1, NaN, Infinity, "0.5", undefined]) assert.equal(orbLevelTarget(bad), 0);
+});
+
+test("the halo rises fast and falls slower (attack and release, per frame)", () => {
+  const run = (from, to, ms, step = 16) => { let v = from; for (let t = 0; t < ms; t += step) v = orbLevelFollow(v, to, step); return v; };
+  assert.ok(run(0, 1, 150) > 0.85);                         // a syllable shows within 150 ms
+  assert.ok(run(1, 0, 150) > 0.4);                          // a short gap does not collapse it
+  assert.ok(run(1, 0, 1000) < 0.05);                        // a pause brings it down
+  assert.equal(run(0.0005, 0, 16), 0);                      // and it settles at 0, so the loop can stop
+  assert.equal(orbLevelFollow(0.5, 0.5, 16), 0.5);
+  // frame rate does not change the curve much: 60 Hz and 30 Hz agree within 0.02
+  assert.ok(Math.abs(run(0, 1, 96, 16) - run(0, 1, 96, 32)) < 0.02);
+  assert.ok(orbLevelFollow(0, 1, 10000) <= 1 && orbLevelFollow(0, 1, -5) === 0);
+});
+
+test("the halo target drops to 0 once the level is older than 500 ms", () => {
+  assert.ok(orbHaloTarget(0.05, 1000, 1400) > 0);
+  assert.equal(orbHaloTarget(0.05, 1000, 1501), 0);
+  assert.equal(orbHaloTarget(null, 1000, 1000), 0);
+  assert.equal(orbHaloTarget(0.05, null, 1000), 0);
+});
+
+// Visible at the measured levels (the ring is the part of the halo outside the 40 px face,
+// drawn by a 42 px disc): before, 0.03 gave 2.4 px at opacity 0.09 (sqrt map x1.8, scale .22,
+// opacity .30).
+test("the halo is clearly visible at the measured speech levels and gone at rest", () => {
+  const ring = (v) => (42 * (1 + ORB_HALO.SCALE * v) - 40) / 2;
+  const v = orbLevelTarget(0.03);
+  assert.ok(ring(v) >= 4, "ring " + ring(v));
+  assert.ok(ORB_HALO.OPACITY * v >= 0.4);
+  assert.ok(42 * (1 + ORB_HALO.SCALE) <= 56);              // never past the 56 px window row
+  assert.deepEqual(orbHaloStyle(0), { transform: "scale(1.000)", opacity: "0.000" });
+  assert.deepEqual(orbHaloStyle(1), { transform: "scale(" + (1 + ORB_HALO.SCALE).toFixed(3) + ")", opacity: ORB_HALO.OPACITY.toFixed(3) });
 });
 
 test("felixFrames turns on when audio_level > 0 arrives for the playback", () => {
@@ -82,9 +121,27 @@ test("app.js decides through these functions (render, the native signal, visibil
   assert.match(APP, /dataset\.orbMotion = String\(M\.orbMotion\(/);
   assert.match(APP, /M\.felixStep\(/);
   assert.match(APP, /dataset\.felixFrames = String\(felix\.hasSignal\)/);
-  assert.match(APP, /setProperty\("--level", M\.orbLevelCss\(level\)\)/);
-  assert.match(APP, /M\.levelResetMs\(Date\.now\(\), lastSeen\)/);
+  // the halo moves per display frame, by transform and opacity only, never a CSS variable
+  assert.match(APP, /requestAnimationFrame\(haloFrame\)/);
+  assert.match(APP, /M\.orbLevelFollow\(/);
+  assert.match(APP, /M\.orbHaloTarget\(/);
+  assert.match(APP, /style\.transform = /);
+  assert.match(APP, /style\.opacity = /);
+  assert.doesNotMatch(APP, /--level|levelTimer/);
+  assert.match(APP, /matchMedia\("\(prefers-reduced-motion: reduce\)"\)/);
   assert.match(APP, /pillSurfaceVisible = function \(visible\) \{ surfaceVisible = M\.surfaceVisibleAfter\(surfaceVisible, \{ native: visible \}\)/);
   assert.match(APP, /surfaceVisible = M\.surfaceVisibleAfter\(surfaceVisible, \{ documentHidden: document\.hidden \}\)/);
   assert.doesNotMatch(APP, /felixHasSignal/);
+});
+
+test("the halo's CSS: no transition fights the frames; reduced motion shows a steady halo", () => {
+  const css = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "ui", "pill", "pill.css"), "utf8");
+  const rule = css.match(/\n\.orb-bubble \{([^}]*)\}/)[1];
+  assert.doesNotMatch(rule, /transition|var\(--level\)/);
+  assert.match(rule, /will-change: transform, opacity/);
+  const reduced = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
+  const steady = reduced.match(/\[data-orb-motion=true\] \.orb-bubble \{([^}]*)\}/)[1];
+  assert.match(steady, /opacity: \.\d+/);
+  assert.doesNotMatch(steady, /opacity: 0;/);
+  assert.match(steady, /transform: scale\(1\.\d+\)/);
 });

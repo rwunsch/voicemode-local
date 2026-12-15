@@ -5,7 +5,10 @@
 (function () {
   var M = window.PillModel, $ = function (id) { return document.getElementById(id); };
   var orbButton = $("orbAction"), card = $("card"), orbBubble = orbButton.querySelector(".orb-bubble");
-  var lastVisible = false, surfaceVisible = true, levelTimer = null;
+  var lastVisible = false, surfaceVisible = true;
+  // The level halo (model.js ORB_HALO): eased every display frame, transform and opacity only.
+  var halo = { level: null, seen: null, value: 0, last: null, raf: null, on: false, shown: "" };
+  var reducedMotion = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   var orbPress = null, orbMoved = false;
   var orbPalette = null;
   var felix = { playback: null, hasSignal: false };   // model.js felixStep
@@ -81,6 +84,40 @@
     var el = hovered && hovered.closest ? hovered.closest(".btn") : null;
     return el && !el.hidden && el.dataset && el.dataset.hint ? el.dataset.hint : "";
   }
+  // Levels come with the snapshots, about every 250 ms; between them the halo eases towards
+  // the last one (fast up, slower down) at the display's frame rate. Reduced motion: no
+  // pulsing, the CSS holds a steady halo instead. The loop stops once the halo has settled.
+  function reduced() { return !!(reducedMotion && reducedMotion.matches); }
+  function drawHalo(v) {
+    var key = v.toFixed(3);
+    if (key === halo.shown) return;
+    halo.shown = key;
+    var st = M.orbHaloStyle(v);
+    orbBubble.style.transform = st.transform;
+    orbBubble.style.opacity = st.opacity;
+  }
+  function haloFrame(t) {
+    halo.raf = null;
+    var dt = halo.last === null ? 16 : Math.min(250, t - halo.last);
+    halo.last = t;
+    var target = halo.on && !reduced() ? M.orbHaloTarget(halo.level, halo.seen, Date.now()) : 0;
+    halo.value = M.orbLevelFollow(halo.value, target, dt);
+    drawHalo(halo.value);
+    if (halo.value > 0 || (halo.on && !reduced())) halo.raf = window.requestAnimationFrame(haloFrame);
+    else halo.last = null;
+  }
+  function startHalo() {
+    if (reduced()) {   // the stylesheet's steady halo, not the frames' last value
+      if (halo.raf !== null) window.cancelAnimationFrame(halo.raf);
+      halo.raf = halo.last = null; halo.value = 0; halo.shown = "";
+      orbBubble.style.transform = orbBubble.style.opacity = "";
+      return;
+    }
+    if (halo.raf === null && (halo.on || halo.value > 0) && window.requestAnimationFrame) {
+      halo.raf = window.requestAnimationFrame(haloFrame);
+    }
+  }
+  if (reducedMotion && reducedMotion.addEventListener) reducedMotion.addEventListener("change", startHalo);
   function render() {
     var vm = M.viewModel(snapshot, lastSeen, Date.now(), { interruptedUntil: interruptedUntil });
     // Orb or classic (Robert, 2026-11-29): the page's own choice wins at once unless
@@ -116,17 +153,14 @@
       p[1].disabled = look.locked;
     });
     $("appearanceNote").textContent = look.locked ? "Set by VOICEMODE_PILL_APPEARANCE" : "";
-    if (levelTimer !== null) clearTimeout(levelTimer);
     var level = orbEnabled && document.body.dataset.orbMotion === "true" ?
       M.orbLevel(snapshot, vm.phase, lastSeen, Date.now()) : null;
     // Keep the approved still until this reply has actually produced audio.
     felix = M.felixStep(felix, orbEnabled, vm.phase, vm.phase === "speaking" ? snapshot.playback_id : null, level);
     document.body.dataset.felixFrames = String(felix.hasSignal);
-    orbBubble.style.setProperty("--level", M.orbLevelCss(level));
-    if (level !== null) levelTimer = setTimeout(function () {
-      orbBubble.style.setProperty("--level", 0);
-      levelTimer = null;
-    }, M.levelResetMs(Date.now(), lastSeen));
+    halo.level = level; halo.seen = lastSeen;
+    halo.on = document.body.dataset.orbMotion === "true";
+    startHalo();
     $("orb").setAttribute("aria-label", [vm.indicator.who, vm.indicator.text].filter(Boolean).join(": "));
     $("label").textContent = hoverHint() || vm.stateText;
     $("classicUnmute").hidden = orbEnabled || !vm.connected || !(snapshot && snapshot.mic_muted);

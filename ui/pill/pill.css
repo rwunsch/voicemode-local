@@ -130,15 +130,14 @@ html,body{height:100%}
     radial-gradient(circle at 63% 78%, #fff8 0.6%, transparent 1.8%);
   animation: turn-stars 44s linear infinite;
 }
+/* The level halo behind the face: app.js sets its transform and opacity every display frame
+   (model.js ORB_HALO), so no transition here. A solid core with a soft rim, painted once. */
 .orb-bubble {
-  --level: 0;
-  inset: 2px; border-radius: 50%; border: 1px solid var(--speak);
-  background: var(--speak);
-  transition: transform .24s ease-out, opacity .24s ease-out;
-  transform: scale(calc(1 + var(--level) * .22));
+  inset: 2px; border-radius: 50%;
+  background: radial-gradient(circle closest-side, var(--speak) 86%, transparent 100%);
+  will-change: transform, opacity;
 }
-[data-orb-motion=true] .orb-bubble { opacity: calc(var(--level) * .30); }
-[data-tone=listening] .orb-bubble { background: #4195ff; border-color: #4195ff; }
+[data-tone=listening] .orb-bubble { background: radial-gradient(circle closest-side, #4195ff 86%, transparent 100%); }
 body:not([data-orb-motion=true]) :is(.orb-pigment, .orb-stars) { animation-play-state: paused; }
 body[data-phase=paused][data-orb=animated]:not([data-orb-palette=""]) :is(.orb-pigment, .orb-stars) {
   opacity: .65;
@@ -155,6 +154,6 @@ body[data-phase=paused][data-orb=animated]:not([data-orb-palette=""]) :is(.orb-p
 .windows { background: var(--bg); }   /* the Orb's layout makes it transparent (orb-pill.css) */
 @media (prefers-reduced-motion: reduce) {
   .orb-pigment, .orb-stars { animation: none; }
-  .orb-bubble { transition: none; }
-  [data-orb-motion=true] .orb-bubble { opacity: 0; }
+  /* no pulsing: a steady halo says the Orb is speaking or listening */
+  [data-orb-motion=true] .orb-bubble { opacity: .45; transform: scale(1.14); }
 }

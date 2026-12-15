@@ -168,10 +168,32 @@
     }
     return { playback: playback, hasSignal: hasSignal };
   }
-  // The --level CSS value for an orbLevel result, and when the timer zeroes it (501 ms
-  // after the snapshot came, as orbLevel stops trusting it after 500).
-  function orbLevelCss(level) { return level === null ? 0 : Math.min(1, Math.sqrt(level) * 1.8); }
-  function levelResetMs(nowMs, lastSeenMs) { return Math.max(0, 501 - (nowMs - lastSeenMs)); }
+  // The level halo (v1.4.4, Robert 2026-12-05/07: "moves, but weakly"). Levels are linear RMS,
+  // 0.0005-0.105 while speaking (Mac status pill_levels, n=5), so the target is mapped in dB
+  // between a floor (room noise stays at 0) and a ceiling (loud speech fills the halo). The
+  // page eases towards it every display frame: fast attack, slower release, so it rises with
+  // loudness and falls in pauses although levels come only every 250 ms.
+  var ORB_HALO = { FLOOR_DB: -50, CEIL_DB: -20, ATTACK_MS: 50, RELEASE_MS: 300, SCALE: 0.30, OPACITY: 0.7, STALE_MS: 500 };
+  function orbLevelTarget(level) {
+    if (typeof level !== "number" || !(level > 0) || !Number.isFinite(level)) return 0;
+    var db = 20 * Math.log10(level);
+    return Math.max(0, Math.min(1, (db - ORB_HALO.FLOOR_DB) / (ORB_HALO.CEIL_DB - ORB_HALO.FLOOR_DB)));
+  }
+  // The target for this frame: 0 once the level is older than STALE_MS (as orbLevel's 500).
+  function orbHaloTarget(level, seenMs, nowMs) {
+    if (level === null || seenMs == null || nowMs - seenMs > ORB_HALO.STALE_MS) return 0;
+    return orbLevelTarget(level);
+  }
+  // One frame of easing (exponential, so 30 and 60 frames a second follow the same curve).
+  function orbLevelFollow(current, target, dtMs) {
+    var tau = target > current ? ORB_HALO.ATTACK_MS : ORB_HALO.RELEASE_MS;
+    var next = current + (target - current) * (1 - Math.exp(-Math.max(0, dtMs) / tau));
+    if (target === 0 && next < 0.002) return 0;   // settled: the frame loop may stop
+    return Math.max(0, Math.min(1, next));
+  }
+  function orbHaloStyle(v) {
+    return { transform: "scale(" + (1 + ORB_HALO.SCALE * v).toFixed(3) + ")", opacity: (ORB_HALO.OPACITY * v).toFixed(3) };
+  }
   // The surface after a signal: {native: v} from the wrapper's pillSurfaceVisible, or
   // {documentHidden: h} from visibilitychange. The last signal wins either way.
   function surfaceVisibleAfter(current, signal) {
@@ -461,7 +483,7 @@
   var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, anotherVoiceFloor: anotherVoiceFloor,
     anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
-    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelCss: orbLevelCss, levelResetMs: levelResetMs, surfaceVisibleAfter: surfaceVisibleAfter,
+    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelTarget: orbLevelTarget, orbHaloTarget: orbHaloTarget, orbLevelFollow: orbLevelFollow, orbHaloStyle: orbHaloStyle, ORB_HALO: ORB_HALO, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
