@@ -134,6 +134,20 @@ def test_a_docked_orb_stays_on_the_display_it_was_docked_on():
     assert m.choose_area(screens, m.WindowState(mode="pill"), dock_display=None, pos=(100, 100)) == m.top_left_area(*PRIMARY)
 
 
+def test_a_floating_orb_at_a_second_displays_top_edge_stays_there():
+    """Talos #2219 r3: the Orb's top-left on the second display's top edge is the frame's
+    excluded upper boundary in Cocoa, so it was placed on the primary display."""
+    screens = [PRIMARY, SECOND]
+    floating = m.WindowState(mode="orb-floating")
+    top = 900 - (-100 + 1080)   # the second display's top, y down from the primary's top: -80
+    assert m.choose_area(screens, floating, dock_display=None, pos=(2000, top)) == m.top_left_area(*SECOND, primary_h=900)
+    # the same with a second display whose top is level with the primary's (y = 0)
+    level = ((1440, 0, 1920, 900), (1440, 0, 1920, 900))
+    assert m.choose_area([PRIMARY, level], floating, dock_display=None, pos=(2000, 0)) == m.top_left_area(*level, primary_h=900)
+    # the primary's own top edge still means the primary
+    assert m.choose_area(screens, floating, dock_display=None, pos=(100, 0)) == m.top_left_area(*PRIMARY)
+
+
 def test_a_drop_at_a_second_displays_edge_docks_there():
     screens = [PRIMARY, SECOND]
     assert m.drop_target(screens, (3358, 400)) == ("right", (2400, 440))
