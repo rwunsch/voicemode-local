@@ -887,6 +887,10 @@ before its voice is resolved):
   Another voice (`random_voice`) and for `voice_session_voice` "random" and its free-voice list; a voice
   id named explicitly is checked against every installed voice and refused when it cannot speak
   here (dm_martin without its model); an experimental one stays allowed.
+- Choosing German in the language menu moves a non-German voice to a German one that can speak
+  here (`voice_pill.german_pick`, 2026-12-15; it was always dm_martin): the servers' first German
+  voice, else dm_martin where the German Kokoro model is found, else the first Piper voice (Piper
+  in the chain or configured), else dm_martin as before when nothing tells either way.
 - A language with one installed voice gets that voice. With every voice taken, a random one of
   the language (two sessions then share a voice). No local voice of the language: nothing is
   assigned, as before.
