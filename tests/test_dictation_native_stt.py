@@ -403,3 +403,62 @@ def test_run_stops_the_keys_and_the_endpoint_before_the_speech_server_release(mo
     stop.set()
     t.join(WAIT)
     assert order == ["keys", "endpoint", "speech"]
+
+
+# -- live words while the native server starts (review of Task 4) -------------------------------
+
+def test_a_preview_never_waits_for_a_native_start_still_running(env, monkeypatch, tmp_path):
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", A)
+    gate = threading.Event()
+    fake = FakeStart(gate=gate)
+    rec = recogniser(tmp_path, probe=Spy(), cache={}, native=NativeSpeech(fake.start, fake.stop, Clock()))
+    rec.prepare()
+    _wait(lambda: fake.calls == 1, "the native start")
+    began = time.monotonic()
+    with pytest.raises(dictation.NativeStarting):
+        rec.live_words(AUDIO)
+    assert time.monotonic() - began < 0.5           # no wait for the start
+    assert fake.calls == 1 and env == []            # no second start, no request
+    gate.set()
+    _wait(lambda: rec.live_words(AUDIO) == f"text from {NATIVE}" if _ready(rec) else False, "the ready server")
+    assert fake.calls == 1
+
+
+def _ready(rec):
+    try:
+        rec.live_words(AUDIO)
+        return True
+    except dictation.NativeStarting:
+        return False
+
+
+def test_live_words_use_the_recognisers_preview_and_a_starting_server_is_skipped(made, caplog):
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    finals, previews = [], []
+
+    def recognise(audio):
+        finals.append(len(audio))
+        return "hello world"
+
+    asked = threading.Event()
+
+    def preview(audio):
+        previews.append(len(audio))
+        asked.set()
+        raise dictation.NativeStarting("still starting")
+    recognise.live_words = preview
+    ref = []
+
+    def on_block(i):
+        if i == 14:
+            assert asked.wait(WAIT)
+            ref[0].d.release()
+    h = made(script=speech(1.5), on_block=on_block, recognise=recognise)
+    ref.append(h)
+    h.d.press()
+    done = h.wait_state("done")
+    assert done["text"] == "hello world"
+    assert previews and len(finals) == 1            # live words asked live_words, never the final path
+    _wait(lambda: any("dictation turn:" in r.getMessage() for r in caplog.records), "the turn line")
+    line = [r.getMessage() for r in caplog.records if "dictation turn:" in r.getMessage()][-1]
+    assert "previews=0" in line                     # a skipped preview is not counted

@@ -365,6 +365,10 @@ class Dictation:
 
     def _preview_loop(self, turn, rec, stop, released, previews) -> None:
         pv = Preview()
+        # The recogniser's own live-words call (recogniser().live_words): it never waits for a
+        # native speech server that is still starting.
+        ask = getattr(self._recognise, "live_words", None)
+        ask = ask if callable(ask) else None
         while not stop.is_set():
             rec.fresh.wait(0.1)
             rec.fresh.clear()
@@ -377,7 +381,9 @@ class Dictation:
             if released.is_set():
                 return
             began = self._clock()
-            ok, text = self._ask(audio, PREVIEW_TIMEOUT_S)
+            ok, text = self._ask(audio, PREVIEW_TIMEOUT_S, ask)
+            if not ok and text == NativeStarting.__name__:
+                continue                  # skipped: the final request waits for the start
             took = self._clock() - began
             pv.took(took if ok else max(took, PREVIEW_TIMEOUT_S))
             previews["count"] += 1
@@ -385,7 +391,7 @@ class Dictation:
             if ok:
                 self._live(turn, text)
 
-    def _ask(self, audio, limit):
+    def _ask(self, audio, limit, fn=None):
         """(True, text) or (False, error name, "timeout" or "closed"); gives up after `limit`
         seconds of the clock, or at once on close().
 
@@ -398,7 +404,7 @@ class Dictation:
 
         def call():
             try:
-                result = self._recognise(audio)
+                result = (fn or self._recognise)(audio)
                 box["text"] = result if isinstance(result, str) else ""
             except Exception as exc:
                 box["error"] = type(exc).__name__
@@ -629,6 +635,11 @@ class NoLocalSpeech(ConnectionError):
     """The native speech server could not be started: the turn says NO_LOCAL_STT."""
 
 
+class NativeStarting(ConnectionError):
+    """A live-words request found the native speech server still starting: it is skipped, never
+    waited for (only the final request waits, NativeSpeech.url)."""
+
+
 class NativeSpeech:
     """The install's own speech server, started on demand and released when idle.
 
@@ -703,6 +714,20 @@ class NativeSpeech:
                 self._last = self._clock()
                 return self._url
         raise NoLocalSpeech("the native speech server could not be started")
+
+    def ready_url(self) -> str:
+        """For live words: the url when it is ready, else NativeStarting at once (a start is
+        begun as url() would, but never waited for); NoLocalSpeech when the start failed."""
+        self.begin()
+        with self._lock:
+            if self._closed:
+                raise NoLocalSpeech("the helper is stopping")
+            if self._state == "ready":
+                self._last = self._clock()
+                return self._url
+            if self._state == "failed":
+                raise NoLocalSpeech("the native speech server could not be started")
+        raise NativeStarting("the native speech server is still starting")
 
     def idle_check(self) -> bool:
         """Release it when nothing used it for idle_s; True when it was released now."""
@@ -858,14 +883,15 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
             url = pick(look["urls"], probe, clock, cache=cache)
         return url
 
-    def recognise(audio) -> str:
+    def ask(audio, wait) -> str:
+        native_url = None if native is None else native.url if wait else native.ready_url
         url = kept(cache, clock)
         if url is None and on_native():
-            url = native.url()
+            url = native_url()
         elif url is None:
             url = find()
             if url is None and native is not None:
-                url = native.url()
+                url = native_url()
                 look["native_until"] = clock() + PICK_KEEP_S
         if url is None:
             raise ConnectionError("no local speech server answered")
@@ -877,6 +903,13 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
             forget(cache)
             look["native_until"] = None
             raise
+
+    def recognise(audio) -> str:
+        return ask(audio, True)
+
+    def preview(audio) -> str:
+        """Live words: as recognise, but a native server still starting is NativeStarting at once."""
+        return ask(audio, False)
 
     def prepared() -> None:
         try:
@@ -893,6 +926,7 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
         threading.Thread(target=prepared, name="dictation-prepare", daemon=True).start()
 
     recognise.prepare = prepare
+    recognise.live_words = preview
     recognise.idle_check = native.idle_check if native is not None else (lambda: False)
     recognise.close = native.close if native is not None else (lambda: None)
     return recognise
