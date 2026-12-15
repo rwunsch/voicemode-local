@@ -1,0 +1,242 @@
+"""patches/dictation.py: choosing a loopback speech server that answers (Task 3).
+
+SAFETY: no real ~/.voicemode and no real server. Probes are spies, or a local http.server on an
+ephemeral loopback port.
+"""
+import http.server
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+PATCHES = Path(__file__).resolve().parent.parent / "patches"
+sys.path.insert(0, str(PATCHES))
+import dictation  # noqa: E402
+import dictation_voice_home as vh  # noqa: E402
+from dictation import candidates, http_probe, pick, recogniser  # noqa: E402
+from dictation_core import RATE  # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def settings(**values):
+    return lambda name, default=None: values.get(name, default)
+
+
+class Spy:
+    def __init__(self, alive=(), slow=None):
+        self.alive, self.calls, self.slow = set(alive), [], slow or {}
+
+    def __call__(self, url):
+        self.calls.append(url)
+        time.sleep(self.slow.get(url, 0))
+        return url in self.alive
+
+
+A, B = "http://127.0.0.1:2022/v1", "http://localhost:2023/v1"
+
+
+# -- candidates -------------------------------------------------------------------------------
+
+def test_candidates_dictate_urls_win_and_are_loopback_only(monkeypatch):
+    s = settings(VOICEMODE_DICTATE_STT_URLS=f"https://api.openai.com/v1, {B}",
+                 VOICEMODE_STT_BASE_URLS=A)
+    assert candidates(s, None) == [B]
+
+
+def test_candidates_local_then_home_without_duplicates_or_remote(monkeypatch):
+    s = settings(VOICEMODE_STT_BASE_URLS=f"https://api.openai.com/v1,{A},http://10.0.0.5:2022/v1")
+    monkeypatch.setattr(vh, "home_setting",
+                        lambda home, name: f"{A}/,{B},http://0.0.0.0:2022/v1,http://[::1]:9/v1")
+    assert candidates(s, Path("/nowhere")) == [A, B, "http://[::1]:9/v1"]
+
+
+def test_candidates_without_a_home_reads_no_home(monkeypatch):
+    def boom(*_a):
+        raise AssertionError("read a home")
+    monkeypatch.setattr(vh, "home_setting", boom)
+    assert candidates(settings(VOICEMODE_STT_BASE_URLS=A), None) == [A]
+
+
+@pytest.mark.parametrize("url,ok", [
+    ("http://127.0.0.1:2022/v1", True), ("http://127.5.6.7/v1", True), ("http://[::1]:1", True),
+    ("http://LOCALHOST:1", True), ("http://0.0.0.0:2022/v1", False),
+    ("http://172.20.1.2:2022/v1", False), ("http://127.0.0.1@evil.example/v1", False),
+    ("http://localhost.evil.example/v1", False), ("ftp://127.0.0.1/x", False), ("", False),
+])
+def test_loopback_means_loopback(url, ok):
+    assert dictation._loopback(url) is ok
+
+
+# -- pick -------------------------------------------------------------------------------------
+
+def test_remote_first_entry_is_never_probed():
+    spy = Spy(alive=[A])
+    assert pick(candidates(settings(VOICEMODE_STT_BASE_URLS=f"https://api.openai.com/v1,{A}"),
+                           None), spy, Clock(), cache={}) == A
+    assert spy.calls == [A]
+
+
+def test_first_dead_second_alive_kept_30_s_then_probed_again():
+    clock, cache, spy = Clock(), {}, Spy(alive=[B])
+    assert pick([A, B], spy, clock, cache=cache) == B
+    n = len(spy.calls)
+    clock.t += 29.9
+    assert pick([A, B], spy, clock, cache=cache) == B
+    assert len(spy.calls) == n                      # kept: no probe
+    clock.t += 0.2
+    assert pick([A, B], spy, clock, cache=cache) == B
+    assert len(spy.calls) > n                       # after 30 s: probed again
+
+
+def test_none_alive_is_none_and_not_kept():
+    clock, cache, spy = Clock(), {}, Spy()
+    assert pick([A, B], spy, clock, cache=cache) is None
+    spy.alive.add(A)
+    assert pick([A, B], spy, clock, cache=cache) == A   # next press looks again
+
+
+def test_order_is_kept_when_the_first_answers_late_but_in_time():
+    spy = Spy(alive=[A, B], slow={A: 0.2})
+    assert pick([A, B], spy, Clock(), cache={}) == A
+
+
+def test_slow_answer_after_1_s_is_not_picked_and_pick_is_quick():
+    spy = Spy(alive=[A], slow={A: 1.0})
+    t = time.monotonic()
+    assert pick([A], spy, Clock(), cache={}) is None
+    assert time.monotonic() - t < 0.6
+
+
+def test_a_slow_first_does_not_hold_back_a_later_alive_past_the_budget():
+    spy = Spy(alive=[A, B], slow={A: 1.0})
+    t = time.monotonic()
+    assert pick([A, B], spy, Clock(), cache={}) == B
+    assert time.monotonic() - t < 0.6
+
+
+def test_a_raising_probe_counts_as_dead():
+    def probe(url):
+        if url == A:
+            raise RuntimeError("x")
+        return True
+    assert pick([A, B], probe, Clock(), cache={}) == B
+
+
+# -- the real probe ---------------------------------------------------------------------------
+
+class _Health(http.server.BaseHTTPRequestHandler):
+    status, seen = 200, []
+
+    def do_GET(self):
+        _Health.seen.append(self.path)
+        self.send_response(_Health.status)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *_a):
+        pass
+
+
+@pytest.fixture
+def health():
+    _Health.status, _Health.seen = 200, []
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Health)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv.server_address[1]
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("suffix", ["/v1", "/v1/", ""])
+def test_probe_gets_health_without_v1(health, suffix):
+    assert http_probe(f"http://127.0.0.1:{health}{suffix}") is True
+    assert _Health.seen == ["/health"]
+
+
+@pytest.mark.parametrize("status,ok", [(200, True), (204, True), (404, False), (503, False)])
+def test_probe_counts_only_2xx(health, status, ok):
+    _Health.status = status
+    assert http_probe(f"http://127.0.0.1:{health}/v1") is ok
+
+
+def test_probe_nothing_listening_is_false():
+    assert http_probe("http://127.0.0.1:9/v1") is False
+
+
+def test_probe_ignores_proxy_environment(health, monkeypatch):
+    seen = []
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        for name in ("NO_PROXY", "no_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("HTTP_PROXY", "http_proxy"):
+            monkeypatch.setenv(name, f"http://127.0.0.1:{srv.server_address[1]}")
+        assert http_probe(f"http://127.0.0.1:{health}/v1") is True
+        assert _Health.seen == ["/health"] and seen == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# -- the recogniser uses pick, and a failure forgets the pick ----------------------------------
+
+def test_a_failed_transcription_drops_the_pick_so_the_next_press_probes(monkeypatch, tmp_path):
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", f"{A},{B}")
+    monkeypatch.delenv("VOICEMODE_DICTATE_VOICE_HOME", raising=False)
+    spy = Spy(alive=[A])
+    made, fail = [], [True]
+
+    def fake_http(url, *a, **k):
+        made.append(url)
+
+        def rec(audio):
+            if fail[0]:
+                raise OSError("down")
+            return "ok"
+        return rec
+    monkeypatch.setattr(dictation, "http_recogniser", fake_http)
+    rec = recogniser(tmp_path, probe=spy, cache={})
+    audio = np.zeros(RATE, dtype=np.int16)
+    with pytest.raises(OSError):
+        rec(audio)
+    spy.alive = {B}                       # A went down, B is up
+    fail[0] = False
+    assert rec(audio) == "ok"
+    assert made == [A, B]                 # re-probed after the failure, and picked B
+    n = len(spy.calls)
+    rec(audio)
+    assert len(spy.calls) == n            # kept again
+
+
+def test_no_server_alive_raises_so_the_turn_says_it_did_not_answer(monkeypatch, tmp_path):
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", A)
+    rec = recogniser(tmp_path, probe=Spy(), cache={})
+    with pytest.raises(ConnectionError):
+        rec(np.zeros(RATE, dtype=np.int16))
+
+
+def test_recogniser_is_none_without_candidates(monkeypatch, tmp_path):
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", "https://api.openai.com/v1")
+    assert recogniser(tmp_path, probe=Spy(), cache={}) is None

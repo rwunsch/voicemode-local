@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import ipaddress
 import json
 import logging
 import queue
@@ -80,7 +81,8 @@ NO_LOCAL_STT = "No local speech recognition"
 NOT_WRITTEN = "Not written"          # the system refused the typing (not named in the brief)
 FAILED = "Dictation failed"          # an unexpected error (not named in the brief)
 
-LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
+PROBE_BUDGET_S = 0.5      # all speech-server probes together; pick() returns within about this
+PICK_KEEP_S = 30.0        # a picked speech server is trusted this long
 
 
 class _Recording:
@@ -413,11 +415,23 @@ def _log_turn(facts) -> None:
 # -- the local speech server -------------------------------------------------------------------
 
 def _loopback(url: str) -> bool:
+    """http(s) to 127.0.0.0/8, ::1 or localhost only: not 0.0.0.0, not a LAN or WSL host address."""
     try:
-        host = urllib.parse.urlsplit(url.strip()).hostname
+        parts = urllib.parse.urlsplit(url.strip())
+        host = parts.hostname
     except ValueError:
         return False
-    return host in LOOPBACK_HOSTS
+    if parts.scheme not in ("http", "https") or not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.version == 4:
+        return ip in ipaddress.ip_network("127.0.0.0/8")
+    return ip == ipaddress.ip_address("::1")
 
 
 def _st():
@@ -429,15 +443,117 @@ def _st():
     return st
 
 
+def _key(url: str) -> str:
+    return url.strip().rstrip("/").lower()
+
+
+def candidates(setting, home=None) -> list:
+    """Local speech servers to try, in order, duplicates and non-loopback entries dropped.
+
+    `setting(name, default)` reads settings here. VOICEMODE_DICTATE_STT_URLS when set; else the
+    loopback entries of VOICEMODE_STT_BASE_URLS here, then those in `home`'s voicemode.env (the
+    voice home, read once, bounded: home_setting). Never a remote server, even if listed.
+    """
+    lists = [setting("VOICEMODE_DICTATE_STT_URLS", "") or ""]
+    if not lists[0].strip():
+        lists = [setting("VOICEMODE_STT_BASE_URLS", "") or ""]
+        if home is not None:
+            lists.append(dictation_voice_home.home_setting(home, "VOICEMODE_STT_BASE_URLS") or "")
+    out, seen = [], set()
+    for raw in lists:
+        for entry in str(raw).split(","):
+            entry = entry.strip().strip("\"'").strip()
+            if entry and _loopback(entry) and _key(entry) not in seen:
+                seen.add(_key(entry))
+                out.append(entry)
+    return out
+
+
 def speech_url(home=None):
-    """The first entry of VOICEMODE_STT_BASE_URLS on this computer (127.0.0.1, ::1 or
-    localhost), else None. Never a cloud server."""
-    raw = _st().setting("VOICEMODE_STT_BASE_URLS", "", home) or ""
-    for entry in raw.split(","):
-        entry = entry.strip()
-        if entry and _loopback(entry):
-            return entry
-    return None
+    """The first local speech server candidate, else None (not probed). Never a cloud server."""
+    st = _st()
+    got = candidates(lambda name, default=None: st.setting(name, default, home),
+                     dictation_voice_home.voice_home(lambda n, d=None: st.setting(n, d, home)))
+    return got[0] if got else None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def http_probe(url: str, timeout: float = PROBE_BUDGET_S) -> bool:
+    """True when GET <url without /v1>/health answers 2xx, proxies off, no redirects. A 503 (the
+    proxy's dead backend, a model still loading) is not alive."""
+    base = url.strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+    try:
+        with opener.open(base.rstrip("/") + "/health", timeout=timeout) as r:
+            return 200 <= r.status < 300
+    except Exception:  # noqa: BLE001 - refused, timed out, 4xx/5xx: not alive
+        return False
+
+
+_PICKED = {}   # the helper's kept pick: {"key": candidates, "url": ..., "until": ...}
+
+
+def pick(candidates, probe, clock=time.monotonic, cache=None):
+    """The first candidate (in order) whose probe(url) is true, else None.
+
+    All probes run at once and share one PROBE_BUDGET_S, so pick returns within about 0.5 s
+    however many candidates hang; a probe that raises or is late counts as dead. A pick is kept
+    for PICK_KEEP_S (by `clock`) in `cache` (default: the helper's own); no answer is not kept.
+    forget(cache) drops it.
+    """
+    cache = _PICKED if cache is None else cache
+    key = tuple(candidates)
+    if cache.get("key") == key and clock() < cache.get("until", 0):
+        return cache["url"]
+    cache.clear()
+    results = [None] * len(key)
+    cond = threading.Condition()
+
+    def run(i, url):
+        try:
+            ok = bool(probe(url))
+        except Exception:  # noqa: BLE001
+            ok = False
+        with cond:
+            results[i] = ok
+            cond.notify_all()
+    for i, url in enumerate(key):
+        threading.Thread(target=run, args=(i, url), name="dictation-probe", daemon=True).start()
+    deadline = time.monotonic() + PROBE_BUDGET_S
+    found = None
+    with cond:
+        while True:
+            for i, r in enumerate(results):     # first undecided candidate holds back later ones
+                if r is None:
+                    break
+                if r:
+                    found = key[i]
+                    break
+            else:
+                found = None
+                if all(r is not None for r in results):
+                    break
+            if found is not None:
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            cond.wait(left)
+        if found is None:       # out of time: the first one that did answer, in order
+            found = next((key[i] for i, r in enumerate(results) if r), None)
+    if found is not None:
+        cache.update(key=key, url=found, until=clock() + PICK_KEEP_S)
+    return found
+
+
+def forget(cache=None) -> None:
+    (_PICKED if cache is None else cache).clear()
 
 
 def _wav(audio) -> bytes:
@@ -474,10 +590,31 @@ def http_recogniser(url: str, timeout: float = FINAL_TIMEOUT_S):
 
 
 
-def recogniser(home=None):
-    """recognise(audio) against the local speech server, or None when there is none (R7)."""
-    url = speech_url(home)
-    return http_recogniser(url) if url else None
+def recogniser(home=None, probe=None, cache=None):
+    """recognise(audio) against a local speech server that answers, or None when none is
+    configured (R7). `home`: the local settings folder (tests). Each call uses the kept pick
+    (see pick), probes again after 30 s, and a failed request forgets it so the next press
+    looks again. No server answering raises ConnectionError: the turn says so."""
+    st = _st()
+    setting = lambda name, default=None: st.setting(name, default, home)  # noqa: E731
+    urls = candidates(setting, dictation_voice_home.voice_home(setting))
+    if not urls:
+        return None
+    probe = probe or http_probe
+    made = {}
+
+    def recognise(audio) -> str:
+        url = pick(urls, probe, cache=cache)
+        if url is None:
+            raise ConnectionError("no local speech server answered")
+        if url not in made:
+            made[url] = http_recogniser(url)
+        try:
+            return made[url](audio)
+        except Exception:
+            forget(cache)
+            raise
+    return recognise
 
 
 # -- the helper's parts (Task 5) ------------------------------------------------------------
