@@ -122,6 +122,15 @@ When the user says voice mode ends the turn too late or too early, or background
 
 **Conversation text** (`patches/patch_conversation_text.py`): default unchanged; `VOICEMODE_SAVE_CONVERSATION_TEXT=false` stops storing conversation text (no exchanges log, TTS_START / STT_COMPLETE events carry only `"chars"`, no transcription files even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG). Log lines and SAVE_AUDIO are not covered; see `docs/conversation-text/README.md`.
 
+## Dictation (Windows, branch feat/dictation)
+
+Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are typed at the
+cursor in any app, through the local speech server. Off by default: `VOICEMODE_DICTATE=on`, or
+`voicemode_native.py dictate on|off|status`. Windows only, and only while voice is running.
+Nothing is stored: no audio or words on disk, in logs or in command lines. Push-to-talk's key is
+now `VOICEMODE_PTT_KEY` (default Ctrl+Space), matched with exactly its modifiers; the same keys
+for both = dictation registers nothing and the pill says so. See `docs/dictation/README.md`.
+
 ## Never End a Voice Conversation on Your Own Initiative
 
 Only the **user** ends a voice conversation (e.g. "goodbye", "that's all",

@@ -25,6 +25,27 @@ another session (FELIX-MAC, FELIX-voice) and not re-run here; **inferred** = rea
 | Native install without WSL/Docker/admin | n/a | install.ps1 -Mode windows-native | install-mac.sh (v1.0.0) + `--barge` |
 | Live on/off switch | voicemode-switch | voicemode_native.py barge/pill on/off/status | voicemode-switch |
 
+## Dictation (branch feat/dictation; not merged or tagged)
+
+Hold a shortcut, speak, let go: the words are typed at the cursor in any app. Windows only. Full
+description: `docs/dictation/README.md`. What FELIX needs (inferred from code, not run in FELIX):
+
+- **Copy** `hotkeys.py`, `dictation_core.py`, `dictation.py`, `dictation_client.py` and, on
+  Windows, `dictation_windows.py`. Both manifests list them.
+- **Start** `<runtime python> -m voice_mode.dictation` with FELIX's speech services, one per
+  install, only while `VOICEMODE_DICTATE` is `on`. Stop it when that goes off.
+- **Settings in the environment:** `VOICEMODE_DICTATE=on`; `VOICEMODE_DICTATE_KEY` only to change
+  Ctrl+Alt+Space; `VOICEMODE_PTT_KEY` only to change Ctrl+Space (pass it to the push-to-talk
+  listener too); `VOICEMODE_STT_BASE_URLS` with FELIX's local whisper first (loopback only, or
+  dictation says "No local speech recognition").
+- **Same base folder for pill backend and helper:** the helper serves its status at
+  `<base>\dictation.sock`, and the pill backend (state in `<base>\pill`) reads it there. Base is
+  `VOICEMODE_BASE_DIR`, else `~/.voicemode`. Give both processes the same value. The pill's
+  `-DataDir` does not change this.
+- **Behaviour change:** with `VOICEMODE_DICTATE=on` the pill process stays up (hidden) while the
+  helper runs. Push-to-talk now needs exactly the talk key's modifiers. The list of behaviour
+  changes is in `docs/dictation/README.md`.
+
 ## What the next release after v1.2.9 changes (branch fix/tts-long-text; not merged or tagged)
 
 Long spoken replies on a slow machine (FELIX, Windows laptop, 2026-11-14: 1,178 characters timed out
