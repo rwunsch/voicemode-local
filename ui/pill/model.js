@@ -191,6 +191,33 @@
     if (target === 0 && next < 0.002) return 0;   // settled: the frame loop may stop
     return Math.max(0, Math.min(1, next));
   }
+  // The halo's frame loop. env: state {level, seen, value, last, raf, on, shown}, now(), reduced(),
+  // raf(fn), caf(id), draw(value), clear(). It reschedules only while there is something to
+  // ease (value or target above 0), so a silent turn does not wake the page every frame;
+  // start() is called on every snapshot and restarts it.
+  function orbHaloLoop(env) {
+    var s = env.state;
+    function frame(t) {
+      s.raf = null;
+      var dt = s.last === null ? 16 : Math.min(250, t - s.last);
+      s.last = t;
+      var target = s.on && !env.reduced() ? orbHaloTarget(s.level, s.seen, env.now()) : 0;
+      s.value = orbLevelFollow(s.value, target, dt);
+      env.draw(s.value);
+      if (s.value > 0 || target > 0) s.raf = env.raf(frame);
+      else s.last = null;
+    }
+    function start() {
+      if (env.reduced()) {   // the stylesheet's steady halo, not the frames' last value
+        if (s.raf !== null) env.caf(s.raf);
+        s.raf = s.last = null; s.value = 0; s.shown = "";
+        env.clear();
+        return;
+      }
+      if (s.raf === null && (s.on || s.value > 0) && env.raf) s.raf = env.raf(frame);
+    }
+    return { start: start, frame: frame };
+  }
   function orbHaloStyle(v) {
     return { transform: "scale(" + (1 + ORB_HALO.SCALE * v).toFixed(3) + ")", opacity: (ORB_HALO.OPACITY * v).toFixed(3) };
   }
@@ -483,7 +510,7 @@
   var api = { previewView: previewView, anotherVoiceText: anotherVoiceText, anotherVoiceFloor: anotherVoiceFloor,
     anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
-    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelTarget: orbLevelTarget, orbHaloTarget: orbHaloTarget, orbLevelFollow: orbLevelFollow, orbHaloStyle: orbHaloStyle, ORB_HALO: ORB_HALO, surfaceVisibleAfter: surfaceVisibleAfter,
+    orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelTarget: orbLevelTarget, orbHaloTarget: orbHaloTarget, orbLevelFollow: orbLevelFollow, orbHaloStyle: orbHaloStyle, orbHaloLoop: orbHaloLoop, ORB_HALO: ORB_HALO, surfaceVisibleAfter: surfaceVisibleAfter,
     orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;

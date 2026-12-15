@@ -122,9 +122,8 @@ test("app.js decides through these functions (render, the native signal, visibil
   assert.match(APP, /M\.felixStep\(/);
   assert.match(APP, /dataset\.felixFrames = String\(felix\.hasSignal\)/);
   // the halo moves per display frame, by transform and opacity only, never a CSS variable
-  assert.match(APP, /requestAnimationFrame\(haloFrame\)/);
-  assert.match(APP, /M\.orbLevelFollow\(/);
-  assert.match(APP, /M\.orbHaloTarget\(/);
+  assert.match(APP, /M\.orbHaloLoop\(/);
+  assert.match(APP, /window\.requestAnimationFrame\(fn\)/);
   assert.match(APP, /style\.transform = /);
   assert.match(APP, /style\.opacity = /);
   assert.doesNotMatch(APP, /--level|levelTimer/);
@@ -144,4 +143,72 @@ test("the halo's CSS: no transition fights the frames; reduced motion shows a st
   assert.match(steady, /opacity: \.\d+/);
   assert.doesNotMatch(steady, /opacity: 0;/);
   assert.match(steady, /transform: scale\(1\.\d+\)/);
+});
+
+// The halo's frame loop (review 2026-12-15): it must stop once settled, not wake the page 60x/s
+// through a silent turn. Driven with a fake requestAnimationFrame and a fake clock.
+function haloRig({ reducedNow = false } = {}) {
+  const r = { clock: 1000, queue: [], drawn: [], cleared: 0, reduced: reducedNow };
+  r.state = { level: null, seen: null, value: 0, last: null, raf: null, on: false, shown: "" };
+  r.loop = model.orbHaloLoop({
+    state: r.state, now: () => r.clock, reduced: () => r.reduced,
+    raf: (fn) => { r.queue.push(fn); return r.queue.length; },
+    caf: () => { r.queue.length = 0; },
+    draw: (v) => r.drawn.push(v), clear: () => { r.cleared++; },
+  });
+  // run frames at 16 ms until the loop stops or the cap is hit; returns the frame count
+  r.run = (cap = 600) => {
+    let n = 0;
+    while (r.queue.length && n < cap) { const fn = r.queue.shift(); r.clock += 16; fn(r.clock); n++; }
+    return n;
+  };
+  return r;
+}
+
+test("halo loop: at rest with motion on and level 0 it stops after settling", () => {
+  const r = haloRig();
+  r.state.on = true; r.state.level = 0; r.state.seen = r.clock;
+  r.loop.start();
+  assert.equal(r.queue.length, 1);
+  const frames = r.run();
+  assert.ok(frames <= 2, "frames: " + frames);
+  assert.equal(r.queue.length, 0);
+  assert.equal(r.state.raf, null);
+});
+
+test("halo loop: a non-zero level keeps it going until settled, then it stops", () => {
+  const r = haloRig();
+  r.state.on = true; r.state.level = 0.05; r.state.seen = r.clock;
+  r.loop.start();
+  for (let i = 0; i < 5; i++) { r.queue.shift()(r.clock += 16); }
+  assert.ok(r.state.value > 0.3, "risen: " + r.state.value);
+  assert.equal(r.queue.length, 1);          // still running while there is something to ease
+  r.run(20);                                // the level goes stale after 500 ms: target 0
+  const frames = r.run();
+  assert.equal(r.state.value, 0);
+  assert.equal(r.queue.length, 0);
+  assert.ok(frames < 200);
+});
+
+test("halo loop: a new snapshot restarts a stopped loop", () => {
+  const r = haloRig();
+  r.state.on = true; r.state.level = 0; r.state.seen = r.clock;
+  r.loop.start(); r.run();
+  assert.equal(r.queue.length, 0);
+  r.state.level = 0.05; r.state.seen = r.clock;   // what render() sets, then calls start()
+  r.loop.start();
+  assert.equal(r.queue.length, 1);
+  r.loop.start();                                  // not queued twice
+  assert.equal(r.queue.length, 1);
+  r.run(10);
+  assert.ok(r.state.value > 0);
+});
+
+test("halo loop: reduced motion clears the inline halo and never schedules", () => {
+  const r = haloRig({ reducedNow: true });
+  r.state.on = true; r.state.level = 0.05; r.state.seen = r.clock; r.state.value = 0.5;
+  r.loop.start();
+  assert.equal(r.queue.length, 0);
+  assert.equal(r.state.value, 0);
+  assert.equal(r.cleared, 1);
 });

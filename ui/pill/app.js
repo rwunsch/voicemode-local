@@ -86,7 +86,7 @@
   }
   // Levels come with the snapshots, about every 250 ms; between them the halo eases towards
   // the last one (fast up, slower down) at the display's frame rate. Reduced motion: no
-  // pulsing, the CSS holds a steady halo instead. The loop stops once the halo has settled.
+  // pulsing, the CSS holds a steady halo instead. The loop stops once the halo has settled (model.js orbHaloLoop).
   function reduced() { return !!(reducedMotion && reducedMotion.matches); }
   function drawHalo(v) {
     var key = v.toFixed(3);
@@ -96,27 +96,13 @@
     orbBubble.style.transform = st.transform;
     orbBubble.style.opacity = st.opacity;
   }
-  function haloFrame(t) {
-    halo.raf = null;
-    var dt = halo.last === null ? 16 : Math.min(250, t - halo.last);
-    halo.last = t;
-    var target = halo.on && !reduced() ? M.orbHaloTarget(halo.level, halo.seen, Date.now()) : 0;
-    halo.value = M.orbLevelFollow(halo.value, target, dt);
-    drawHalo(halo.value);
-    if (halo.value > 0 || (halo.on && !reduced())) halo.raf = window.requestAnimationFrame(haloFrame);
-    else halo.last = null;
-  }
-  function startHalo() {
-    if (reduced()) {   // the stylesheet's steady halo, not the frames' last value
-      if (halo.raf !== null) window.cancelAnimationFrame(halo.raf);
-      halo.raf = halo.last = null; halo.value = 0; halo.shown = "";
-      orbBubble.style.transform = orbBubble.style.opacity = "";
-      return;
-    }
-    if (halo.raf === null && (halo.on || halo.value > 0) && window.requestAnimationFrame) {
-      halo.raf = window.requestAnimationFrame(haloFrame);
-    }
-  }
+  var haloLoop = M.orbHaloLoop({
+    state: halo, now: Date.now, reduced: reduced, draw: drawHalo,
+    raf: window.requestAnimationFrame ? function (fn) { return window.requestAnimationFrame(fn); } : null,
+    caf: function (id) { window.cancelAnimationFrame(id); },
+    clear: function () { orbBubble.style.transform = orbBubble.style.opacity = ""; }
+  });
+  function startHalo() { haloLoop.start(); }
   if (reducedMotion && reducedMotion.addEventListener) reducedMotion.addEventListener("change", startHalo);
   function render() {
     var vm = M.viewModel(snapshot, lastSeen, Date.now(), { interruptedUntil: interruptedUntil });
