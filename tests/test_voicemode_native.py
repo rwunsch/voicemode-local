@@ -3058,6 +3058,31 @@ def test_dictate_off_leaves_the_record_of_a_helper_starting_meanwhile(vn, home, 
     assert d.kills == [501] and names == ["900.json"]
 
 
+def test_dictate_off_leaves_no_live_lease_of_the_helpers_speech_server(vn, home, tmp_path, monkeypatch):
+    """Review of Task 7 (minor 3): kill_tree of the helper also ends its `serve --stt-only` child,
+    whose lease file stays behind. The supervisor's next look (live_leases, the host's every
+    watch_interval) finds its launcher gone and removes it, so no STT lease is left to keep the
+    host's speech recognition running."""
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.record(501, "pythonw.exe -m voice_mode.dictation")
+    serve = 502
+    d.commands[serve] = f"python.exe {vn.SCRIPT} serve --stt-only"
+    clients = d.root / "run" / "clients"
+    clients.mkdir(parents=True)
+    (clients / str(serve)).write_text(json.dumps({"services": ["stt"]}))
+    profile = vn.profile_of(d.root)
+    assert sv_state.live_leases(profile) == [serve]                       # while the helper runs
+
+    def kill(pid, timeout):                                       # the tree: the helper and serve
+        d.kills.append(pid)
+        d.commands.pop(pid, None)
+        d.commands.pop(serve, None)
+    monkeypatch.setattr(sv_procs, "kill_tree", kill)
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert sv_state.live_leases(profile) == []
+    assert not (clients / str(serve)).exists()
+
+
 def test_dictate_off_says_a_helper_that_still_answers_and_was_not_found(vn, home, tmp_path, monkeypatch, capsys):
     d = Dictate(vn, home, tmp_path, monkeypatch)
     d.answer = {"state": "idle"}
