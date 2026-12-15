@@ -79,7 +79,7 @@ _TIMEOUT = re.compile(r"\btimed\s+out\b|\btimeout\b", re.I)
 _UNREACHABLE = re.compile(r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed"
                           r"|server disconnected", re.I)
 # While a stand-in request is sent: the local base URLs it must not go to. None otherwise.
-# restrict_endpoints reads it; patch_voice_fallback.py's wrapped _resolve_tts_endpoints calls that.
+# restrict_endpoints reads it; patch_voice_fallback_route.py's wrapped _resolve_tts_endpoints calls that.
 ROUTE = contextvars.ContextVar("vml_voice_fallback_route", default=None)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 

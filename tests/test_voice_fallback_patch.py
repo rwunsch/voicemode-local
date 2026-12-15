@@ -18,6 +18,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 PATCHES = REPO / "patches"
 PATCHER = PATCHES / "patch_voice_fallback.py"
+ROUTE_PATCHER = PATCHES / "patch_voice_fallback_route.py"  # the next manifest step
 
 FAILOVER = '''\
 from typing import Optional, Tuple, Dict, Any
@@ -109,6 +110,10 @@ def _run(target):
     return subprocess.run([sys.executable, str(PATCHER), str(target)], capture_output=True, text=True)
 
 
+def _run_route(target):
+    return subprocess.run([sys.executable, str(ROUTE_PATCHER), str(target)], capture_output=True, text=True)
+
+
 @pytest.fixture
 def package(tmp_path, voices_server, monkeypatch):
     name = "vmfb_" + uuid.uuid4().hex[:8]
@@ -125,6 +130,8 @@ def package(tmp_path, voices_server, monkeypatch):
     for rel in ("simple_failover.py", "tools/converse.py"):
         r = _run(pkg / rel)
         assert r.returncode == 0, r.stdout + r.stderr
+    r = _run_route(pkg / "simple_failover.py")
+    assert r.returncode == 0, r.stdout + r.stderr
     monkeypatch.syspath_prepend(str(tmp_path))
     yield name, pkg
     for key in [k for k in sys.modules if k == name or k.startswith(name + ".")]:
@@ -197,6 +204,7 @@ def test_applies_to_pristine_8_12_0_through_apply_py(tmp_path):
     failover = (pkg / "simple_failover.py").read_text(encoding="utf-8")
     converse = (pkg / "tools" / "converse.py").read_text(encoding="utf-8")
     assert "VOICE FALLBACK (voicemode-local)" in failover and "VOICE FALLBACK (voicemode-local)" in converse
+    assert failover.count("VOICE FALLBACK ROUTE (voicemode-local)") == 1   # the next manifest step
     # The fallback wraps whatever simple_tts_failover is at the end: tts_chunks' wrapper.
     assert failover.index("from .tts_chunks import speak_in_chunks") < failover.index(
         "_vml_simple_tts_failover_one_voice = simple_tts_failover")
@@ -376,3 +384,57 @@ def test_the_stand_in_request_goes_to_local_servers_only(package):
                                ("bm_george", [config.TTS_BASE_URLS[0]])]        # local only
     asyncio.run(failover.simple_tts_failover("Hello", "af_sky"))
     assert failover.ROUTES[-1] == ("af_sky", list(config.TTS_BASE_URLS))     # outside: unchanged
+
+
+# -- patch_voice_fallback_route.py: its own step since 2026-12-15 (change control) ------------
+
+def test_route_patch_applies_once_after_the_fallback_patch(tmp_path):
+    target = tmp_path / "simple_failover.py"
+    target.write_text(FAILOVER)
+    assert _run(target).returncode == 0
+    r = _run_route(target)
+    assert r.returncode == 0 and "patched (voice fallback route)" in r.stdout
+    once = target.read_text()
+    assert once.count("VOICE FALLBACK ROUTE (voicemode-local)") == 1
+    assert once.count("_vml_resolve_tts_endpoints_unrestricted = _resolve_tts_endpoints") == 1
+    # Before the fallback wrapper rebinds simple_tts_failover, after upstream's resolver.
+    assert once.index("def _resolve_tts_endpoints(voice") < once.index(
+        "_vml_resolve_tts_endpoints_unrestricted") < once.index(
+        "_vml_simple_tts_failover_one_voice = simple_tts_failover")
+    r = _run_route(target)
+    assert r.returncode == 0 and "already patched (voice fallback route)" in r.stdout
+    assert target.read_text() == once
+
+
+def test_route_patch_refuses_without_the_fallback_wrapper(tmp_path):
+    target = tmp_path / "simple_failover.py"
+    target.write_text(FAILOVER)                       # patch_voice_fallback.py not applied
+    before = target.read_bytes()
+    r = _run_route(target)
+    assert r.returncode == 1 and "ANCHOR DRIFT" in r.stderr
+    assert "_vml_simple_tts_failover_one_voice" in r.stderr and "patch_voice_fallback.py must run first" in r.stderr
+    assert target.read_bytes() == before
+
+
+def test_route_patch_refuses_when_upstreams_resolver_is_gone(tmp_path):
+    target = tmp_path / "simple_failover.py"
+    target.write_text(FAILOVER)
+    assert _run(target).returncode == 0
+    target.write_text(target.read_text().replace("def _resolve_tts_endpoints(", "def _endpoints("))
+    before = target.read_bytes()
+    r = _run_route(target)
+    assert r.returncode == 1 and "ANCHOR DRIFT" in r.stderr and "_resolve_tts_endpoints" in r.stderr
+    assert target.read_bytes() == before
+
+
+def test_route_patch_keeps_crlf_and_names_its_target(tmp_path):
+    target = tmp_path / "simple_failover.py"
+    target.write_text(FAILOVER)
+    assert _run(target).returncode == 0
+    target.write_bytes(target.read_bytes().replace(b"\n", b"\r\n"))
+    assert _run_route(target).returncode == 0
+    assert b"\n" not in target.read_bytes().replace(b"\r\n", b"")
+    other = tmp_path / "converse.py"
+    other.write_text(CONVERSE)
+    r = _run_route(other)
+    assert r.returncode == 2 and "simple_failover.py" in r.stderr

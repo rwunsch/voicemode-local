@@ -170,14 +170,20 @@ SILENCE_LINES = [
     b'    {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},\n',
 ]
 SILENCE_PATCHES = [("patch_silence_default.py", ["config.py"])]
+# Review 2026-12-15: the voice-fallback stand-in goes to local servers only; right after
+# patch_voice_fallback in both lists (it was first written into that step's output).
+ROUTE_LINES = [
+    b'    {"patch": "patch_voice_fallback_route.py", "targets": ["simple_failover.py"], "why": "the voice-fallback stand-in is sent to local servers only, none that timed out or refused this turn (never the cloud); needs patch_voice_fallback"},\n',
+]
+ROUTE_PATCHES = [("patch_voice_fallback_route.py", ["simple_failover.py"])]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
     # patches in the order the manifests apply them
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
-                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + ROUTE_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + ROUTE_PATCHES,
                       "copies": ORB_COPIES, "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES,
-                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES,
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + ROUTE_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + ROUTE_PATCHES,
                               "copies": ORB_COPIES, "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
