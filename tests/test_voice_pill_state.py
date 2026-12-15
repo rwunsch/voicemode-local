@@ -808,6 +808,21 @@ def test_a_stop_pressed_during_the_turn_still_ends_it(base, monkeypatch):
     assert asyncio.run(scenario()) == st.STOPPED_MESSAGE
 
 
+def test_voice_off_ends_one_turn_and_the_next_converse_resumes(base, monkeypatch):
+    # FELIX #2094 re-check 2026-12-15: Voice off is meant to switch the chat to text, once.
+    # The stop is consumed by the turn it ends and the stopped mark is cleared by the next
+    # turn, so a later voice request is never refused by a kept stop.
+    monkeypatch.setattr(st, "autostart_hook", lambda b: None)
+    monkeypatch.setattr(st, "barge_mode", lambda home=None: None)
+    pid = os.getpid()
+    st.request_stop(pid, base=base)
+    assert asyncio_run(st.enter(pid, "demo", None, base=base)) == st.STOPPED_MESSAGE
+    assert st.STOPPED_MESSAGE in st.result_note(pid, base=base)
+    assert not st.stop_requested(pid, base=base)
+    assert asyncio_run(st.enter(pid, "demo", None, base=base)) is None
+    assert st.STOPPED_MESSAGE not in st.result_note(pid, base=base)
+
+
 def test_the_stopped_message_says_how_to_resume():
     assert "converse" in st.STOPPED_MESSAGE and "again" in st.STOPPED_MESSAGE
 
