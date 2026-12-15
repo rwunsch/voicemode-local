@@ -878,14 +878,33 @@ def test_register_stores_api_before_the_thread():
 
 # -- voice_pill_state: the helper's failure is news only while it is wanted ---------------
 
-def test_a_dictation_failure_is_news_only_while_dictation_is_on(base, monkeypatch):
+def test_a_dictation_failure_is_news_only_while_dictation_is_on(base, monkeypatch, tmp_path):
+    """Since standalone Task 6 no host writes a dictation failure record (dictation is no host
+    helper); an old one is shown only while dictation is on in voicemode.env (ruling: the
+    environment is ignored for VOICEMODE_DICTATE)."""
     import voice_pill_state as st
+    home = tmp_path / "vm-home"
+    home.mkdir()
+    monkeypatch.setattr(st, "upstream_home", lambda: home)
+    monkeypatch.delenv("VOICEMODE_DICTATE", raising=False)
     assert st.HELPER_NAMES["dictation"] == "dictation"
     assert not st._helper_wanted("dictation")
     monkeypatch.setenv("VOICEMODE_DICTATE", "on")
+    assert not st._helper_wanted("dictation")          # the environment alone: not on
+    (home / "voicemode.env").write_text("VOICEMODE_DICTATE=on\n")
     assert st._helper_wanted("dictation")
     monkeypatch.setenv("VOICEMODE_DICTATE", "off")
-    assert not st._helper_wanted("dictation")
+    assert st._helper_wanted("dictation")              # the file decides
+
+
+@pytest.mark.parametrize("text,on", [("", False), ("VOICEMODE_DICTATE=on\n", True),
+                                     ("VOICEMODE_DICTATE=TRUE\n", True), ('VOICEMODE_DICTATE="on"\n', True),
+                                     ("VOICEMODE_DICTATE=off\n", False), ("VOICEMODE_DICTATE=yes\n", False)])
+def test_dictation_switched_on_reads_voicemode_env_only(tmp_path, monkeypatch, text, on):
+    import voice_pill_state as st
+    (tmp_path / "voicemode.env").write_text(text)
+    monkeypatch.setenv("VOICEMODE_DICTATE", "off" if on else "on")
+    assert st.dictation_switched_on(tmp_path) is on
 
 
 # -- Task 6: the pill shows it ------------------------------------------------------------

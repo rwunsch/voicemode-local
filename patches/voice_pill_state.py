@@ -230,6 +230,18 @@ def file_first_setting(name: str, default=None, home=None):
     return os.environ.get(name, default)
 
 
+DICTATE_SETTING = "VOICEMODE_DICTATE"
+
+
+def dictation_switched_on(home=None) -> bool:
+    """VOICEMODE_DICTATE from voicemode.env only (ruling, dictation standalone Task 8 review): the
+    sign-in entry never sees a connector's or FELIX's environment, so an environment value could
+    only mislead. on or true (any case, quotes and spaces dropped) = on; anything else = off.
+    The one reader for the native switch, dictate run, the control channel and this module."""
+    word = (_env_view(home).get(DICTATE_SETTING) or "").strip().strip("\"'").strip().lower()
+    return word in ("on", "true")
+
+
 def pill_enabled(home=None) -> bool:
     return (setting("VOICEMODE_PILL", "", home) or "").strip().lower() == "true"
 
@@ -1175,8 +1187,8 @@ def _helper_wanted(kind: str) -> bool:
         return (setting("VOICEMODE_PTT_ENABLED", "") or "").strip().strip("\"'").strip().lower() == "true"
     if kind == "barge":
         return (setting("VOICEMODE_VOICE_BARGE", "") or "").strip().strip("\"'").strip().lower() in ("true", "auto")
-    if kind == "dictation":
-        return (setting("VOICEMODE_DICTATE", "") or "").strip().strip("\"'").strip().lower() in ("on", "true")
+    if kind == "dictation":   # no host writes this record since standalone Task 6: an old one only
+        return dictation_switched_on()
     return True
 
 

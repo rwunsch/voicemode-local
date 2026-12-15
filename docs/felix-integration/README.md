@@ -44,7 +44,8 @@ on real Windows):
   `dictation_box_windows.py`; the patch step `patch_listening_beat.py` (after
   `patch_echo_in_chat.py`). The manifests list them.
 - **Settings in `voicemode.env`, not only the environment:** the sign-in entry starts with the
-  user's own environment, not FELIX's. `VOICEMODE_DICTATE_KEY` only to change Ctrl+Alt+Space;
+  user's own environment, not FELIX's. `VOICEMODE_DICTATE` counts only in `voicemode.env` (written
+  by `dictate on|off`); in the environment it is ignored. `VOICEMODE_DICTATE_KEY` only to change Ctrl+Alt+Space;
   `VOICEMODE_PTT_KEY` only to change Ctrl+Space (pass it to the push-to-talk listener too);
   `VOICEMODE_DICTATE_STT_URLS` to name dictation's own loopback speech servers, else the loopback
   entries of `VOICEMODE_STT_BASE_URLS` are tried in order, the first that answers `/health` in

@@ -294,11 +294,22 @@ def is_on(kind, value):
     return truthy(value) or (kind == "barge" and is_auto(value))
 
 
+def dictation_on():
+    """VOICEMODE_DICTATE from voicemode.env only (voice_pill_state.dictation_switched_on, the one
+    reader; ruling of the Task 8 review): the environment is ignored for dictation."""
+    return resolver().dictation_switched_on()
+
+
+def kind_on(kind):
+    """The kind's setting is on: dictation by voicemode.env only, the others as is_on reads them."""
+    return dictation_on() if kind == "dictation" else is_on(kind, setting(OPTIONAL_SETTINGS[kind], ""))
+
+
 def optional_services():
     """The pill, the push-to-talk listener, the voice barge-in trigger and the dictation helper,
-    each only when its setting is on (is_on). The listener runs in native mode
+    each only when its setting is on (kind_on). The listener runs in native mode
     (optional_command): its sender writes to this install's control pipe, never to the WSL relay."""
-    return [kind for kind in OPTIONAL if is_on(kind, setting(OPTIONAL_SETTINGS[kind], ""))]
+    return [kind for kind in OPTIONAL if kind_on(kind)]
 
 
 def piper_enabled():
@@ -825,7 +836,7 @@ def dictate_run(root):
     (read as switch_status reads it: voicemode.env first, then the environment): one line,
     exit 0, nothing looked up or started, since the sign-in entry runs whatever the setting says."""
     root = Path(root)
-    if not is_on("dictation", resolver().file_first_setting(SWITCHES["dictation"], "")):
+    if not dictation_on():
         _dictate_say(root, f"voicemode-local: dictation is off ({SWITCHES['dictation']}); nothing started. "
                            "Switch it on with: dictate on")
         return 0
@@ -1575,6 +1586,12 @@ def _write_switch(kind, action, name, value):
     path = resolver().env_file()
     write_setting(path, name, value)
     print(f"{SWITCH_TITLES[kind]} is {action}: {name}={value} in {path}.")
+    if kind == "dictation":
+        # Ruling (Task 8 review): VOICEMODE_DICTATE counts only in voicemode.env.
+        if name in os.environ:
+            print(f"Note: {name} is set in the environment; dictation ignores it: only voicemode.env "
+                  "(dictate on/off) counts.")
+        return path
     current = env_override(name, value)
     if current is not None:
         print(f"Note: {name}={current} is set in the environment, which wins over voicemode.env: "
@@ -1987,7 +2004,8 @@ def switch_status(root, kind):
         mode = resolver().barge_mode()
         line = barge_cannot_run() if mode is None else mode
     else:
-        line = "on" if is_on(kind, resolver().file_first_setting(SWITCHES[kind], "")) else "off"
+        on = dictation_on() if kind == "dictation" else is_on(kind, resolver().file_first_setting(SWITCHES[kind], ""))
+        line = "on" if on else "off"
     print(line)
     noun = SWITCH_NOUNS[kind]
     if kind == "dictation":
@@ -2065,8 +2083,8 @@ def voice_mode_settings():
     playback streams, docs/voice-barge-in/README.md). Natively the channel is the named pipe
     of patch_control_transport.py, which manifest.windows.json applies."""
     extra = {}
-    wanted = [kind for kind in OPTIONAL if (is_on(kind, setting(OPTIONAL_SETTINGS[kind], ""))
-                                            if kind == "dictation" else _on(OPTIONAL_SETTINGS[kind]))]
+    wanted = [kind for kind in OPTIONAL if (dictation_on() if kind == "dictation"
+                                            else _on(OPTIONAL_SETTINGS[kind]))]
     if wanted and setting(CONTROL_CHANNEL) is None:
         extra[CONTROL_CHANNEL] = "true"
     if _on(OPTIONAL_SETTINGS["barge"]) and setting(STREAMING) is None:

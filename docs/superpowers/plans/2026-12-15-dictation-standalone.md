@@ -25,6 +25,10 @@
 - Every test that touches settings or state passes its own home folder; none reads the real `~/.voicemode` or the real Startup folder or `~/Library/LaunchAgents`.
 - Commits carry no AI attribution lines (ruling R5). Nothing is pushed without the owner's go.
 - Heavy runs at nice 19 with idle I/O.
+- Ruling (Task 8 review, 2026-12-15): `VOICEMODE_DICTATE` is decided by `voicemode.env` only
+  (one reader, `voice_pill_state.dictation_switched_on`): `dictate run`, `dictate status`,
+  `status` and the control channel ignore the environment. Reason: the sign-in entry never sees a
+  connector's or FELIX's environment, so an environment value can only mislead.
 
 ## Review Focus
 

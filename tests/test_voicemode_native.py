@@ -3133,12 +3133,47 @@ def test_a_voice_home_in_the_environment_is_kept(vn, home, tmp_path, monkeypatch
     assert "VOICEMODE_DICTATE_VOICE_HOME" not in d.env_file() and d.wsl_asked == []
 
 
-def test_dictate_says_when_the_environment_overrides_the_file(vn, home, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("action,env", [("on", "off"), ("on", "on"), ("off", "on"), ("off", "off")])
+def test_dictate_says_the_environment_is_ignored(vn, home, tmp_path, monkeypatch, capsys, action, env):
+    """Ruling (Task 8 review): VOICEMODE_DICTATE is decided by voicemode.env only. The sign-in entry
+    never sees a connector's or FELIX's environment, so the generic "the environment wins" note
+    would mislead: dictation says the environment is ignored instead."""
     d = Dictate(vn, home, tmp_path, monkeypatch)
-    monkeypatch.setenv("VOICEMODE_DICTATE", "off")
-    vn.switch(d.root, "dictation", "on")
+    monkeypatch.setenv("VOICEMODE_DICTATE", env)
+    vn.switch(d.root, "dictation", action)
     out = capsys.readouterr().out
-    assert "Note: VOICEMODE_DICTATE=off is set in the environment" in out
+    assert "wins over voicemode.env" not in out
+    assert ("Note: VOICEMODE_DICTATE is set in the environment; dictation ignores it: only "
+            "voicemode.env (dictate on/off) counts.") in out
+    assert f"VOICEMODE_DICTATE={action}" in d.env_file()
+
+
+def test_dictate_says_nothing_of_the_environment_when_it_is_unset(vn, home, tmp_path, monkeypatch, capsys):
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    for action in ("on", "off"):
+        vn.switch(d.root, "dictation", action)
+        assert "environment" not in capsys.readouterr().out
+
+
+def test_other_switches_keep_the_environment_wins_note(vn, home, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("VOICEMODE_PILL", "false")
+    vn._write_switch("pill", "on", "VOICEMODE_PILL", "true")
+    out = capsys.readouterr().out
+    assert "wins over voicemode.env" in out and "ignores" not in out
+
+
+@pytest.mark.parametrize("file_text,env,channel", [
+    ("VOICEMODE_DICTATE=on\n", "off", True),     # a connector's env off cannot hide listening
+    ("", "on", False),                             # env alone: dictation is not on
+    ("VOICEMODE_DICTATE=off\n", "on", False),
+    ("VOICEMODE_DICTATE=true\n", None, True)])
+def test_the_control_channel_follows_dictation_in_voicemode_env_only(vn, home, monkeypatch, file_text, env, channel):
+    _clear(monkeypatch, *SPEECH_SETTINGS)
+    _env_file(home, file_text)
+    if env is not None:
+        monkeypatch.setenv("VOICEMODE_DICTATE", env)
+    assert (vn.CONTROL_CHANNEL in vn.voice_mode_settings()) is channel
+    assert ("dictation" in vn.optional_services()) is channel
 
 
 def test_the_wsl_home_is_asked_with_wslpath_bounded_and_never_off_windows(vn, tmp_path, monkeypatch):
@@ -3317,8 +3352,9 @@ def dictating(home):
 @pytest.mark.parametrize("file_text,env", [
     ("", None),                                       # unset: off (the default)
     ("VOICEMODE_DICTATE=off\n", None),
-    ("VOICEMODE_DICTATE=off\n", "on"),                # the file wins, as switch_status reads it
-    ("", "off")])
+    ("VOICEMODE_DICTATE=off\n", "on"),                # voicemode.env only (ruling)
+    ("", "off"),
+    ("", "on")])                                      # the environment is ignored (ruling)
 def test_dictate_run_starts_nothing_while_dictation_is_off(vn, home, tmp_path, monkeypatch, capsys,
                                                          file_text, env):
     """The sign-in entry runs dictate run whatever the setting says: off = exit 0 at once, one
@@ -3339,7 +3375,7 @@ def test_dictate_run_starts_nothing_while_dictation_is_off(vn, home, tmp_path, m
 
 
 @pytest.mark.parametrize("file_text,env", [("VOICEMODE_DICTATE=on\n", None), ("VOICEMODE_DICTATE=on\n", "off"),
-                                           ("", "on"), ("VOICEMODE_DICTATE=true\n", None)])
+                                           ("VOICEMODE_DICTATE=true\n", None), ("VOICEMODE_DICTATE=' on '\n", None)])
 def test_dictate_run_starts_the_helper_while_dictation_is_on(vn, home, tmp_path, monkeypatch, file_text, env):
     root = tmp_path / "root"
     runtime = _helper_runtime(vn, root, code=5)

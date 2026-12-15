@@ -99,10 +99,18 @@ Without a runtime it writes one line naming `setup` to `<root>\run\dictation.log
 While the helper runs, its process number is in `<root>\run\dictation-helpers\<pid>.json`.
 
 **`VOICEMODE_DICTATE` off means no helper.** `dictate run` reads it first, as `dictate status`
-does: `voicemode.env` first, then the environment. Off (or unset) = it writes one line to
+does, from `voicemode.env` only (ruling below). Off (or unset) = it writes one line to
 `<root>\run\dictation.log` ("dictation is off ...; nothing started"), starts nothing and exits 0.
 So setting it to `off` by hand stops dictation from the next sign-in, even with the entry still
 in the Startup folder. It does not stop a helper that is running now: `dictate off` does that.
+
+**Ruling (Task 8 review, 2026-12-15): `VOICEMODE_DICTATE` is decided by `voicemode.env` only.**
+The environment is ignored for it everywhere: `dictate run`, `dictate status`, the control
+channel a native voice turns on for dictation, and `status`. Reason: the sign-in entry never sees
+a connector's or FELIX's environment, so an environment value could only mislead. `dictate on`
+and `dictate off` say so when the variable is set in the environment ("dictation ignores it:
+only voicemode.env (dictate on/off) counts"), instead of the other switches' "the environment
+wins" note.
 
 ### Voice home (voice in WSL, dictation on Windows)
 
@@ -202,11 +210,12 @@ behind `VOICEMODE_PILL_DICTATION`, off by default.
 
 Each setting is read from the environment first, then from `voicemode.env`
 (`%USERPROFILE%\.voicemode\voicemode.env` on Windows). The sign-in entry starts with your
-normal user environment, so put settings in `voicemode.env`.
+normal user environment, so put settings in `voicemode.env`. One exception: `VOICEMODE_DICTATE`
+counts only in `voicemode.env`.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`); `voicemode.env` wins over the environment here |
+| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`). Read from `voicemode.env` only; the environment is ignored |
 | `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space` | The dictation shortcut |
 | `VOICEMODE_DICTATE_VOICE_HOME` | unset | The voice's base folder (the one holding `pill\`), for example `\\wsl.localhost\<distro>\home\<you>\.voicemode`. Filled once by `dictate on`. Unset: the local voice state only |
 | `VOICEMODE_DICTATE_STT_URLS` | unset | Speech servers for dictation only, comma separated, loopback only. Set: replaces the `VOICEMODE_STT_BASE_URLS` lists |
@@ -350,8 +359,11 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
 - behaviour change: a voice home's talk key that could not be read at helper start is read again
   every 15 s. Old behaviour: none.
 - behaviour change: `dictate run` (what the sign-in entry runs) starts nothing and exits 0 while
-  `VOICEMODE_DICTATE` is off or unset (`voicemode.env` first, then the environment). Old
-  behaviour via `VOICEMODE_DICTATE=on`.
+  `VOICEMODE_DICTATE` is off or unset in `voicemode.env`. Old behaviour via
+  `VOICEMODE_DICTATE=on` in `voicemode.env`.
+- behaviour change: `VOICEMODE_DICTATE` in the environment is ignored (dictate run, dictate
+  status, status, the control channel for dictation); only `voicemode.env` counts, and `dictate
+  on|off` say so instead of "the environment wins". Old behaviour: none.
 
 **Earlier on this branch (2026-12-03 plan), still in force:**
 - behaviour change: push-to-talk starts only when exactly the talk key's modifiers are held
