@@ -216,7 +216,21 @@ test("a late language pick in the Orb names the session the menu showed, not a l
   const before = p.commands().length;
   p.$("orbLanguage").value = "German"; p.$("orbLanguage").dispatch("change");   // the late pick
   const sent = p.commands().slice(before);
-  assert.ok(sent.every((c) => c.pid !== 8), JSON.stringify(sent));
+  // Named for alpha, so the backend drops it (_aimed_elsewhere); never sent for beta.
+  assert.ok(sent.length > 0 && sent.every((c) => c.pid === 7), JSON.stringify(sent));
+});
+
+test("a language pick in the Orb switches to that language's voice first, both for the menu's chat", () => {
+  const p = page();
+  const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" },
+    voices_by_language: { English: ["af_sky"], German: ["p_de_thorsten"] } });
+  p.show(s7);
+  p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+  p.show(s7);
+  const before = p.commands().length;
+  p.$("orbLanguage").value = "German"; p.$("orbLanguage").dispatch("change");
+  assert.deepEqual(p.commands().slice(before), [
+    { cmd: "set_voice", voice: "p_de_thorsten", pid: 7 }, { cmd: "set_language", language: "German", pid: 7 }]);
 });
 
 test("an open list lets go when the floor moves: a pick in it is never sent for the new chat", () => {
@@ -259,4 +273,15 @@ test("dictation: the Orb asks for its bubble shape while the words show there, a
   assert.notEqual(surfaces().at(-1), "dictation");
   // Nothing about the dictation is saved with the UI state.
   assert.deepEqual(p.saved, []);
+});
+
+test("Preview right after picking another Orb voice previews the new voice (Talos #2219 r2)", () => {
+  const p = page();
+  const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" } });
+  p.show(s7);
+  p.$("orbSettingsToggle").click(); p.$("orbOpenSettings").click();
+  p.show(s7);
+  p.$("orbVoice").value = "am_adam"; p.$("orbVoice").dispatch("change");
+  p.$("orbPreview").click();                                  // before the backend's next snapshot
+  assert.deepEqual(p.commands().at(-1), { cmd: "preview_voice", voice: "am_adam" });
 });

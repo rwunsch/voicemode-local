@@ -775,6 +775,35 @@ def test_the_fingerprint_covers_every_pill_file():
     assert all((PATCHES / n).exists() or (REPO / n).exists() for n in st._PILL_FILES)
 
 
+def test_the_fingerprint_covers_every_page_file_the_install_copies():
+    """Talos #2219 r2: orb-pill.js/css and the Orb images were not in the fingerprint, so an
+    update that changed only the Orb left the old pill running. Every ui/pill file the
+    manifests copy is fingerprinted."""
+    copied = set()
+    for manifest in ("manifest.json", "manifest.windows.json"):
+        path = PATCHES / manifest
+        if not path.exists():
+            continue
+        for step in json.loads(path.read_text(encoding="utf-8")).get("steps", []):
+            if isinstance(step, dict) and str(step.get("to", "")).startswith("ui/pill/"):
+                copied.add(step["to"])
+    assert copied, "no ui/pill copy steps found: the manifest layout changed"
+    assert copied <= set(st._PILL_FILES), sorted(copied - set(st._PILL_FILES))
+
+
+def test_an_orb_only_change_changes_the_fingerprint(tmp_path):
+    shutil.copy(PATCHES / "voice_pill_state.py", tmp_path / "voice_pill_state.py")
+    shutil.copytree(REPO / "ui" / "pill", tmp_path / "ui" / "pill")
+    spec = importlib.util.spec_from_file_location("vps_orb_fp", tmp_path / "voice_pill_state.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    before = mod.pill_code()["code"]
+    orb = tmp_path / "ui" / "pill" / "orb-pill.js"
+    orb.write_text(orb.read_text(encoding="utf-8") + "\n// changed\n", encoding="utf-8")
+    mod._CODE = None
+    assert mod.pill_code()["code"] != before
+
+
 # -- Quit, page and windows -----------------------------------------------------------
 
 def test_quit_goes_through_the_backend_so_the_close_is_written_first():

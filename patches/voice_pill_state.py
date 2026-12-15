@@ -298,6 +298,27 @@ def pid_exists(pid) -> bool:
     return True
 
 
+def pid_gone(pid) -> bool:
+    """True only on a positive answer that no process has this pid; an error or an answer that
+    cannot be had is False. For deleting state: process_start and pid_exists both read an error
+    as "gone", and on Windows both go through the same OpenProcess call, so together they deleted
+    a live chat's choice on one transient failure (review minor 5, 2026-12-07)."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if _on_windows():
+        try:
+            return _control_transport().process_gone(int(pid)) is True
+        except (OSError, ValueError, AttributeError):   # AttributeError: an older transport
+            return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _identity(pid) -> dict:
     """The start token to record for pid. When it cannot be read just now (ps or OpenProcess
     failed), the record says so with "start_unknown", so a reader can tell a transient failure
@@ -695,9 +716,17 @@ async def _take_floor_back(conch, until, timeout, interval) -> bool:
 
 
 async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout=None,
-                       floor_timeout=None, interval=None) -> str:
+                       floor_timeout=None, interval=None, pid=None) -> str:
     """Wait until the mic may open: neither muted nor paused, or until() (a Stop) says stop.
-    Returns "open", "stopped", "timeout" (muted past mute_wait_timeout()) or "no_floor".
+    Returns "open", "stopped", "timeout" (muted past mute_wait_timeout()), "no_floor" or
+    "voice_off".
+
+    "voice_off": the pill's Voice off reached this session (pid, default this process) as the
+    stop file, which it writes when the session does not hold the conch, as a muted wait that gave
+    its floor away does not (Talos on FELIX #2219). It is checked first on every pass, so a
+    pending Voice off ends a listen that is waiting, muted or not (also paused, or one that finds
+    the file on entry; review 2026-12-07). The stop is consumed, and wins over an unmute seen at
+    the same time, so the stopped turn does not listen.
 
     While the listen waits only because of mute (muted, not paused), the turn's conch, if it
     holds one, is released with upstream's Conch.release (the next waiter is granted), so other
@@ -706,10 +735,15 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
     conch / timeout / floor_timeout / interval default to the turn's Conch and upstream's values."""
     conch = conch if conch is not None else _TURN_CONCH.get()
     timeout = mute_wait_timeout() if timeout is None else timeout
+    pid = os.getpid() if pid is None else pid
     released, muted_since, result = False, None, "open"
     while True:
         if until():
             result = "stopped"
+            break
+        if take_stop(pid, base):
+            logger.info("mic mute: Voice off while the listen waited; ending the turn")
+            result = "voice_off"
             break
         muted, paused = mic_muted(base), is_paused(base)
         if not (muted or paused):
@@ -732,8 +766,14 @@ async def wait_for_mic(until, poll: float = 0.08, base=None, conch=None, timeout
         await asyncio.sleep(poll)
     if released and result == "open":
         back = await _take_floor_back(
-            conch, until, floor_wait_timeout() if floor_timeout is None else floor_timeout,
+            conch, lambda: until() or stop_requested(pid, base),
+            floor_wait_timeout() if floor_timeout is None else floor_timeout,
             _upstream_number("CONCH_CHECK_INTERVAL", 0.5) if interval is None else interval)
+        if take_stop(pid, base):   # Voice off while it waited for the floor (back or not)
+            if back:
+                conch.release(hold=False)
+            logger.info("mic mute: Voice off while the floor was taken back; ending the turn")
+            return "voice_off"
         if not back:
             result = "stopped" if until() else "no_floor"
             if result == "no_floor":
@@ -817,15 +857,23 @@ def get_last_choice(base=None) -> dict:
     return {k: data[k] for k in ("voice", "language") if isinstance(data.get(k), str) and data[k]}
 
 
+def _override_in_force(pid, base, own: bool) -> dict:
+    """pid's override, or {} when the session passes a voice of its own (own) and the override
+    was not chosen for it: one kept by keep_other_chats or a random one (see _choice)."""
+    override = get_override(pid, base)
+    if own and override and _read_json(_override_path(pid, base)).get("assigned") in ("kept", "random"):
+        return {}
+    return override
+
+
 def _choice(pid, base, home, own: bool) -> dict:
     """own: per chat, the session passes a voice of its own (Robert, 2026-11-29). Then only a
     choice made for it counts: an override kept for it by keep_other_chats (a copy of what it
     followed) is not, a random voice it got while it passed none is not (its own voice beats
     random), and the pill's last choice is not."""
-    override = get_override(pid, base)
+    override = _override_in_force(pid, base, own)
     if own:
-        assigned = override and _read_json(_override_path(pid, base)).get("assigned")
-        return {} if assigned in ("kept", "random") else override
+        return override
     if override or not _setting_on(REMEMBER_LAST_SETTING, home):
         return override
     return get_last_choice(base)
@@ -1245,8 +1293,12 @@ def pill_in_use(base, home, sock, ignore=None):
     return False, f"it was last used {int(minutes)} min ago"
 
 
+# Every file of the pill: an update that changes any of them replaces a running older pill.
+# The ui/pill entries are every page file the manifests copy (the Orb's included: Talos #2219 r2).
 _PILL_FILES = ("voice_pill.py", "voice_pill_state.py", "voice_pill_mac.py", "pill-windows.ps1",
-               "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css")
+               "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css",
+               "ui/pill/orb-pill.css", "ui/pill/orb-pill.js", "ui/pill/orb-felix.png",
+               "ui/pill/orb-felix-motion.webp", "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt")
 _CODE = None
 
 
@@ -1597,15 +1649,21 @@ def speakable_pool(home=None) -> dict:
 def voices_in_use(base=None, exclude=None) -> dict:
     """{voice: pid} of the live sessions other than exclude: each one's override (assigned or
     chosen), else the voice its last turn spoke with (none: the install's default, which
-    upstream then speaks). Also the override of a live process that
-    is not registered (yet): a session is given its voice before it registers, so a second one
-    starting meanwhile must not be given the same (review, 2026-11-29)."""
+    upstream then speaks). An override the session's own voice supersedes (random or kept, see
+    _choice) does not count: the voice it speaks does (Talos on FELIX #2219). Also the override
+    of a live process that is not registered (yet): a session is given its voice before it
+    registers, so a second one starting meanwhile must not be given the same (review,
+    2026-11-29). The override of a process that has exited (pid_gone: a positive answer, never
+    an error) is removed: voice_stop unregisters a session but keeps it, so live_sessions never
+    prunes it once the chat exits."""
     out, seen = {}, set()
     for s in live_sessions(base):
         seen.add(s["pid"])
         if s["pid"] == exclude:
             continue
-        voice = get_override(s["pid"], base).get("voice") or s.get("voice") or _install_default()
+        own = voice_per_chat() and own_voice(s["pid"], base) is not None
+        voice = (_override_in_force(s["pid"], base, own).get("voice") or s.get("voice")
+                 or _install_default())
         if voice:
             out.setdefault(voice, s["pid"])
     for path in sorted(_base(base).glob("override-*.json")):
@@ -1613,7 +1671,15 @@ def voices_in_use(base=None, exclude=None) -> dict:
             pid = int(path.stem.split("-", 1)[1])
         except ValueError:
             continue
-        if pid == exclude or pid in seen or process_start(pid) is None:
+        if pid == exclude or pid in seen:
+            continue
+        if process_start(pid) is None:
+            # Removed only when pid_gone says positively that no such process exists (an error
+            # from ps or OpenProcess keeps it), or every later pick probes it again, one ps spawn
+            # each on macOS (Talos on FELIX #2219). A dead process cannot come back for it; a
+            # reused pid has another start.
+            if pid_gone(pid):
+                _unlink(path)
             continue
         voice = get_override(pid, base).get("voice")
         if voice:

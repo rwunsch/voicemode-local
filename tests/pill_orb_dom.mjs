@@ -57,9 +57,24 @@ export function page({ now = () => 0 } = {}) {
   vm.runInContext(fs.readFileSync(path.join(UI, "model.js"), "utf8"), ctx);
   vm.runInContext(fs.readFileSync(path.join(UI, "orb-pill.js"), "utf8"), ctx);
   // The classic elements the Orb drives (app.js renders them; here they only need to exist).
+  // Its language handler as app.js has it: aimed at classic's floorPid, which app.js's render()
+  // moves to the new floor before the Orb renders (Talos on FELIX #2219: a fake without the pid
+  // let a test of the late pick pass whatever pid the real handler sent).
   const classicLanguage = doc.getElementById("language");
-  classicLanguage.onchange = () => sent.push({ cmd: "set_language", language: classicLanguage.value });
+  let floorPid = null, last = null;
+  classicLanguage.onchange = () => {
+    const M = ctx.PillModel;
+    const voice = M.voiceForLanguage(last && last.voices_by_language, classicLanguage.value, last && last.voice);
+    if (voice && voice !== (last && last.voice)) sent.push(plain(M.aimedAt({ cmd: "set_voice", voice }, floorPid)));
+    sent.push(plain(M.aimedAt({ cmd: "set_language", language: classicLanguage.value }, floorPid)));
+  };
   doc.getElementById("preview").setAttribute("aria-busy", "false");
+  // Classic's voice list and Preview as app.js has them: render() fills the list with the
+  // snapshot's voice, and Preview hears whatever the classic list holds (Talos #2219 r2).
+  const classicVoice = doc.getElementById("voice");
+  doc.getElementById("preview").addEventListener("click", () => {
+    if (classicVoice.value) sent.push({ cmd: "preview_voice", voice: classicVoice.value });
+  });
   // The tree the outside-click check walks: the gear menu's items sit inside #orbMenu.
   for (const id of ["orbOpenSettings", "orbDock", "orbTray", "orbKeyboard", "orbQuit"]) {
     doc.getElementById(id).parent = doc.getElementById("orbMenu");
@@ -70,6 +85,10 @@ export function page({ now = () => 0 } = {}) {
     { now, quit: () => quits.push(1) });
   const M = ctx.PillModel;
   return { doc, M, orbPill, sent, saved, quits, timers, $: (id) => doc.getElementById(id),
-    show(s, ui = {}, t = 0) { orbPill.update(M.viewModel(s, t, t), s, ui, true, true); },
+    show(s, ui = {}, t = 0) {
+      last = s; floorPid = s && s.floor ? s.floor.pid : null;   // app.js render(), before the Orb's
+      classicVoice.value = (s && s.voice) || "";
+      orbPill.update(M.viewModel(s, t, t), s, ui, true, true);
+    },
     commands: () => sent.filter((m) => m.cmd) };
 }
