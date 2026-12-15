@@ -4,7 +4,8 @@
 simple_failover.py: simple_tts_failover and simple_tts_synthesize (whatever they are by then,
 tts_chunks' wrapper included) are wrapped at the end of the file by voice_fallback.with_fallback:
 when every local endpoint rejected the voice as unknown, the request is sent once more with an
-installed voice of the same language. Any other failure returns today's result.
+installed voice of the same language; since 2026-12-15 also when a local server failed (down,
+5xx, timeout: voice_fallback.local_failure). Any other failure returns today's result.
 
 tools/converse.py: _converse_core is wrapped at the end of the file so the converse result
 says "Voice X is not installed here; spoke with Y." when that happened. converse() looks

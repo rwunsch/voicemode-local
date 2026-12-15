@@ -230,8 +230,10 @@ def test_a_working_voice_is_called_once():
     assert ok and [c[1] for c in calls] == ["af_sky"] and notes == []
 
 
-def test_another_failure_keeps_todays_result():
-    call, calls = _speaker(error="Connection error.")
+def test_a_failure_that_is_neither_unknown_nor_a_server_failure_keeps_todays_result():
+    # Was "Connection error." until 2026-12-15: a local server failure now falls back too
+    # (the tests at the end of this file); a 401 still keeps today's result.
+    call, calls = _speaker(error="Error code: 401 - invalid api key")
     result, notes = _run(call, "bf_nobody")
     assert result[0] is False and result[2]["error_type"] == "all_providers_failed"
     assert [c[1] for c in calls] == ["bf_nobody"] and notes == []
@@ -402,3 +404,178 @@ def test_a_failed_stand_in_says_it_was_tried():
     used, before, result, notes = _after_resolution(spoken_ok=False)
     assert notes == ["Voice dm_martin is not installed here; tried p_de_thorsten, which failed."]
     assert notes == [vf.note_failed("dm_martin", "p_de_thorsten")]
+
+
+# -- a local server that FAILED, not one that lacks the voice (FELIX review, 2026-12-15) --------
+# Piper dead (connection refused), answering 500, or timing out for p_de_thorsten lost the turn:
+# with_fallback only fell back when every local server said "unknown voice". Now a local server
+# failure falls back too, by the same rules (same language first, then VOICEMODE_VOICES; local
+# servers only, never OpenAI), and the note says the voice failed rather than "not installed".
+
+KOKORO, PIPER = "http://127.0.0.1:8880/v1", "http://127.0.0.1:8881/v1"
+KOKORO_VOICES = {"voices": ["af_sky", "bm_george"]}                     # no German model
+KOKORO_DE_VOICES = {"voices": ["af_sky", "bm_george", "dm_martin"]}     # German model installed
+PIPER_VOICES = {"object": "list", "data": [{"id": "p_de_thorsten", "language_name": "German"},
+                                           {"id": "p_de_eva", "language_name": "German"}]}
+
+REFUSED = "Connection error."
+SERVER_500 = "Error code: 500 - <p>Message: piper synthesis failed: boom</p>"
+TIMED_OUT = ("Request timed out after 30 s. Not sent again without streaming: the local speech "
+             "service would generate the same speech a second time.")
+
+
+def _fetcher(answers, asked=None):
+    """fetch(url) for installed_voices: answers maps a base URL to its /audio/voices body;
+    a base without one is down."""
+    def fetch(url):
+        if asked is not None:
+            asked.append(url)
+        base = url[:-len("/audio/voices")]
+        if base not in answers:
+            raise OSError("connection refused")
+        return answers[base]
+    return fetch
+
+
+def _piper_failure(voice, error):
+    """The failover's result for a Piper voice: Kokoro rejects it as unknown, Piper fails with
+    error, OpenAI rejects it."""
+    return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": [
+        _attempt(KOKORO, f"Error code: 404 - {{'error': \"Voice '{voice}' not found\"}}", voice),
+        _attempt(PIPER, error, voice),
+        _attempt(CLOUD, "Error code: 400 - invalid voice", voice)]}
+
+
+def _served_by(speaks, error):
+    """A fake failover: a voice in speaks succeeds on the server named there; any other voice
+    fails as _piper_failure with error."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice in speaks:
+            return True, {"ttfa": 0.1}, {"base_url": speaks[voice], "voice": voice}
+        return _piper_failure(voice, error)
+
+    return call, calls
+
+
+def _run_live(call, voice, answers, configured=("af_sky",), asked=None):
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", voice, None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=list(configured),
+                                            is_local=_local, fetch=_fetcher(answers, asked))
+        return result, notes
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("error", [REFUSED, "Error code: 503 - busy", SERVER_500, TIMED_OUT,
+                                   "Request timed out.", "[Errno 111] Connection refused",
+                                   "All connection attempts failed", "Server disconnected without sending a response."])
+def test_server_failures_are_recognised(error):
+    assert vf.is_server_failure(error)
+
+
+@pytest.mark.parametrize("error", ["TTS request failed", "Error code: 401 - invalid api key",
+                                   "Error code: 400 - bad request", "", None,
+                                   "Error code: 404 - {'error': \"Voice 'x' not found\"}"])
+def test_other_errors_are_not_server_failures(error):
+    assert not vf.is_server_failure(error)
+
+
+def test_piper_down_speaks_german_with_dm_martin_where_it_can_speak():
+    """Connection refused: Piper lists nothing, so its voices are not candidates; Kokoro lists
+    dm_martin only where the German model is installed (kokoro-onnx-server list_voices)."""
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+    (ok, _, config), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+    assert config["requested_voice"] == "p_de_thorsten" and config["voice_fallback_note"] == notes[0]
+
+
+def test_piper_down_without_a_german_voice_uses_the_configured_stand_in():
+    """No other German voice can speak (no German Kokoro model): the first VOICEMODE_VOICES entry
+    a local server has, as for an uninstalled voice."""
+    call, calls = _served_by({"bm_george": KOKORO}, REFUSED)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES},
+                                  configured=["nova", "bm_george", "af_sky"])
+    assert ok and calls == ["p_de_thorsten", "bm_george"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with bm_george."]
+
+
+def test_piper_500_prefers_a_configured_german_voice_then_the_listed_order():
+    call, calls = _served_by({"p_de_eva": PIPER}, SERVER_500)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
+    assert ok and calls == ["p_de_thorsten", "p_de_eva"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with p_de_eva."]
+
+
+def test_piper_timeout_never_sends_a_second_synthesis_to_piper():
+    """patch_tts_no_double_synthesis: a timed-out local server is still generating the first
+    request. A stand-in on ANOTHER server is a different request and is fine; a stand-in on the
+    server that timed out (p_de_eva) would make it synthesise twice, so its voices are skipped."""
+    call, calls = _served_by({"p_de_eva": PIPER, "dm_martin": KOKORO}, TIMED_OUT)
+    asked = []
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES, PIPER: PIPER_VOICES},
+                                  asked=asked)
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+    assert all(not url.startswith(PIPER) for url in asked)    # not even asked for its list
+
+
+def test_piper_timeout_and_no_other_german_voice_uses_the_configured_stand_in():
+    call, calls = _served_by({"af_sky": KOKORO, "p_de_eva": PIPER}, TIMED_OUT)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
+    assert ok and calls == ["p_de_thorsten", "af_sky"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with af_sky."]
+
+
+def test_the_stand_in_fails_too():
+    call, calls = _served_by({}, REFUSED)
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; tried dm_martin, which failed."]
+    assert "spoke with" not in " ".join(notes)
+
+
+def test_nothing_local_to_stand_in_keeps_todays_result():
+    call, calls = _served_by({}, REFUSED)
+    result, notes = _run_live(call, "p_de_thorsten", {}, configured=["nova"])
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_the_fallback_after_a_failure_is_never_a_cloud_voice():
+    """Only local servers are asked: a voice only the cloud lists is never chosen, and OpenAI is
+    never asked for its list."""
+    asked = []
+    call, calls = _served_by({}, REFUSED)
+    answers = {"https://api.openai.com/v1": {"voices": ["dm_cloud", "nova"]}}
+    result, notes = _run_live(call, "p_de_thorsten", answers, configured=["nova"], asked=asked)
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert all("openai" not in url for url in asked)
+
+
+def test_english_voices_are_unaffected_by_a_dead_piper():
+    """Kokoro speaks af_sky first time: one call, no note, Piper never asked."""
+    call, calls = _served_by({"af_sky": KOKORO}, REFUSED)
+    asked = []
+    (ok, _, config), notes = _run_live(call, "af_sky", {KOKORO: KOKORO_VOICES}, asked=asked)
+    assert ok and calls == ["af_sky"] and notes == [] and asked == []
+    assert "voice_fallback_note" not in config
+
+
+def test_a_local_playback_failure_is_not_a_server_failure():
+    """text_to_speech returns False for a local playback problem ("TTS request failed"): the
+    speech was made, so speaking it again with another voice would not help."""
+    call, calls = _served_by({"dm_martin": KOKORO}, "TTS request failed")
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_cloud_only_failure_is_not_a_local_server_failure():
+    async def call(text, voice, model=None, **kwargs):
+        return False, None, {"error_type": "all_providers_failed",
+                             "attempted_endpoints": [_attempt(CLOUD, "Connection error.", voice)]}
+    result, notes = _run_live(call, "nova", {KOKORO: KOKORO_VOICES}, configured=["af_sky"])
+    assert result[0] is False and notes == []

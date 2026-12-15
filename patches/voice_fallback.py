@@ -17,6 +17,19 @@ never the fallback (no silent cloud substitution). Any other failure, or nothing
 to, returns today's result unchanged. A success records "Voice X is not installed here; spoke
 with Y." in the converse call's notes (notes_scope), which converse adds to its result.
 
+A local server that FAILED (FELIX review, 2026-12-15): Piper dead (connection refused), answering
+5xx, or timing out for p_de_thorsten lost the turn, because only "unknown voice" fell back. Now
+the request also falls back when every local endpoint tried either lacks the voice or failed as a
+server (is_server_failure: connection error, timeout, 5xx), by the same three rules and again
+only to a voice a local server lists; the note then says "Voice X failed; spoke with Y." (or
+"tried Y, which failed."). A server that is down lists nothing, so its voices are never chosen;
+dm_martin is listed only where the German Kokoro model is installed, so it is chosen only where
+it can speak. A server that TIMED OUT is not even asked for its voices: it is still generating
+the first request, and a stand-in on it would make it synthesise twice, which
+patch_tts_no_double_synthesis.py exists to prevent. A stand-in on ANOTHER server is a different
+request to an idle server, so it is sent. Any other failure (a 401, a local playback failure
+"TTS request failed", a cloud-only failure) keeps today's result.
+
 voice-mode 9.x resolves the voice before any endpoint is tried and refuses a name no endpoint
 claims (voice_profiles.Unresolvable), so with_fallback never sees those. resolution_fallback is
 the same choice made at that point: patch_voice_fallback.py wraps resolve_voice so a refused
@@ -48,6 +61,10 @@ NOTES = contextvars.ContextVar("vml_voice_fallback_notes", default=None)
 # speech that failed (Talos #2219 r2).
 PENDING = contextvars.ContextVar("vml_voice_fallback_pending", default=None)
 
+_SERVER_FAILURE = re.compile(
+    r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed|server disconnected"
+    r"|\btimed\s+out\b|\btimeout\b|error\s+code:\s*5\d\d\b", re.I)
+_TIMEOUT = re.compile(r"\btimed\s+out\b|\btimeout\b", re.I)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 
 
@@ -63,6 +80,14 @@ def is_unknown_voice_error(error, voice):
         f"\"'{voice}'\"" in error or f"'\\'{voice}\\''" in error or f"\"error\": \"'{voice}'\"" in error)
 
 
+def is_server_failure(error):
+    """The error text says the server failed, not the voice: no connection, a timeout, or a 5xx
+    that is not an unknown voice."""
+    if not isinstance(error, str) or not error or _UNKNOWN.search(error):
+        return False
+    return _SERVER_FAILURE.search(error) is not None
+
+
 def _base(endpoint):
     return endpoint[:-len("/audio/speech")] if endpoint.endswith("/audio/speech") else endpoint
 
@@ -76,6 +101,27 @@ def unknown_everywhere(error_config, voice, is_local):
     return bool(local) and all(is_unknown_voice_error(a.get("error"), voice) for a in local)
 
 
+def local_failure(error_config, voice, is_local):
+    """Why every local endpoint that was tried failed the voice: "unknown" (all lack it),
+    "failed" (all lack it or failed as a server, one at least failed), or None (no local endpoint
+    was tried, or one failed otherwise). Also the local base URLs that timed out."""
+    if not isinstance(error_config, dict):
+        return None, set()
+    attempts = [a for a in error_config.get("attempted_endpoints") or [] if isinstance(a, dict)]
+    local = [(_base(str(a.get("endpoint", ""))), a.get("error")) for a in attempts]
+    local = [(base, error) for base, error in local if is_local(base)]
+    if not local:
+        return None, set()
+    unknown = [is_unknown_voice_error(error, voice) for _, error in local]
+    if all(unknown):
+        return "unknown", set()
+    if not all(u or is_server_failure(error) for u, (_, error) in zip(unknown, local)):
+        return None, set()
+    timed_out = {base.rstrip("/") for base, error in local
+                 if isinstance(error, str) and _TIMEOUT.search(error)}
+    return "failed", timed_out
+
+
 def _fetch_json(url):
     """The JSON a local server answers at url, without any proxy."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -83,13 +129,14 @@ def _fetch_json(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def installed_voices(base_urls, is_local, fetch=None):
+def installed_voices(base_urls, is_local, fetch=None, skip=()):
     """[(voice id, language)] every local TTS server has, in endpoint order. A server that is
-    down or answers oddly is skipped; a non-local endpoint is never asked."""
+    down or answers oddly is skipped; a non-local endpoint, or one in skip, is never asked."""
     fetch = fetch or _fetch_json
+    skip = {s.rstrip("/") for s in skip}
     pairs = []
     for base in base_urls or []:
-        if not isinstance(base, str) or not is_local(base):
+        if not isinstance(base, str) or not is_local(base) or base.rstrip("/") in skip:
             continue
         try:
             found = voice_pairs(fetch(base.rstrip("/") + "/audio/voices"))
@@ -123,6 +170,15 @@ def note(requested, used):
 
 def note_failed(requested, used):
     return f"Voice {requested} is not installed here; tried {used}, which failed."
+
+
+def note_server(requested, used):
+    """The voice's local server failed (down, 5xx, timeout) and another voice spoke."""
+    return f"Voice {requested} failed; spoke with {used}."
+
+
+def note_server_failed(requested, used):
+    return f"Voice {requested} failed; tried {used}, which failed."
 
 
 def _record(said):
@@ -179,19 +235,24 @@ def suffix(notes):
 
 
 async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configured, is_local,
-                        installed=None):
+                        installed=None, fetch=None):
     """call(text, voice, model, **kwargs) -> a tuple whose first item is success and whose last
-    is the config (the error config on failure). See the module docstring."""
+    is the config (the error config on failure). See the module docstring. installed (a
+    callable giving the pairs) or fetch (installed_voices' fetch) replace the servers in tests."""
     first = await call(text, voice, model, **kwargs)
     if first[0]:
         _confirm_spoken(voice)
     else:
         _confirm_failed(voice)
-    if first[0] or not voice or not unknown_everywhere(first[-1], voice, is_local):
+    if first[0] or not voice:
         return first
+    why, timed_out = local_failure(first[-1], voice, is_local)
+    if why is None:
+        return first
+    what = "is not installed here" if why == "unknown" else "failed"
     try:
         if installed is None:
-            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local)
+            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, timed_out)
         else:
             pairs = installed()
         fallback = choose(voice, pairs, configured)
@@ -199,14 +260,14 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
         logger.warning("voice fallback: could not choose a voice", exc_info=True)
         return first
     if not fallback:
-        logger.warning(f"voice fallback: voice {voice} is not installed and no installed voice can stand in")
+        logger.warning(f"voice fallback: voice {voice} {what} and no installed voice can stand in")
         return first
-    logger.warning(f"voice fallback: voice {voice} is not installed here; trying {fallback}")
+    logger.warning(f"voice fallback: voice {voice} {what}; trying {fallback}")
     second = await call(text, fallback, model, **kwargs)
     if not second[0]:
-        _record(note_failed(voice, fallback))
+        _record((note_failed if why == "unknown" else note_server_failed)(voice, fallback))
         return second
-    said = note(voice, fallback)
+    said = (note if why == "unknown" else note_server)(voice, fallback)
     logger.warning(f"voice fallback: {said}")
     _record(said)
     config = second[-1]
