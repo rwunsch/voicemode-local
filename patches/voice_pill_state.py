@@ -1658,7 +1658,9 @@ def voices_in_use(base=None, exclude=None) -> dict:
     choice in force: a caller voice of another language is spoken over the user's pick
     (effective_voice), and the chat goes on passing it while it writes that language, so a new
     chat of that language must not be given it (Talos #2219 r3). One of the same language is
-    not: the next turn speaks the pick."""
+    not: the next turn speaks the pick. So after the user switches a chat's pick to another
+    language, the voice that chat last spoke stays reserved until its next turn (then it is
+    released), and until the chat exits."""
     out, seen = {}, set()
     for s in live_sessions(base):
         seen.add(s["pid"])
