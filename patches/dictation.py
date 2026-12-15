@@ -1326,7 +1326,11 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 log.warning("dictation: register_failed key=%s", label)
                 return
             log.info("dictation: ready key=%s", label)
-            keys.loop(dictation.press, dictation.release)
+            looping.set()
+            try:
+                keys.loop(dictation.press, dictation.release)
+            finally:
+                looping.clear()
             if not stop.is_set() and not clash:
                 view.fail(KEYS_STOPPED)
                 log.warning("dictation: loop_ended")
@@ -1335,10 +1339,11 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
             log.error("dictation: keys_failed %s", type(exc).__name__)
 
     # A voice home's talk key missed at start (WSL slow): read again every TALK_RECHECK_S on
-    # its own thread, never at a press, until it is read. Found to be the dictation key: the
+    # its own thread, never at a press, while the key loop runs, until it is read. Found to be the dictation key: the
     # shortcut is given up and the status says why, as at start.
     clash = []
     talk = {"homes": [] if same_keys else list(missed), "thread": None}
+    looping = threading.Event()   # the key loop runs: only then is a late clash news
 
     def talk_look():
         still = []
@@ -1348,7 +1353,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
             log.warning("dictation: talk_key_read_failed %s", type(exc).__name__)
             return
         talk["homes"] = still
-        if why:
+        if why and looping.is_set():
             clash.append(why)
             view.fail(why)
             log.warning("dictation: key_same_as_talk_late key=%s", label)
@@ -1367,7 +1372,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         next_look = time.monotonic() + IDLE_LOOK_S
         next_talk = time.monotonic() + TALK_RECHECK_S
         while not stop.wait(0.1):
-            if talk["homes"] and not clash and time.monotonic() >= next_talk and \
+            if talk["homes"] and not clash and looping.is_set() and time.monotonic() >= next_talk and \
                     (talk["thread"] is None or not talk["thread"].is_alive()):
                 next_talk = time.monotonic() + TALK_RECHECK_S
                 talk["thread"] = threading.Thread(target=talk_look, name="dictation-talk-key", daemon=True)

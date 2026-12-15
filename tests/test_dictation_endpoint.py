@@ -595,6 +595,37 @@ def test_a_home_that_never_answers_keeps_at_most_one_reader_over_many_rechecks(b
         gate.set()
 
 
+@posix
+def test_a_late_talk_key_never_overwrites_a_shortcut_that_could_not_be_had(base, monkeypatch, caplog):
+    """Review of Task 6 (minor 4): the home is read again only while the key loop runs."""
+    import dictation_voice_home as vh
+    home = base / "wsl-home"
+    (home / "pill").mkdir(parents=True)
+    (home / "voicemode.env").write_text("VOICEMODE_PTT_KEY=ctrl+alt+space\n", encoding="utf-8")
+    monkeypatch.setenv(vh.HOME_SETTING, str(home))
+    monkeypatch.setattr(vh, "HOME_ENV_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(dictation, "TALK_RECHECK_S", 0.05)
+    gate = threading.Event()
+    real = vh._read_home_env
+    reads = []
+
+    def slow_then_real(h):
+        reads.append(1)
+        if len(reads) == 1:
+            gate.wait(WAIT)
+        return real(h)
+    monkeypatch.setattr(vh, "_read_home_env", slow_then_real)
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    keys = FakeKeys(reason="Ctrl+Alt+Space is used by another program")
+    with Helper(base, keys):
+        _wait(lambda: dictation_client.status(base).get("state") == "problem", "the problem")
+        gate.set()
+        time.sleep(0.4)
+        assert dictation_client.status(base)["message"] == "Ctrl+Alt+Space is used by another program"
+        assert len(reads) == 1                                  # no loop: not read again
+    assert "key_same_as_talk_late" not in caplog.text
+
+
 # -- the wiring --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("status,paused,want", [
