@@ -49,7 +49,7 @@ def ctx(tmp_path, sock_dir, monkeypatch):
     # elsewhere in the run loads the real voicemode.env into os.environ: keep it out.
     for key in ("VOICEMODE_VOICE_BARGE", "VOICEMODE_AUDIO_FEEDBACK", "VOICEMODE_PILL",
                 "VOICEMODE_BARGE_CONTROL_COMMAND", "VOICEMODE_BASE_DIR",
-                "VOICEMODE_PILL_LANGUAGES", "VOICEMODE_PTT_ENABLED"):
+                "VOICEMODE_PILL_LANGUAGES", "VOICEMODE_PTT_ENABLED", "VOICEMODE_PILL_DICTATION"):
         monkeypatch.delenv(key, raising=False)
     # German follows the models installed: none found here, so it stays offered, as before.
     monkeypatch.setattr(vp, "_install_dirs", lambda: [])
@@ -2132,6 +2132,62 @@ def helper(ctx, sock_dir):
     h.close()
 
 
+@pytest.fixture
+def pill_dictation(monkeypatch):
+    """The pill's dictation view, kept in the code behind VOICEMODE_PILL_DICTATION (default off
+    since dictation standalone Task 8): the tests of that kept code turn it on."""
+    monkeypatch.setenv("VOICEMODE_PILL_DICTATION", "true")
+
+
+# -- Dictation standalone Task 8: the pill no longer asks the helper (default) ----------------
+
+def test_with_a_helper_answering_the_snapshot_has_no_dictation_key(ctx, helper):
+    helper.set(state="listening", text=WORDS)
+    snap_ = vp.gather(ctx)
+    assert "dictation" not in snap_
+    assert ctx.dictation_seen is False and ctx.alive is False     # nothing kept up by it
+
+
+def test_the_pill_does_not_ask_the_helper_at_all_by_default(ctx, helper, monkeypatch):
+    asked = []
+    monkeypatch.setattr(vp.dictation_client, "status", lambda home: asked.append(home) or {})
+    vp.gather(ctx)
+    assert asked == []
+
+
+@pytest.mark.parametrize("value", ["", "false", "0", "no", "off", "banana"])
+def test_the_pill_dictation_setting_is_off_unless_true(ctx, monkeypatch, value):
+    monkeypatch.setenv("VOICEMODE_PILL_DICTATION", value)
+    assert vp.pill_dictation(ctx.home) is False
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", " on ", "1", "yes"])
+def test_the_pill_dictation_setting_on(ctx, monkeypatch, value):
+    monkeypatch.setenv("VOICEMODE_PILL_DICTATION", value)
+    assert vp.pill_dictation(ctx.home) is True
+
+
+def test_the_pill_dictation_setting_is_read_from_voicemode_env(ctx):
+    ctx.home.mkdir(parents=True, exist_ok=True)
+    (ctx.home / "voicemode.env").write_text("VOICEMODE_PILL_DICTATION=true\n")
+    assert vp.pill_dictation(ctx.home) is True
+
+
+def test_a_dictation_press_does_not_keep_the_pill_up(ctx, helper, monkeypatch):
+    """No voice session, a helper in the middle of a dictation: the backend quits as with no
+    helper, so a press neither starts nor keeps the pill."""
+    helper.set(state="listening", text=WORDS)
+    value, lines = _run(ctx, monkeypatch, start_grace=0.0, quit_grace=0.2)
+    assert value == vp.EXIT_DONE
+    assert all("dictation" not in x for x in lines)
+
+
+def test_old_behaviour_with_the_setting_on(ctx, helper, pill_dictation):
+    helper.set(state="listening", text=WORDS)
+    snap_ = vp.gather(ctx)
+    assert snap_["dictation"]["state"] == "listening" and ctx.alive is True
+
+
 WORDS = "the quick brown fox jumps"
 
 
@@ -2171,7 +2227,7 @@ def test_snapshots_come_every_0_1_s_while_a_dictation_runs(monkeypatch, state, i
     assert vp._emit(None, io.StringIO()) == vp.IDLE_INTERVAL_S
 
 
-def test_gather_reads_the_dictation_helper(ctx, helper):
+def test_gather_reads_the_dictation_helper(ctx, helper, pill_dictation):
     assert vp.gather(ctx)["dictation"] is None                  # idle, nothing to say
     helper.set(state="listening", text=WORDS)
     assert vp.gather(ctx)["dictation"] == {"state": "listening", "text": WORDS, "message": "", "lasting": False}
@@ -2182,7 +2238,7 @@ def test_the_dictation_home_is_the_base_folder_above_the_pill_state(tmp_path):
     assert c.dictation_home == tmp_path                         # <base>/dictation.sock, as the helper
 
 
-def test_a_dictation_changes_neither_the_close_nor_the_saved_ui(ctx, helper):
+def test_a_dictation_changes_neither_the_close_nor_the_saved_ui(ctx, helper, pill_dictation):
     st.set_pill_closed(True, ctx.base)
     ui = {"expanded": True, "docked": True, "tucked": True, "side": "left", "minimized": False}
     st.save_ui(ui, ctx.base)
@@ -2198,7 +2254,7 @@ def test_a_dictation_changes_neither_the_close_nor_the_saved_ui(ctx, helper):
     assert (ctx.base / "ui.json").read_bytes() == before
 
 
-def test_the_backend_stays_up_hidden_while_the_dictation_helper_runs(ctx, helper, monkeypatch):
+def test_the_backend_stays_up_hidden_while_the_dictation_helper_runs(ctx, helper, monkeypatch, pill_dictation):
     st.set_pill_closed(True, ctx.base)                         # quit earlier; no voice session
     value, lines = _run(ctx, monkeypatch, start_grace=0.0, quit_grace=0.2, keep_open_s=1.0)
     assert value is None and {"quit": True} not in lines
@@ -2212,7 +2268,7 @@ def test_the_backend_quits_once_the_helper_has_gone_too(ctx, helper, monkeypatch
     assert value == vp.EXIT_DONE
 
 
-def test_a_dictation_start_is_seen_between_idle_snapshots(ctx, helper, monkeypatch):
+def test_a_dictation_start_is_seen_between_idle_snapshots(ctx, helper, monkeypatch, pill_dictation):
     """The full snapshot comes every 1 s between turns; while a helper is there, its status alone
     is asked every DICTATION_WATCH_S, so "Listening" shows at once, not up to a second late."""
     import io
@@ -2237,7 +2293,7 @@ def test_a_dictation_start_is_seen_between_idle_snapshots(ctx, helper, monkeypat
     assert seen is not None and seen < vp.DICTATION_WATCH_S + 0.35
 
 
-def test_no_dictated_word_reaches_stderr_or_a_file(ctx, helper, capfd):
+def test_no_dictated_word_reaches_stderr_or_a_file(ctx, helper, capfd, pill_dictation):
     st.register_session(os.getpid(), "a", None, ctx.base)
     helper.set(state="listening", text=WORDS)
     import io

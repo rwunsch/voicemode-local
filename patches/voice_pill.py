@@ -18,9 +18,11 @@ files are read where upstream keeps them; the pill's own follow the base dir
   <base>/pill/...                                  sessions, pause, overrides, ui
   ~/.claude/sessions/<pid>.json                    Wake: is the woken session busy yet
                                                    (session_wake, read only)
-  <base>/dictation.sock                            the dictation helper's status (dictation_client):
-                                                   its words go into the snapshot line only, never
-                                                   to a log or a file; a helper keeps this process up
+  <base>/dictation.sock                            the dictation helper's status (dictation_client),
+                                                   only with VOICEMODE_PILL_DICTATION=true (default
+                                                   off: the helper draws its own box): its words go
+                                                   into the snapshot line only, never to a log or a
+                                                   file; a helper keeps this process up
 
 Voice preview (2026-11-17): {"cmd": "preview_voice", "voice": id} asks the first local TTS
 server that lists the voice for one short sentence and plays it in a child process
@@ -554,10 +556,26 @@ def dictation_running(view) -> bool:
                            (view["state"] == "problem" and not view.get("lasting")))
 
 
+# Dictation standalone (Task 8, 2026-12-15): the helper draws its own box, so the pill no
+# longer asks it. The pill's dictation view stays in the code behind this setting, off by
+# default; true (also 1, yes, on) is the old behaviour: the words in the pill's box.
+PILL_DICTATION_SETTING = "VOICEMODE_PILL_DICTATION"
+
+
+def pill_dictation(home=None) -> bool:
+    """The pill shows the dictation helper's words (old behaviour): VOICEMODE_PILL_DICTATION
+    true, from the environment first, then voicemode.env. Default false."""
+    value = (st.setting(PILL_DICTATION_SETTING, "", home) or "").strip().lower()
+    return value in ("true", "1", "yes", "on")
+
+
 def read_dictation(ctx) -> dict:
     """The helper's status ({} when none answers; dictation_client.status never raises), and
-    remembers whether one answered."""
-    status = dictation_client.status(ctx.dictation_home) if dictation_client is not None else {}
+    remembers whether one answered. {} without asking while the pill's dictation is off."""
+    if dictation_client is None or not pill_dictation(ctx.home):
+        ctx.dictation_seen = False
+        return {}
+    status = dictation_client.status(ctx.dictation_home)
     ctx.dictation_seen = bool(status)
     return status
 
@@ -745,9 +763,11 @@ def wake_view(ctx, now=None):
 def gather(ctx) -> dict:
     sessions = st.live_sessions(ctx.base)
     ptt = st.ptt_recent(base=ctx.base)
+    shows_dictation = pill_dictation(ctx.home)
     dictation = read_dictation(ctx)
-    # A running dictation helper keeps the backend up (hidden while the pill is closed), so the
-    # words can show in the box; the close itself is never changed by a dictation.
+    # With the pill's dictation on (VOICEMODE_PILL_DICTATION=true), a running dictation helper
+    # keeps the backend up (hidden while the pill is closed), so the words can show in the box;
+    # the close itself is never changed by a dictation. Off (default), the helper is not asked.
     ctx.alive = bool(sessions or ptt or ctx.dictation_seen)
     play = _play_target(ctx, sessions)
     conch = read_conch(ctx.home)
@@ -773,6 +793,8 @@ def gather(ctx) -> dict:
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home),
         dictation=dictation)
+    if not shows_dictation:
+        del snap["dictation"]
     # The Orb on screen, not just chosen: a closed or minimized (dot) pill shows no Orb.
     orb_shown = snap["orb"] and snap["visible"] and not (snap.get("ui") or {}).get("minimized")
     warning = ctx.level_watch.observe(snap["phase"], status, orb_shown, _monotonic())
