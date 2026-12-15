@@ -430,7 +430,11 @@ def test_unknown_command_is_ignored(ctx, msg):
     assert not (ctx.base / "paused.json").exists()
 
 
-def test_set_voice_and_language_apply_to_floor_only(ctx, child):
+def test_set_voice_and_language_apply_to_floor_only(ctx, child, monkeypatch):
+    # No evidence for a German voice either way (dm_martin, as before): the real voicemode.env
+    # loaded into os.environ by another test must not say Piper (full suite, 2026-12-15).
+    for key in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE", "VOICEMODE_TTS_BASE_URLS"):
+        monkeypatch.delenv(key, raising=False)
     two_sessions(ctx, child)
     vp.handle_command({"cmd": "set_voice", "voice": "bm_george"}, ctx)
     vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
