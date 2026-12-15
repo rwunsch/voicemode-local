@@ -1636,10 +1636,19 @@ def dictation_run_words(root):
     return [str(dictation_python(root)), str(SCRIPT), "dictate", "run", "--root", str(root), *flag]
 
 
+def format_argument(value):
+    """One quoted argument, as pill-windows.ps1's Format-Argument: backslashes before a quote
+    doubled and the quote escaped, a trailing run of backslashes doubled so it does not escape
+    the closing quote."""
+    value = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', value)
+    value = re.sub(r'(\\+)$', lambda m: m.group(1) * 2, value)
+    return f'"{value}"'
+
+
 def dictation_entry_text(root):
     """The sign-in entry, in the pill's format (pill-windows.ps1 -InstallAutostart): chcp 65001 first,
     so every later line is read as UTF-8 and any path survives, then `start "" /min` of dictate run."""
-    words = " ".join(f'"{w}"' if not w.startswith("-") and w not in ("dictate", "run") else w
+    words = " ".join(format_argument(w) if not w.startswith("-") and w not in ("dictate", "run") else w
                      for w in dictation_run_words(root))
     return "@chcp 65001>nul\r\n" + protect_cmd_line(f'@start "" /min {words}') + "\r\n"
 

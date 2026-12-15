@@ -2968,6 +2968,17 @@ def test_the_sign_in_entry_keeps_a_non_ascii_user_name(vn, home, tmp_path, monke
     assert "J\u00fcrgen \u0414\u043c\u0438\u0442\u0440\u0438\u0439 100%%" in text
 
 
+def test_the_sign_in_entry_quotes_like_the_pills_format_argument(vn, home, tmp_path, monkeypatch):
+    """Review of Task 7 (minor 1): pill-windows.ps1 Format-Argument doubles a trailing backslash, so
+    it does not escape the closing quote (and backslashes before a quote, which is escaped)."""
+    assert vn.format_argument("C:\\dir\\") == '"C:\\dir\\\\"'
+    assert vn.format_argument('a\\"b') == '"a\\\\\\"b"'
+    assert vn.format_argument("plain") == '"plain"'
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    monkeypatch.setattr(vn, "dictation_run_words", lambda root: [str(d.pythonw), "dictate", "run", "--root", "C:\\r\\"])
+    assert vn.dictation_entry_text(d.root).endswith(' dictate run --root "C:\\r\\\\"\r\n')
+
+
 def test_protect_cmd_line_escapes_like_the_pills_entry(vn):
     """pill-windows.ps1 Protect-CmdLine: % doubled everywhere, & | < > ^ escaped outside quotes."""
     assert vn.protect_cmd_line('a & b "c & d" 5% ^|<>') == 'a ^& b "c & d" 5%% ^^^|^<^>'
