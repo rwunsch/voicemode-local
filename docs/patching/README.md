@@ -73,7 +73,11 @@ Steps 17-19 (2026-11-17) follow 16 in both lists, Windows-only steps still last.
 `simple_tts_failover` / `simple_tts_synthesize` (whatever they are by then, tts_chunks' wrapper
 included) and `_converse_core` at the end of their files: when every local TTS server rejected the
 voice as unknown, the turn is spoken once more with an installed local voice of the same language,
-and converse's result says "Voice X is not installed here; spoke with Y." Step 19 passes the pill's language for the session as
+and converse's result says "Voice X is not installed here; spoke with Y." Since 2026-12-15 a local
+server that failed (connection refused, 5xx, timeout) falls back only to a voice of the same
+language, noted "Voice X failed; spoke with Y." (none: "no other <language> voice is available
+here."); a server that timed out is not given the stand-in (no second synthesis
+on it). Step 19 passes the pill's language for the session as
 the STT request's `language`.
 
 The table covers the steps up to 2026-11-17; `patches/manifest.json` is the full list.

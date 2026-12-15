@@ -430,7 +430,11 @@ def test_unknown_command_is_ignored(ctx, msg):
     assert not (ctx.base / "paused.json").exists()
 
 
-def test_set_voice_and_language_apply_to_floor_only(ctx, child):
+def test_set_voice_and_language_apply_to_floor_only(ctx, child, monkeypatch):
+    # No evidence for a German voice either way (dm_martin, as before): the real voicemode.env
+    # loaded into os.environ by another test must not say Piper (full suite, 2026-12-15).
+    for key in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE", "VOICEMODE_TTS_BASE_URLS"):
+        monkeypatch.delenv(key, raising=False)
     two_sessions(ctx, child)
     vp.handle_command({"cmd": "set_voice", "voice": "bm_george"}, ctx)
     vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
@@ -2078,3 +2082,54 @@ def test_gather_logs_the_dead_orb_warning_once(ctx, monkeypatch, capsys):
     vp.gather(ctx)
     err = capsys.readouterr().err
     assert err.count("no audio level") == 1 and "77" in err
+
+
+# -- choosing German picks a German voice that can speak here (FELIX review, 2026-12-15) ------
+# The backend moved the voice to a hard-coded dm_martin, which fails on every server where the
+# German Kokoro model is not installed (the default). The page sends set_voice first with the
+# servers' German list, but only when it has that list: with a cold list (the first seconds of a
+# pill) or from any client that sends set_language alone, dm_martin was set.
+
+PIPER_CHAIN = "http://127.0.0.1:8880/v1,http://127.0.0.1:8881/v1"
+
+
+def test_choosing_german_without_the_german_kokoro_model_picks_piper(no_german_hints, child, monkeypatch, tmp_path):
+    ctx = no_german_hints
+    _models(tmp_path / "install", german=False)
+    monkeypatch.setattr(vp, "_install_dirs", lambda: [tmp_path / "install"])
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", PIPER_CHAIN)
+    two_sessions(ctx, child)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
+    assert st.get_override(child.pid, ctx.base) == {"voice": "p_de_thorsten", "language": "German"}
+
+
+def test_choosing_german_with_piper_and_no_model_evidence_picks_piper(no_german_hints, child, monkeypatch):
+    """Piper in the chain is evidence; dm_martin with no German model found is a guess."""
+    ctx = no_german_hints
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", PIPER_CHAIN)
+    two_sessions(ctx, child)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
+    assert st.get_override(child.pid, ctx.base)["voice"] == "p_de_thorsten"
+
+
+def test_choosing_german_takes_the_servers_first_german_voice(no_german_hints, child, monkeypatch):
+    ctx = no_german_hints
+    monkeypatch.setattr(vp, "voices_by_language",
+                        lambda home=None, wait=True: {"English": ["af_sky"], "German": ["p_de_eva", "p_de_thorsten"]})
+    two_sessions(ctx, child)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
+    assert st.get_override(child.pid, ctx.base)["voice"] == "p_de_eva"
+
+
+def test_choosing_german_with_the_german_kokoro_model_keeps_dm_martin(no_german_hints, child, monkeypatch, tmp_path):
+    ctx = no_german_hints
+    _models(tmp_path / "install", german=True)
+    monkeypatch.setattr(vp, "_install_dirs", lambda: [tmp_path / "install"])
+    monkeypatch.setenv("VOICEMODE_TTS_BASE_URLS", PIPER_CHAIN)
+    two_sessions(ctx, child)
+    vp.handle_command({"cmd": "set_voice", "voice": "bf_emma"}, ctx)
+    vp.handle_command({"cmd": "set_language", "language": "German"}, ctx)
+    assert st.get_override(child.pid, ctx.base)["voice"] == "dm_martin"

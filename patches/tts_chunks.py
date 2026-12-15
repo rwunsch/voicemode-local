@@ -268,6 +268,9 @@ async def speak_in_chunks(whole, text, voice, model, kwargs, control_state=None)
                         "and the rest of the reply was not sent)")
                 for attempt in (config or {}).get("attempted_endpoints", []):
                     attempt["error"] = f"{attempt.get('error', '')}{note}"
+                if isinstance(config, dict):
+                    # voice_fallback re-sends the whole text: not once anything was heard.
+                    config["parts_spoken"] = spoken
                 logger.error("TTS: part %d of %d failed; the rest of the reply was not sent", number, count)
                 return False, None, config
             if first_config is None:

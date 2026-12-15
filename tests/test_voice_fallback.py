@@ -230,8 +230,10 @@ def test_a_working_voice_is_called_once():
     assert ok and [c[1] for c in calls] == ["af_sky"] and notes == []
 
 
-def test_another_failure_keeps_todays_result():
-    call, calls = _speaker(error="Connection error.")
+def test_a_failure_that_is_neither_unknown_nor_a_server_failure_keeps_todays_result():
+    # Was "Connection error." until 2026-12-15: a local server failure now falls back too
+    # (the tests at the end of this file); a 401 still keeps today's result.
+    call, calls = _speaker(error="Error code: 401 - invalid api key")
     result, notes = _run(call, "bf_nobody")
     assert result[0] is False and result[2]["error_type"] == "all_providers_failed"
     assert [c[1] for c in calls] == ["bf_nobody"] and notes == []
@@ -402,3 +404,440 @@ def test_a_failed_stand_in_says_it_was_tried():
     used, before, result, notes = _after_resolution(spoken_ok=False)
     assert notes == ["Voice dm_martin is not installed here; tried p_de_thorsten, which failed."]
     assert notes == [vf.note_failed("dm_martin", "p_de_thorsten")]
+
+
+# -- a local server that FAILED, not one that lacks the voice (FELIX review, 2026-12-15) --------
+# Piper dead (connection refused), answering 500, or timing out for p_de_thorsten lost the turn:
+# with_fallback only fell back when every local server said "unknown voice". Now a local server
+# failure falls back too, by the same rules (same language first, then VOICEMODE_VOICES; local
+# servers only, never OpenAI), and the note says the voice failed rather than "not installed".
+
+KOKORO, PIPER = "http://127.0.0.1:8880/v1", "http://127.0.0.1:8881/v1"
+KOKORO_VOICES = {"voices": ["af_sky", "bm_george"]}                     # no German model
+KOKORO_DE_VOICES = {"voices": ["af_sky", "bm_george", "dm_martin"]}     # German model installed
+PIPER_VOICES = {"object": "list", "data": [{"id": "p_de_thorsten", "language_name": "German"},
+                                           {"id": "p_de_eva", "language_name": "German"}]}
+
+REFUSED = "Connection error."
+SERVER_500 = "Error code: 500 - <p>Message: piper synthesis failed: boom</p>"
+TIMED_OUT = ("Request timed out after 30 s. Not sent again without streaming: the local speech "
+             "service would generate the same speech a second time.")
+
+
+def _fetcher(answers, asked=None):
+    """fetch(url) for installed_voices: answers maps a base URL to its /audio/voices body;
+    a base without one is down."""
+    def fetch(url):
+        if asked is not None:
+            asked.append(url)
+        base = url[:-len("/audio/voices")]
+        if base not in answers:
+            raise OSError("connection refused")
+        return answers[base]
+    return fetch
+
+
+def _piper_failure(voice, error):
+    """The failover's result for a Piper voice: Kokoro rejects it as unknown, Piper fails with
+    error, OpenAI rejects it."""
+    return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": [
+        _attempt(KOKORO, f"Error code: 404 - {{'error': \"Voice '{voice}' not found\"}}", voice),
+        _attempt(PIPER, error, voice),
+        _attempt(CLOUD, "Error code: 400 - invalid voice", voice)]}
+
+
+def _served_by(speaks, error):
+    """A fake failover: a voice in speaks succeeds on the server named there; any other voice
+    fails as _piper_failure with error."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice in speaks:
+            return True, {"ttfa": 0.1}, {"base_url": speaks[voice], "voice": voice}
+        return _piper_failure(voice, error)
+
+    return call, calls
+
+
+def _run_live(call, voice, answers, configured=("af_sky",), asked=None):
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", voice, None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=list(configured),
+                                            is_local=_local, fetch=_fetcher(answers, asked))
+        return result, notes
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("error", [REFUSED, "Error code: 503 - busy", SERVER_500, TIMED_OUT,
+                                   "Request timed out.", "[Errno 111] Connection refused",
+                                   "All connection attempts failed", "Server disconnected without sending a response."])
+def test_server_failures_are_recognised(error):
+    assert vf.is_server_failure(error)
+
+
+@pytest.mark.parametrize("error", ["TTS request failed", "Error code: 401 - invalid api key",
+                                   "Error code: 400 - bad request", "", None,
+                                   "Error code: 404 - {'error': \"Voice 'x' not found\"}"])
+def test_other_errors_are_not_server_failures(error):
+    assert not vf.is_server_failure(error)
+
+
+def test_piper_down_speaks_german_with_dm_martin_where_it_can_speak():
+    """Connection refused: Piper lists nothing, so its voices are not candidates; Kokoro lists
+    dm_martin only where the German model is installed (kokoro-onnx-server list_voices)."""
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+    (ok, _, config), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+    assert config["requested_voice"] == "p_de_thorsten" and config["voice_fallback_note"] == notes[0]
+
+
+def test_piper_down_without_another_german_voice_has_no_stand_in():
+    """Review ruling 2026-12-15: after a server failure a stand-in must speak the requested
+    voice's language. No other German voice can speak (no German Kokoro model): the failure
+    stands, with a truthful note; never bm_george reading German text."""
+    call, calls = _served_by({"bm_george": KOKORO}, REFUSED)
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES},
+                              configured=["nova", "bm_george", "af_sky"])
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
+
+
+def test_an_english_voice_is_never_stood_in_by_a_german_one():
+    """The reviewer's lang.py: Piper first, Kokoro refused, af_sky asked for, p_de_thorsten
+    configured first. It was spoken by p_de_thorsten (English text in a German voice)."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice.startswith("p_de"):
+            return True, {}, {"base_url": PIPER}
+        return False, None, {"attempted_endpoints": [
+            _attempt(PIPER, f"Error code: 404 - Voice '{voice}' not found", voice),
+            _attempt(KOKORO, REFUSED, voice), _attempt(CLOUD, "not an OpenAI voice", voice)]}
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Hello, how are you today?", "af_sky", None, {},
+                                            base_urls=[PIPER, KOKORO, CLOUD], configured=["p_de_thorsten"],
+                                            is_local=_local, fetch=_fetcher({PIPER: PIPER_VOICES}))
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == ["af_sky"]
+    assert notes == ["Voice af_sky failed; no other English voice is available here."]
+
+
+def test_a_failed_voice_whose_language_is_unknown_has_no_stand_in():
+    call, calls = _served_by({"af_sky": KOKORO}, REFUSED)
+    result, notes = _run_live(call, "nova", {KOKORO: KOKORO_VOICES})
+    assert result[0] is False and calls == ["nova"]
+    assert notes == ["Voice nova failed; no other voice of its language is available here."]
+
+
+def test_piper_500_prefers_a_configured_german_voice_then_the_listed_order():
+    call, calls = _served_by({"p_de_eva": PIPER}, SERVER_500)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
+    assert ok and calls == ["p_de_thorsten", "p_de_eva"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with p_de_eva."]
+
+
+def test_piper_timeout_never_sends_a_second_synthesis_to_piper():
+    """patch_tts_no_double_synthesis: a timed-out local server is still generating the first
+    request. A stand-in on ANOTHER server is a different request and is fine; a stand-in on the
+    server that timed out (p_de_eva) would make it synthesise twice, so its voices are skipped."""
+    call, calls = _served_by({"p_de_eva": PIPER, "dm_martin": KOKORO}, TIMED_OUT)
+    asked = []
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES, PIPER: PIPER_VOICES},
+                                  asked=asked)
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+    assert all(not url.startswith(PIPER) for url in asked)    # not even asked for its list
+
+
+def test_piper_timeout_and_no_other_german_voice_has_no_stand_in():
+    """p_de_eva is on the server that timed out, and af_sky speaks another language."""
+    call, calls = _served_by({"af_sky": KOKORO, "p_de_eva": PIPER}, TIMED_OUT)
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_VOICES, PIPER: PIPER_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
+
+
+def test_the_stand_in_fails_too():
+    call, calls = _served_by({}, REFUSED)
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; tried dm_martin, which failed."]
+    assert "spoke with" not in " ".join(notes)
+
+
+def test_nothing_local_to_stand_in_keeps_todays_result():
+    call, calls = _served_by({}, REFUSED)
+    result, notes = _run_live(call, "p_de_thorsten", {}, configured=["nova"])
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
+
+
+def test_the_fallback_after_a_failure_is_never_a_cloud_voice():
+    """Only local servers are asked: a voice only the cloud lists is never chosen, and OpenAI is
+    never asked for its list."""
+    asked = []
+    call, calls = _served_by({}, REFUSED)
+    answers = {"https://api.openai.com/v1": {"voices": ["dm_cloud", "nova"]}}
+    result, notes = _run_live(call, "p_de_thorsten", answers, configured=["nova"], asked=asked)
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert all("openai" not in url for url in asked)
+
+
+def test_english_voices_are_unaffected_by_a_dead_piper():
+    """Kokoro speaks af_sky first time: one call, no note, Piper never asked."""
+    call, calls = _served_by({"af_sky": KOKORO}, REFUSED)
+    asked = []
+    (ok, _, config), notes = _run_live(call, "af_sky", {KOKORO: KOKORO_VOICES}, asked=asked)
+    assert ok and calls == ["af_sky"] and notes == [] and asked == []
+    assert "voice_fallback_note" not in config
+
+
+def test_a_local_playback_failure_is_not_a_server_failure():
+    """text_to_speech returns False for a local playback problem ("TTS request failed"): the
+    speech was made, so speaking it again with another voice would not help."""
+    call, calls = _served_by({"dm_martin": KOKORO}, "TTS request failed")
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_cloud_only_failure_is_not_a_local_server_failure():
+    async def call(text, voice, model=None, **kwargs):
+        return False, None, {"error_type": "all_providers_failed",
+                             "attempted_endpoints": [_attempt(CLOUD, "Connection error.", voice)]}
+    result, notes = _run_live(call, "nova", {KOKORO: KOKORO_VOICES}, configured=["af_sky"])
+    assert result[0] is False and notes == []
+
+
+def test_no_fallback_once_parts_of_the_reply_were_spoken():
+    """tts_chunks: part 3 of a reply timed out after parts 1 and 2 played. with_fallback re-sends
+    the WHOLE text, so a stand-in would repeat what the user heard: today's result is kept."""
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        failure = _piper_failure(voice, TIMED_OUT)
+        failure[2]["parts_spoken"] = 2
+        return failure
+    calls = []
+    result, notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_first_part_failure_still_falls_back():
+    call_inner, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def call(text, voice, model=None, **kwargs):
+        result = await call_inner(text, voice, model, **kwargs)
+        if not result[0]:
+            result[2]["parts_spoken"] = 0
+        return result
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+
+# -- where the stand-in request goes (review 2026-12-15, findings 2 and 4) --------------------
+# with_fallback only chose the voice; the failover then tried every TTS_BASE_URLS endpoint again:
+# a server that timed out (double synthesis) and the cloud (with VOICEMODE_TTS_VOICE_SUBSTITUTION
+# on, OpenAI speaks any voice). The stand-in request is now restricted (restrict_endpoints, read
+# by the wrapped _resolve_tts_endpoints) to local servers that did not time out or refuse.
+
+K0, K2 = "http://127.0.0.1:8880/v1", "http://127.0.0.1:8882/v1"
+
+
+def _router(behaviour, routes):
+    """A failover that routes as the patched one does: endpoints from restrict_endpoints over
+    [K0, K2, CLOUD]; behaviour(base, voice) -> None (spoke) or an error string."""
+    async def call(text, voice, model=None, **kwargs):
+        endpoints = vf.restrict_endpoints([K0, K2, CLOUD], _local)
+        routes.append((voice, list(endpoints)))
+        attempts = []
+        for base in endpoints:
+            error = behaviour(base, voice)
+            if error is None:
+                return True, {}, {"base_url": base, "voice": voice}
+            attempts.append(_attempt(base, error, voice))
+        return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": attempts}
+    return call
+
+
+def _route_run(call, voice, answers, configured=()):
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Hello there", voice, None, {},
+                                            base_urls=[K0, K2, CLOUD], configured=list(configured),
+                                            is_local=_local, fetch=_fetcher(answers))
+        return result, notes
+    return asyncio.run(go())
+
+
+def test_restrict_endpoints_changes_nothing_outside_a_stand_in():
+    assert vf.restrict_endpoints([K0, CLOUD], _local) == [K0, CLOUD]
+
+
+def test_the_stand_in_never_goes_to_a_server_that_timed_out():
+    """8880 timed out on bf_emma, 8882 answered 5xx for it but lists af_sky: af_sky is sent to
+    8882 only, never to 8880 (it is still generating bf_emma) and never to the cloud."""
+    routes = []
+
+    def behaviour(base, voice):
+        if base == K0:
+            return TIMED_OUT
+        if base == K2:
+            return None if voice == "af_sky" else "Error code: 500 - boom"
+        return "Error code: 400 - invalid voice"
+
+    (ok, _, config), notes = _route_run(_router(behaviour, routes), "bf_emma",
+                                        {K0: {"voices": ["af_sky"]}, K2: {"voices": ["af_sky"]}})
+    assert ok and config["base_url"] == K2
+    assert routes == [("bf_emma", [K0, K2, CLOUD]), ("af_sky", [K2])]
+    assert notes == ["Voice bf_emma failed; spoke with af_sky."]
+
+
+def test_the_stand_in_never_goes_to_a_server_that_refused():
+    routes = []
+
+    def behaviour(base, voice):
+        if base == K0:
+            return REFUSED
+        return None if (base, voice) == (K2, "af_sky") else "Error code: 503 - busy"
+
+    (ok, _, _), _ = _route_run(_router(behaviour, routes), "bf_emma", {K2: {"voices": ["af_sky"]}})
+    assert ok and routes[1] == ("af_sky", [K2])
+
+
+def test_the_stand_in_never_reaches_the_cloud_even_where_the_cloud_would_speak_it():
+    """VOICEMODE_TTS_VOICE_SUBSTITUTION=true: OpenAI speaks af_sky as one of its own voices. The
+    stand-in fails on the local server: the failure stands, nothing is sent to the cloud."""
+    routes = []
+
+    def behaviour(base, voice):
+        if base == CLOUD:
+            return None if voice == "af_sky" else "Error code: 400 - invalid voice"
+        if voice == "af_sky":
+            return "Error code: 500 - boom"
+        return f"Error code: 404 - {{'error': \"Voice '{voice}' not found\"}}"
+
+    result, notes = _route_run(_router(behaviour, routes), "bf_nobody", {K0: {"voices": ["af_sky"]}})
+    assert result[0] is False
+    assert routes == [("bf_nobody", [K0, K2, CLOUD]), ("af_sky", [K0, K2])]
+    assert notes == ["Voice bf_nobody is not installed here; tried af_sky, which failed."]
+    assert vf.restrict_endpoints([K0, CLOUD], _local) == [K0, CLOUD]      # reset afterwards
+
+
+# -- never the same voice twice in one turn (review 2026-12-15, finding 3) ---------------------
+
+def test_the_voice_the_resolver_already_substituted_is_not_tried_again():
+    """The reviewer's res.py: the resolver turned the refused p_de_thorsten into dm_martin, whose
+    request failed with a 500. with_fallback then chose dm_martin again (sending the same text
+    to the same failing voice) and the turn carried two contradictory notes."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        resolved = vf.resolution_fallback(voice, base_urls=[KOKORO], configured=["af_sky"], is_local=_local,
+                                          installed=lambda: [("af_sky", "English"), ("dm_martin", "German")]) \
+            if voice == "p_de_thorsten" else voice
+        calls.append((voice, resolved))
+        return False, None, {"attempted_endpoints": [
+            {"endpoint": KOKORO + "/audio/speech", "voice": resolved, "error": "Error code: 500 - onnx runtime error"}]}
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", "p_de_thorsten", None, {}, base_urls=[KOKORO],
+                                            configured=["af_sky"], is_local=_local,
+                                            fetch=_fetcher({KOKORO: {"voices": ["af_sky", "dm_martin"]}}))
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == [("p_de_thorsten", "dm_martin")]
+    assert notes == ["Voice p_de_thorsten is not installed here; tried dm_martin, which failed."]
+
+
+def test_a_voice_an_endpoint_already_spoke_with_this_turn_is_not_the_stand_in():
+    """The attempts name the voice each endpoint was sent (the resolved one): it is not retried."""
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice == "p_de_eva":
+            return True, {}, {"base_url": PIPER, "voice": voice}
+        return False, None, {"attempted_endpoints": [_attempt(PIPER, SERVER_500, "dm_martin")]}
+
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES, PIPER: PIPER_VOICES},
+                                  configured=["dm_martin"])
+    assert ok and calls == ["p_de_thorsten", "p_de_eva"]
+
+
+# -- no stand-in after the user stopped (review 2026-12-15, finding 5) -------------------------
+
+class _Snap:
+    def __init__(self, **flags):
+        self.is_stopped = flags.get("is_stopped", False)
+        self.is_skip_forward = flags.get("is_skip_forward", False)
+        self.is_holding = flags.get("is_holding", False)
+
+
+class _Control:
+    def __init__(self, **flags):
+        self.snap = _Snap(**flags)
+
+    def snapshot(self):
+        return self.snap
+
+
+def _run_with_control(control, voice="p_de_thorsten"):
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", voice, None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=[], is_local=_local,
+                                            fetch=_fetcher({KOKORO: KOKORO_DE_VOICES}), control_state=control)
+        return result, notes
+    result, notes = asyncio.run(go())
+    return result, notes, calls
+
+
+@pytest.mark.parametrize("flag", ["is_stopped", "is_skip_forward", "is_holding"])
+def test_no_stand_in_after_a_stop_hold_or_barge_in(flag):
+    """Stop and Voice off (is_stopped), barge-in / skip (is_skip_forward), push-to-talk hold
+    (is_holding): the user ended this speech, so nothing more is sent, and no note claims a retry."""
+    result, notes, calls = _run_with_control(_Control(**{flag: True}))
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+def test_a_stand_in_without_a_stop():
+    (ok, _, _), notes, calls = _run_with_control(_Control())
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+def test_a_broken_control_state_does_not_stop_the_fallback():
+    class Broken:
+        def snapshot(self):
+            raise RuntimeError("socket gone")
+    (ok, _, _), _, calls = _run_with_control(Broken())
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+
+
+def test_a_stop_during_the_voice_list_fetch_sends_no_stand_in():
+    """The stop arrives while the servers' voice lists are fetched (up to 2 s each): the
+    stand-in is not sent and no note says "spoke with"."""
+    control = _Control()
+
+    def fetch(url):
+        control.snap.is_stopped = True
+        return {"voices": ["dm_martin"]}
+    call, calls = _served_by({"dm_martin": KOKORO}, REFUSED)
+
+    async def go():
+        with vf.notes_scope() as notes:
+            result = await vf.with_fallback(call, "Guten Tag", "p_de_thorsten", None, {},
+                                            base_urls=[KOKORO, PIPER, CLOUD], configured=[], is_local=_local,
+                                            fetch=fetch, control_state=control)
+        return result, notes
+    result, notes = asyncio.run(go())
+    assert result[0] is False and calls == ["p_de_thorsten"] and notes == []

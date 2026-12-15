@@ -237,6 +237,29 @@ def german_available(home=None) -> bool:
 GERMAN_VOICES = st.GERMAN_VOICES
 
 
+def german_pick(home=None) -> str:
+    """The voice choosing German moves to: a German voice that can speak here. It was always
+    dm_martin, which fails on every server without the German Kokoro model (FELIX review,
+    2026-12-15). In order: the local servers' first German voice (the pill's list, cached, never
+    waited for); else dm_martin where the German Kokoro model is found; else the first Piper
+    voice german_voices() offers (Piper in the chain or configured); else german_voices()'s
+    first; with no evidence either way dm_martin, as before."""
+    listed = (voices_by_language(home, wait=False) or {}).get("German") or []
+    if listed:
+        return listed[0]
+    usable = german_voices(home)
+    model = any(all((d / f).is_file() for f in st.GERMAN_MODEL) for d in _install_dirs())
+    configured = ",".join(st.setting(n, "", home) or "" for n in ("VOICEMODE_VOICES", "VOICEMODE_TTS_VOICE"))
+    piper = (st.PIPER_PORT in (st.setting("VOICEMODE_TTS_BASE_URLS", "", home) or "")
+             or "p_de_" in configured)
+    if GERMAN_VOICE in usable and (model or not piper):   # no evidence either way: as before
+        return GERMAN_VOICE
+    piper_voices = [v for v in usable if v.startswith("p_de_")]
+    if piper_voices:
+        return piper_voices[0]
+    return usable[0] if usable else GERMAN_VOICE
+
+
 def german_voices(home=None) -> list:
     """The German voices that can speak here, for the pill's voice list
     (voice_pill_state.german_voices, in this backend's install folders)."""
@@ -1076,7 +1099,7 @@ def handle_command(msg, ctx=None):
                     or st.default_voice(ctx.home)
                 if voice_language(cur) != msg[key]:
                     default = st.default_voice(ctx.home)
-                    change["voice"] = (GERMAN_VOICE if msg[key] == "German" else
+                    change["voice"] = (german_pick(ctx.home) if msg[key] == "German" else
                                        default if voice_language(default) == "English" else st.FALLBACK_VOICE)
             _set_override(ctx, floor, **change)
     elif cmd == "random_voice":

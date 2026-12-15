@@ -17,6 +17,30 @@ never the fallback (no silent cloud substitution). Any other failure, or nothing
 to, returns today's result unchanged. A success records "Voice X is not installed here; spoke
 with Y." in the converse call's notes (notes_scope), which converse adds to its result.
 
+A local server that FAILED (FELIX review, 2026-12-15): Piper dead (connection refused), answering
+5xx, or timing out for p_de_thorsten lost the turn, because only "unknown voice" fell back. Now
+the request also falls back when every local endpoint tried either lacks the voice or failed as a
+server (is_server_failure: connection error, timeout, 5xx), but ONLY to a voice of the
+requested voice's language that a local server lists (choose_same_language; review ruling
+2026-12-15: rule 3, another language, is for an uninstalled voice only). With no such voice the
+failure stands, noted "Voice X failed; no other <language> voice is available here." When a
+stand-in is spoken, the note says "Voice X failed; spoke with Y." (or "tried Y, which failed."
+if it failed too). A server that is down lists nothing, so its voices are never chosen;
+dm_martin is listed only where the German Kokoro model is installed, so it is chosen only where
+it can speak. Where the stand-in request goes (review 2026-12-15): only to local servers, and not
+to one that timed out or could not be reached this turn (restrict_endpoints, which the wrapped
+_resolve_tts_endpoints applies for that request only). A server that timed out is still
+generating the first request, and a second request would make it synthesise twice, which
+patch_tts_no_double_synthesis.py exists to prevent; it is not asked for its voices either. A
+server that answered 5xx stays allowed (its other voices may speak). Never the cloud, in either
+path: with VOICEMODE_TTS_VOICE_SUBSTITUTION=true OpenAI would speak any voice. A reply in parts (tts_chunks) whose later part failed
+after earlier ones played is not retried: the retry sends the whole text and would repeat them.
+No stand-in once the user stopped, held or barged in (user_stopped, as tts_chunks._cut; checked
+before the voice lists are fetched and again just before the stand-in is sent). A voice this turn already sent (the requested one, the resolved one the attempts name, the
+resolver's stand-in) is never the stand-in, and a resolver stand-in that failed keeps its single
+note "tried Y, which failed." (review 2026-12-15). Any other failure (a 401, a local playback failure
+"TTS request failed", a cloud-only failure) keeps today's result.
+
 voice-mode 9.x resolves the voice before any endpoint is tried and refuses a name no endpoint
 claims (voice_profiles.Unresolvable), so with_fallback never sees those. resolution_fallback is
 the same choice made at that point: patch_voice_fallback.py wraps resolve_voice so a refused
@@ -48,6 +72,15 @@ NOTES = contextvars.ContextVar("vml_voice_fallback_notes", default=None)
 # speech that failed (Talos #2219 r2).
 PENDING = contextvars.ContextVar("vml_voice_fallback_pending", default=None)
 
+_SERVER_FAILURE = re.compile(
+    r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed|server disconnected"
+    r"|\btimed\s+out\b|\btimeout\b|error\s+code:\s*5\d\d\b", re.I)
+_TIMEOUT = re.compile(r"\btimed\s+out\b|\btimeout\b", re.I)
+_UNREACHABLE = re.compile(r"connection\s+(?:error|refused|reset|aborted)|all connection attempts failed"
+                          r"|server disconnected", re.I)
+# While a stand-in request is sent: the local base URLs it must not go to. None otherwise.
+# restrict_endpoints reads it; patch_voice_fallback.py's wrapped _resolve_tts_endpoints calls that.
+ROUTE = contextvars.ContextVar("vml_voice_fallback_route", default=None)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 
 
@@ -63,6 +96,14 @@ def is_unknown_voice_error(error, voice):
         f"\"'{voice}'\"" in error or f"'\\'{voice}\\''" in error or f"\"error\": \"'{voice}'\"" in error)
 
 
+def is_server_failure(error):
+    """The error text says the server failed, not the voice: no connection, a timeout, or a 5xx
+    that is not an unknown voice."""
+    if not isinstance(error, str) or not error or _UNKNOWN.search(error):
+        return False
+    return _SERVER_FAILURE.search(error) is not None
+
+
 def _base(endpoint):
     return endpoint[:-len("/audio/speech")] if endpoint.endswith("/audio/speech") else endpoint
 
@@ -76,6 +117,38 @@ def unknown_everywhere(error_config, voice, is_local):
     return bool(local) and all(is_unknown_voice_error(a.get("error"), voice) for a in local)
 
 
+def local_failure(error_config, voice, is_local):
+    """Why every local endpoint that was tried failed the voice: "unknown" (all lack it),
+    "failed" (all lack it or failed as a server, one at least failed), or None (no local endpoint
+    was tried, or one failed otherwise). Also the local base URLs the stand-in must avoid: those
+    that timed out (still generating) or could not be reached."""
+    if not isinstance(error_config, dict):
+        return None, set()
+    attempts = [a for a in error_config.get("attempted_endpoints") or [] if isinstance(a, dict)]
+    local = [(_base(str(a.get("endpoint", ""))), a.get("error")) for a in attempts]
+    local = [(base, error) for base, error in local if is_local(base)]
+    if not local:
+        return None, set()
+    unknown = [is_unknown_voice_error(error, voice) for _, error in local]
+    if all(unknown):
+        return "unknown", set()
+    if not all(u or is_server_failure(error) for u, (_, error) in zip(unknown, local)):
+        return None, set()
+    avoid = {base.rstrip("/") for base, error in local
+             if isinstance(error, str) and (_TIMEOUT.search(error) or _UNREACHABLE.search(error))}
+    return "failed", avoid
+
+
+def restrict_endpoints(endpoints, is_local):
+    """The endpoints a TTS request may try: all of them, except while with_fallback sends a
+    stand-in, when only local ones that did not time out or refuse this turn (never the cloud:
+    with VOICEMODE_TTS_VOICE_SUBSTITUTION on, OpenAI would speak any voice)."""
+    avoid = ROUTE.get()
+    if avoid is None:
+        return endpoints
+    return [e for e in endpoints or [] if isinstance(e, str) and is_local(e) and e.rstrip("/") not in avoid]
+
+
 def _fetch_json(url):
     """The JSON a local server answers at url, without any proxy."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -83,13 +156,14 @@ def _fetch_json(url):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def installed_voices(base_urls, is_local, fetch=None):
+def installed_voices(base_urls, is_local, fetch=None, skip=()):
     """[(voice id, language)] every local TTS server has, in endpoint order. A server that is
-    down or answers oddly is skipped; a non-local endpoint is never asked."""
+    down or answers oddly is skipped; a non-local endpoint, or one in skip, is never asked."""
     fetch = fetch or _fetch_json
+    skip = {s.rstrip("/") for s in skip}
     pairs = []
     for base in base_urls or []:
-        if not isinstance(base, str) or not is_local(base):
+        if not isinstance(base, str) or not is_local(base) or base.rstrip("/") in skip:
             continue
         try:
             found = voice_pairs(fetch(base.rstrip("/") + "/audio/voices"))
@@ -117,12 +191,42 @@ def choose(voice, installed, configured):
     return None
 
 
+def choose_same_language(voice, installed, configured):
+    """After a server failure: a voice of the requested voice's language only (a configured one
+    first, then the listed order), or None. Never another language: German text read by an
+    English voice, or the reverse, is not a stand-in (review ruling, 2026-12-15)."""
+    language = language_from_id(voice)
+    if not language:
+        return None
+    same = [v for v, lang in installed if lang == language and v != voice]
+    for candidate in configured or []:
+        if candidate in same:
+            return candidate
+    return same[0] if same else None
+
+
 def note(requested, used):
     return f"Voice {requested} is not installed here; spoke with {used}."
 
 
 def note_failed(requested, used):
     return f"Voice {requested} is not installed here; tried {used}, which failed."
+
+
+def note_server(requested, used):
+    """The voice's local server failed (down, 5xx, timeout) and another voice spoke."""
+    return f"Voice {requested} failed; spoke with {used}."
+
+
+def note_server_failed(requested, used):
+    return f"Voice {requested} failed; tried {used}, which failed."
+
+
+def note_server_none(requested):
+    """The voice's server failed and no other voice of its language can speak here."""
+    language = language_from_id(requested)
+    which = f"no other {language} voice" if language else "no other voice of its language"
+    return f"Voice {requested} failed; {which} is available here."
 
 
 def _record(said):
@@ -161,6 +265,53 @@ def _confirm_failed(voice):
             _record(note_failed(requested, used))
 
 
+def _resolution_pair(voice):
+    """The (requested, stand-in) the resolver chose this turn that voice belongs to, or None."""
+    for requested, used, _said in PENDING.get() or []:
+        if voice in (requested, used):
+            return requested, used
+    return None
+
+
+def tried_voices(voice, error_config):
+    """The voices this turn already sent: the requested one, the voice each attempted endpoint was
+    given (the resolved one), and the resolver's stand-in for it. None is a stand-in again."""
+    tried = {voice}
+    if isinstance(error_config, dict):
+        tried |= {a.get("voice") for a in error_config.get("attempted_endpoints") or []
+                  if isinstance(a, dict) and isinstance(a.get("voice"), str)}
+    pair = _resolution_pair(voice)
+    if pair:
+        tried |= set(pair)
+    return tried
+
+
+def _control_state():
+    """voice-mode's control state, or None outside a voice_mode package (unit tests)."""
+    try:
+        from .control_channel import get_control_state
+    except ImportError:
+        return None
+    try:
+        return get_control_state()
+    except Exception:  # noqa: BLE001 - no control state: nothing to honour
+        return None
+
+
+def user_stopped(control) -> bool:
+    """The user ended this speech: Stop or Voice off (is_stopped), barge-in or skip
+    (is_skip_forward), a push-to-talk hold (is_holding). As tts_chunks._cut. A control state
+    that cannot be read counts as not stopped."""
+    if control is None:
+        return False
+    try:
+        snap = control.snapshot()
+        return bool(snap.is_stopped or snap.is_skip_forward or getattr(snap, "is_holding", False))
+    except Exception:  # noqa: BLE001
+        logger.debug("voice fallback: control state unreadable", exc_info=True)
+        return False
+
+
 @contextlib.contextmanager
 def notes_scope():
     """Collects the notes of one converse call (tasks it starts share the list)."""
@@ -179,34 +330,60 @@ def suffix(notes):
 
 
 async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configured, is_local,
-                        installed=None):
+                        installed=None, fetch=None, control_state=None):
     """call(text, voice, model, **kwargs) -> a tuple whose first item is success and whose last
-    is the config (the error config on failure). See the module docstring."""
+    is the config (the error config on failure). See the module docstring. installed (a
+    callable giving the pairs) or fetch (installed_voices' fetch) replace the servers in tests;
+    control_state replaces voice-mode's control state (looked up when not given)."""
     first = await call(text, voice, model, **kwargs)
     if first[0]:
         _confirm_spoken(voice)
     else:
         _confirm_failed(voice)
-    if first[0] or not voice or not unknown_everywhere(first[-1], voice, is_local):
+    if first[0] or not voice:
         return first
+    if isinstance(first[-1], dict) and first[-1].get("parts_spoken"):
+        # tts_chunks: a later part failed after earlier ones played. The retry would send the
+        # whole text again and repeat what the user heard, so the failure stands.
+        return first
+    why, avoid = local_failure(first[-1], voice, is_local)
+    if why is None:
+        return first
+    if user_stopped(control_state if control_state is not None else _control_state()):
+        logger.info(f"voice fallback: voice {voice} failed, but the user stopped this speech; no stand-in")
+        return first
+    what = "is not installed here" if why == "unknown" else "failed"
     try:
         if installed is None:
-            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local)
+            pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, avoid)
         else:
             pairs = installed()
-        fallback = choose(voice, pairs, configured)
+        tried = tried_voices(voice, first[-1])
+        pairs = [(v, lang) for v, lang in pairs if v not in tried]
+        fallback = (choose if why == "unknown" else choose_same_language)(voice, pairs, configured)
     except Exception:  # noqa: BLE001 - the fallback must never make a failure worse
         logger.warning("voice fallback: could not choose a voice", exc_info=True)
         return first
     if not fallback:
-        logger.warning(f"voice fallback: voice {voice} is not installed and no installed voice can stand in")
+        logger.warning(f"voice fallback: voice {voice} {what} and no installed voice can stand in")
+        if why == "failed" and _resolution_pair(voice) is None:
+            # (A resolver stand-in that failed is already noted "tried Y, which failed".)
+            _record(note_server_none(voice))
         return first
-    logger.warning(f"voice fallback: voice {voice} is not installed here; trying {fallback}")
-    second = await call(text, fallback, model, **kwargs)
+    logger.warning(f"voice fallback: voice {voice} {what}; trying {fallback}")
+    if user_stopped(control_state if control_state is not None else _control_state()):
+        # The stop may have come while the voice lists were fetched (up to 2 s per server).
+        logger.info(f"voice fallback: voice {voice} failed, the user stopped during the voice lists; no stand-in")
+        return first
+    route = ROUTE.set(frozenset(avoid))
+    try:
+        second = await call(text, fallback, model, **kwargs)
+    finally:
+        ROUTE.reset(route)
     if not second[0]:
-        _record(note_failed(voice, fallback))
+        _record((note_failed if why == "unknown" else note_server_failed)(voice, fallback))
         return second
-    said = note(voice, fallback)
+    said = (note if why == "unknown" else note_server)(voice, fallback)
     logger.warning(f"voice fallback: {said}")
     _record(said)
     config = second[-1]
