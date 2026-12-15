@@ -10,6 +10,8 @@ tests/test_ptt_listener_windows_native_windows.py, on Windows.
 import re
 import shutil
 import subprocess
+import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -73,7 +75,13 @@ def test_the_sender_is_told_the_outcome_words_the_client_answers():
         assert f'"{word}"' in TEXT and f'"{word}"' in client, word
 
 
+# A settings file that never exists, so no run reads the real WSL ~/.voicemode/voicemode.env.
+NO_SETTINGS = Path(tempfile.gettempdir()) / f"vml-test-no-such-{uuid.uuid4().hex}" / "voicemode.env"
+
+
 def _ps(*args, timeout=60):
+    if "-SettingsPath" not in args:
+        args = (*args, "-SettingsPath", _win(NO_SETTINGS))
     script = subprocess.run(["wslpath", "-w", str(PS1)], capture_output=True, text=True).stdout.strip()
     return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *args],
                           capture_output=True, text=True, timeout=timeout)
@@ -81,6 +89,18 @@ def _ps(*args, timeout=60):
 
 def _win(path):
     return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True).stdout.strip()
+
+
+def test_every_run_passes_a_settings_file_that_is_not_the_real_one(monkeypatch):
+    """Without -SettingsPath a relay-mode run reads the real WSL ~/.voicemode/voicemode.env."""
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append(argv) or
+                        subprocess.CompletedProcess(argv, 0, "C:\\x", ""))
+    _ps("-Port", "9", "-SendAction", "short_press")
+    argv = calls[-1]
+    assert "-SettingsPath" in argv and argv[argv.index("-SettingsPath") + 1], argv   # "" would read the real one
+    _ps("-SettingsPath", "C:\\given.env")
+    assert calls[-1].count("-SettingsPath") == 1 and "C:\\given.env" in calls[-1], calls[-1]
 
 
 @needs_powershell
