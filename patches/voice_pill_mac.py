@@ -291,14 +291,16 @@ def display_index(point, frames):
 
 def choose_area(screens, state, dock_display, pos):
     """(area, primary height) for the window. screens: [(frame, visible)], Cocoa, primary
-    first. The Orb uses the display it was docked on, or the one under its position; the
-    classic pill stays on the primary display, as before."""
+    first. The Orb uses the display it was docked on, or the one under its centre (its
+    top-left corner on a display's top edge is outside that display's frame in Cocoa, Talos
+    #2219 r3); the classic pill stays on the primary display, as before."""
     primary_h = screens[0][0][3]
     i = None
     if state.mode == "orb-docked" and dock_display:
         i = display_index(dock_display, [s[0] for s in screens])
     elif state.mode in ORB_MODES and pos:
-        i = display_index((pos[0], primary_h - pos[1]), [s[0] for s in screens])
+        centre = (pos[0] + ORB_ROW / 2, primary_h - pos[1] - ORB_ROW / 2)
+        i = display_index(centre, [s[0] for s in screens])
     frame, visible = screens[i or 0]
     return top_left_area(frame, visible, primary_h=primary_h)
 
