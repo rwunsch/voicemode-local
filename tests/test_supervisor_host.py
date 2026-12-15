@@ -1071,3 +1071,69 @@ def test_a_posix_restart_goes_through_detach_and_a_failure_is_a_restart_failure(
     assert state["tts"]["log"] == asked[0][2]      # still the one of the process it records
     assert "boom" in results[0].detail
     assert results[0].data["detach"] == {"code": "detach_failed", "detail": "the middle process exited with 1: boom"}
+
+
+# ----- leases for some services only (dictation standalone, Task 4) ------------------------------
+
+
+def test_lease_wants_reads_each_live_leases_services(tmp_path):
+    from vml_supervisor.state import lease_wants
+    profile = make_profile(tmp_path / "voice")
+    clients = profile.run_dir / "clients"
+    clients.mkdir(parents=True)
+    (clients / "21").write_text(json.dumps({"runtime": "r", "services": ["stt"]}))
+    (clients / "11").write_text(json.dumps({"runtime": "r"}))
+    (clients / "12").write_text("not json")
+    assert lease_wants(profile, []) == (set(), False)
+    assert lease_wants(profile, [21]) == ({"stt"}, False)
+    assert lease_wants(profile, [21, 11]) == ({"tts", "stt"}, True)
+    assert lease_wants(profile, [12]) == ({"tts", "stt"}, True)     # unreadable: a voice connector
+    assert lease_wants(profile, [99]) == ({"tts", "stt"}, True)     # no record (launch writes it late)
+
+
+def test_the_host_starts_what_the_leases_ask_for_and_helpers_only_for_a_voice_connector(tmp_path, monkeypatch):
+    """A dictation lease alone: STT only and no trigger or listener (they would hold the mic with
+    no voice). A voice connector joining: TTS and the helpers too. The voice connector gone: its
+    helpers stop; TTS keeps running until the last lease goes."""
+    world = _host_world(tmp_path, monkeypatch)
+    clients = world.root / "run" / "clients"
+    clients.mkdir()
+    (clients / "21").write_text(json.dumps({"runtime": "r", "services": ["stt"]}))
+    (clients / "11").write_text(json.dumps({"runtime": "r"}))
+    leases = iter([[21], [21, 11], [21], []])
+    monkeypatch.setattr(host, "live_leases", lambda profile: next(leases))
+    kinds = []
+    real_start = host.start_missing_services
+
+    def start_missing(profile, *args, **kwargs):
+        kinds.append(sorted(profile.services))
+        return real_start(profile, *args, **kwargs)
+    monkeypatch.setattr(host, "start_missing_services", start_missing)
+    stopped = []
+    monkeypatch.setattr(host, "stop_helper", lambda profile, kind, hooks=None: stopped.append(kind) or
+                        Result("helper_stopped", kind, {"helper": kind, "results": []}))
+    (world.root / "run/host.pid").write_text("99")
+    assert host.host_main(world.file) == 0
+    assert kinds == [["stt"], ["tts"]]
+    started = [c for c in world.calls if isinstance(c, tuple)]
+    assert started == [("barge", None), ("ptt", None)]                 # only while 11 was there
+    assert world.calls.index(("barge", None)) > world.calls.index("services")
+    assert stopped.count("barge") >= 1 and stopped.count("ptt") >= 1  # after 11 left
+    assert world.calls[-1] == "stopped"
+
+
+def test_the_helper_start_check_needs_a_voice_connector_not_any_lease(tmp_path, monkeypatch):
+    world = _host_world(tmp_path, monkeypatch, helpers={"ptt": HelperSpec(["p"], "p", "p.log", (), False)})
+    clients = world.root / "run" / "clients"
+    clients.mkdir()
+    (clients / "21").write_text(json.dumps({"runtime": "r", "services": ["stt"]}))
+    _leases(monkeypatch, 1)
+    checks = []
+    monkeypatch.setattr(host, "start_helper", lambda profile, kind, mode, hooks=None, only_if=None:
+                        checks.append(only_if) or Result("helper_started", "", {"helper": kind, "results": []}))
+    host.host_main(world.file)
+    assert len(checks) == 1
+    monkeypatch.setattr(host, "live_leases", lambda profile: [21])
+    assert checks[0]() is False
+    monkeypatch.setattr(host, "live_leases", lambda profile: [21, 11])
+    assert checks[0]() is True

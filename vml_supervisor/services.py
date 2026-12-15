@@ -10,7 +10,8 @@ services' Job Object, and the command and runtime kept in each record.
 Nothing here raises for an expected failure; each one is a Result in the returned list.
 
 Result codes
-- from ensure_services: validate()'s findings (a BLOCKING one returns at once, nothing started),
+- from ensure_services: unknown_service (a kind the profile does not have; none left: nothing is
+  leased), validate()'s findings (a BLOCKING one returns at once, nothing started),
   service_lock_failed (nothing is done), stop_marker_remove_failed,
   hook_failed, hook_bad_return (a hook; its default was used),
   psutil_missing (Windows), runtime_not_current (resolve_runtime said so; services still start),
@@ -46,6 +47,7 @@ Result codes
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import subprocess
@@ -536,9 +538,17 @@ def ensure_host(profile: HostProfile, hooks: Hooks, results: list) -> bool:
 
 
 def ensure_services(profile: HostProfile, connector_pid: int, hooks: Hooks | None = None,
-                    resolved: tuple[str, bool] | None = None) -> tuple[dict[str, int], list[Result]]:
+                    resolved: tuple[str, bool] | None = None,
+                    kinds=None) -> tuple[dict[str, int], list[Result]]:
     """Register this connector's lease and make sure the profile's services run; wait until they
     answer. Returns the ports of the services that are ready and ours, and every problem met.
+
+    kinds: the services this connector needs (the dictation helper: ("stt",)); None is all of the
+    profile's. The lease records them ({"services": [...]}), so the Windows host starts only what
+    the live leases ask for and runs the helpers only for a connector with no such list
+    (state.lease_wants). The profile stays whole: it is what a host started here runs, and a
+    voice connector joining later needs its TTS. A kind the profile does not have is
+    unknown_service; with none left nothing is leased.
 
     resolved is (runtime, current) from a caller that has already validated the profile and asked
     resolve_runtime (host.ensure); without it this validates (a BLOCKING finding refuses the start)
@@ -548,6 +558,13 @@ def ensure_services(profile: HostProfile, connector_pid: int, hooks: Hooks | Non
     starts them, with a watchdog, through procs.detach: a new session alone does not outlive the
     chat, because the app kills a deleted chat's processes by ancestry (FELIX-MAC, 2026-11-13)."""
     results: list[Result] = []
+    wanted = tuple(profile.services) if kinds is None else tuple(dict.fromkeys(kinds))
+    for kind in wanted:
+        if kind not in profile.services:
+            results.append(Result("unknown_service", f"{kind}: the profile has no such service", {"service": kind}))
+    wanted = tuple(kind for kind in wanted if kind in profile.services)
+    if not wanted:
+        return {}, results
     if hooks is None:
         hooks, loaded = load_hooks(profile)
         results.extend(loaded)
@@ -574,7 +591,10 @@ def ensure_services(profile: HostProfile, connector_pid: int, hooks: Hooks | Non
             return {}, results
         # Register first, so the host or the watchdog never sees no connector while this one starts.
         try:
-            write_lease(profile, connector_pid, {"runtime": runtime})
+            lease = {"runtime": runtime}
+            if kinds is not None:
+                lease["services"] = list(wanted)
+            write_lease(profile, connector_pid, lease)
         except OSError as error:
             results.append(Result("lease_write_failed", f"{connector_pid}: {error}", {"pid": connector_pid}))
             return {}, results
@@ -597,6 +617,7 @@ def ensure_services(profile: HostProfile, connector_pid: int, hooks: Hooks | Non
                 pass  # start_missing_services records it
             _start_watchdog(profile, Path(profile.working_dir), results)
             state = read_state(profile, results)
-            failed = start_missing_services(profile, hooks, runtime, state, started, results)
-    ready, waited = wait_until_ready(profile, started, kinds=[k for k in profile.services if k not in failed])
+            only = dataclasses.replace(profile, services={kind: profile.services[kind] for kind in wanted})
+            failed = start_missing_services(only, hooks, runtime, state, started, results)
+    ready, waited = wait_until_ready(profile, started, kinds=[k for k in wanted if k not in failed])
     return ready, results + waited

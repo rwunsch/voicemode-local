@@ -897,3 +897,69 @@ def test_piper_readiness_is_its_health_answer(monkeypatch, answer, ok):
     assert check_service("piper", 7) is ok
     assert asked == ["http://127.0.0.1:7/health"]
     assert valid_response("kokoro", {"status": "ok"}) is False   # Kokoro's shape is still its own
+
+
+# ----- a lease for some services only (dictation standalone, Task 4) ------------------------------
+
+
+def _lease(profile, pid):
+    return json.loads((profile.run_dir / "clients" / str(pid)).read_text())
+
+
+def test_a_lease_for_stt_only_starts_stt_only_and_says_so_in_the_lease(world):
+    profile = world.profile
+    chosen, results = ensure_services(profile, world.connector.pid, kinds=("stt",))
+    assert results == [] and chosen == {"stt": world.ports["stt"][0]}
+    assert set(read_state(profile)) == {"stt"}
+    assert _lease(profile, world.connector.pid)["services"] == ["stt"]
+    assert release(profile, world.connector.pid) == []
+    assert read_state(profile) == {}
+
+
+def test_an_unknown_service_is_a_result_and_nothing_is_leased(world):
+    chosen, results = ensure_services(world.profile, world.connector.pid, kinds=("nope",))
+    assert chosen == {} and codes(results) == ["unknown_service"]
+    assert not (world.profile.run_dir / "clients" / str(world.connector.pid)).exists()
+
+
+def test_a_voice_connector_after_a_dictation_lease_gets_tts_too(world):
+    profile = world.profile
+    dictating = sleeper("voice.py", "launch", "dictation")
+    world.started.append(dictating.pid)
+    ensure_services(profile, dictating.pid, kinds=("stt",))
+    chosen, results = ensure_services(profile, world.connector.pid)
+    assert results == [] and set(chosen) == {"tts", "stt"}
+    assert "services" not in _lease(profile, world.connector.pid)
+
+
+def test_releasing_the_dictation_lease_leaves_the_voice_connectors_lease_and_services(world):
+    """The helper's own lease only: a voice connector on the same install keeps its services."""
+    profile = world.profile
+    ensure_services(profile, world.connector.pid)
+    state = read_state(profile)
+    dictating = sleeper("voice.py", "launch", "dictation")
+    world.started.append(dictating.pid)
+    chosen, results = ensure_services(profile, dictating.pid, kinds=("stt",))
+    assert results == [] and chosen == {"stt": state["stt"]["port"]}   # the running one, no second
+    assert read_state(profile) == state
+    assert release(profile, dictating.pid) == []
+    assert all(alive(entry["pid"]) for entry in state.values())
+    assert (profile.run_dir / "clients" / str(world.connector.pid)).exists()
+    assert not (profile.run_dir / "clients" / str(dictating.pid)).exists()
+    release(profile, world.connector.pid)
+    assert all(wait_dead(entry["pid"]) for entry in state.values())
+
+
+def test_a_crashed_dictation_lease_is_reaped_and_does_not_hold_the_services(world):
+    """A helper that dies without releasing: its lease is dead at the next look (its pid no longer
+    runs a lease marker), so the services stop with the last live connector."""
+    profile = world.profile
+    dictating = sleeper("voice.py", "launch", "dictation")
+    ensure_services(profile, dictating.pid, kinds=("stt",))
+    state = read_state(profile)
+    dictating.kill()
+    dictating.wait()
+    assert services.live_leases(profile) == []
+    assert not (profile.run_dir / "clients" / str(dictating.pid)).exists()
+    release(profile, dictating.pid)
+    assert all(wait_dead(entry["pid"]) for entry in state.values())

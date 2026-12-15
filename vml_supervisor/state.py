@@ -124,6 +124,24 @@ def live_leases(profile: HostProfile, command_of=process_command) -> list[int]:
     return alive
 
 
+def lease_wants(profile: HostProfile, pids) -> tuple[set[str], bool]:
+    """(services, helpers) the live leases `pids` ask for. A lease whose record names "services"
+    (a list: the dictation helper's ["stt"]) asks for those only and for no helper; any other
+    lease, also one with no record or an unreadable one, is a voice connector: every service of
+    the profile and its helpers."""
+    wanted: set[str] = set()
+    helpers = False
+    for pid in pids:
+        record, _ = read_json(Path(profile.run_dir) / "clients" / str(pid), {})
+        kinds = record.get("services") if isinstance(record, dict) else None
+        if isinstance(kinds, list) and all(isinstance(kind, str) for kind in kinds):
+            wanted.update(kind for kind in kinds if kind in profile.services)
+        else:
+            wanted.update(profile.services)
+            helpers = True
+    return wanted, helpers
+
+
 def read_state(profile: HostProfile, results: list) -> dict:
     """run_dir/state.json, read under the caller's lock; a corrupt or non-object file is a Result in
     `results` and read as empty. A missing file is empty."""

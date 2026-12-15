@@ -79,7 +79,7 @@ from .profile import HostProfile, blocking, load_profile
 from .result import Result
 from .services import (HOST_PID, HOST_STARTS, STOPPED, ensure_services, service_environment, start_missing_services,
                        stop_recorded)
-from .state import atomic_json, live_leases, read_json, read_state, service_lock, write_state
+from .state import atomic_json, lease_wants, live_leases, read_json, read_state, service_lock, write_state
 from .winjob import SpawnError, services_job, spawn
 
 HOST_PROFILE = "host-profile.json"   # in run_dir: the profile the host reads
@@ -267,7 +267,8 @@ def _helper_record(result: Result) -> dict:
             "results": [{"code": r.code, "detail": r.detail} for r in secondary or [] if isinstance(r, Result)]}
 
 
-def _host_services(profile: HostProfile, hooks: Hooks, watch: WatchState, results: list) -> None:
+def _host_services(profile: HostProfile, hooks: Hooks, watch: WatchState, results: list,
+                   needed=None) -> None:
     """The host's look at its services, under the lock: restart the dead ones on their ports, and
     start those with no record (or whose port was taken, on another port).
 
@@ -275,13 +276,15 @@ def _host_services(profile: HostProfile, hooks: Hooks, watch: WatchState, result
     restart_limit_reached, said once), each failure is said once until a start succeeds, and the
     failure is recorded in state.json ({"failed": code, "detail", "data"}), so a connector
     waiting in wait_until_ready hears it at once. A note behind a start (breakaway_refused) goes
-    into the service's record ("notes"), so the connector hears that too."""
+    into the service's record ("notes"), so the connector hears that too. needed: the services
+    the live leases ask for (state.lease_wants); one no lease asks for is not started (None: all)."""
     state = read_state(profile, results)
     taken = restart_dead_services(profile, hooks, state, watch, time.monotonic(), results)
     moved = {kind: state.pop(kind)["port"] for kind in taken}
     wanted = {kind: spec for kind, spec in profile.services.items()
               if kind in taken or not _recorded(state.get(kind))}
-    wanted = {kind: spec for kind, spec in wanted.items() if not owned(state.get(kind))}
+    wanted = {kind: spec for kind, spec in wanted.items() if not owned(state.get(kind))
+              and (needed is None or kind in needed)}
     count, window = profile.restart_limit
     now = time.monotonic()
     for kind in list(wanted):
@@ -343,11 +346,14 @@ def _note(kind: str, record: dict, records: dict, results: list) -> None:
     records[kind] = record
 
 
-def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records: dict, results: list) -> None:
+def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records: dict, results: list,
+                  wanted: bool = True) -> None:
     """Outside the lock (start_helper takes it): bring each helper of this platform to the mode
     read_mode gives now. One running in that mode is left alone; "off" stops it. When read_mode
     fails, the helper is left as it is (running or not) and the failure is said once. A helper that stopped is
-    started again at most restart_limit[0] times in restart_limit[1] s."""
+    started again at most restart_limit[0] times in restart_limit[1] s. wanted False (no live
+    lease is a voice connector, only the dictation helper's: state.lease_wants): every helper is
+    off, as with "off"; the trigger and the listener would hold the mic with no voice."""
     state, _ = read_json(Path(profile.run_dir) / "state.json", {})
     state = state if isinstance(state, dict) else {}
     count, window = profile.restart_limit
@@ -358,7 +364,9 @@ def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records
         entry = state.get(kind)
         running = owned(entry)
         mode = None
-        if spec.needs_mode:
+        if not wanted:
+            mode = "off"
+        elif spec.needs_mode:
             problems: list[Result] = []
             mode = read_mode(profile, kind, hooks, problems)
             if problems:
@@ -392,7 +400,8 @@ def _host_helpers(profile: HostProfile, hooks: Hooks, watch: WatchState, records
         watch.said.discard((key, "limit"))
         # Checked under start_helper's lock: the last connector may have released since this look began.
         _note(kind, _helper_record(start_helper(profile, kind, mode, hooks,
-                                                only_if=lambda: bool(live_leases(profile)))), records, results)
+                                                only_if=lambda: lease_wants(profile, live_leases(profile))[1])),
+              records, results)
 
 
 def host_main(profile_file: Path) -> int:
@@ -432,9 +441,11 @@ def host_main(profile_file: Path) -> int:
     try:
         while True:
             results: list[Result] = []
+            helpers_wanted = False
             try:
                 with service_lock(run_dir):
-                    if live_leases(profile):
+                    leases = live_leases(profile)
+                    if leases:
                         seen = True
                     elif seen or time.monotonic() - began > profile.host_start_grace:
                         results.extend(stop_recorded(profile, read_state(profile, results)))
@@ -446,10 +457,14 @@ def host_main(profile_file: Path) -> int:
                                               f"no connector came in {profile.host_start_grace:g} s"))
                         log_results(profile, hooks, results)
                         return 0
-                    _host_services(profile, hooks, watch, results)
+                    # No lease yet (the grace): as before, everything, and start_helper's own
+                    # check keeps the helpers from starting.
+                    needed, helpers_wanted = lease_wants(profile, leases) if leases else (None, True)
+                    _host_services(profile, hooks, watch, results, needed)
             except OSError as error:
                 results.append(Result("watch_lock_failed", f"{run_dir}: {error}"))
-            _host_helpers(profile, hooks, watch, records, results)
+                helpers_wanted = True   # unknown: as before, the helpers follow their modes
+            _host_helpers(profile, hooks, watch, records, results, helpers_wanted)
             if records != written:
                 try:
                     atomic_json(run_dir / HELPERS_FILE, records)
