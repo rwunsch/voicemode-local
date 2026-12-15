@@ -27,9 +27,19 @@ runs. On the owner's laptop voice is in WSL and dictation is native Windows, sid
   that is the WSL `~/.voicemode` state, read from Windows over
   `\\wsl.localhost\<distro>\home\<user>\.voicemode`. So it still does not type while voice
   listens or the mic is muted or paused. With no voice state reachable, dictation simply works.
+- **R-PASTE Paste, not typing (2026-12-15, after the owner's check on Windows).** Typing with
+  `SendInput` KEYEVENTF_UNICODE garbles text in the Windows 11 Notepad (11.2609.11.0) unless each
+  character is paced: no gap garbled, one call for all delivered nothing, 10 ms garbled, 20 ms
+  lost one letter, 30 ms and 50 ms clean (n=1 per row). The owner: "pasting works better and
+  faster". The words are pasted by default (`VOICEMODE_DICTATE_INSERT=paste`): the clipboard is
+  saved, the words put on it with the formats that keep them out of clipboard history and the
+  cloud clipboard, Ctrl+V pressed, the old clipboard put back 0.3 s later unless something new was
+  copied. Typing stays as `VOICEMODE_DICTATE_INSERT=type`, paced at 40 ms per character. This
+  replaces the anti-goal "No clipboard" for the insert step only.
 
 ## Goals
-- Hold the shortcut, speak, let go: the words are typed at the cursor. No voice host needed.
+- Hold the shortcut, speak, let go: the words are written (pasted, R-PASTE) at the cursor. No
+  voice host needed.
 - Starts at sign-in once switched on. `dictate off` stops it and removes the sign-in entry.
 - Windows first, then Mac, with the same turn logic and the same messages.
 - The owner's split setup works: native Windows dictation, WSL voice, WSL speech server.
@@ -43,7 +53,9 @@ runs. On the owner's laptop voice is in WSL and dictation is native Windows, sid
 
 ## Anti-goals (unchanged from 2026-12-03)
 - No audio or words on disk, in logs or on command lines. No cloud speech.
-- No clipboard. No keyboard hook for dictation: only the registered shortcut is delivered.
+- No clipboard, except the insert step (R-PASTE above: the words for about 0.3 s, kept out of
+  history and the cloud clipboard, the old clipboard put back). No keyboard hook for dictation:
+  only the registered shortcut is delivered.
 - Never takes the focus. Default off.
 
 ## What already exists (checked 2026-12-15, reading the code at 120b188)

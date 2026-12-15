@@ -15,7 +15,7 @@
 ## Global Constraints
 
 - No audio or words on disk, in logs or in command lines. Logs: times, lengths, result codes, error type names.
-- No clipboard. No keyboard hook for dictation. The box never takes the focus. Default off.
+- No clipboard (except the insert step: ruling R-PASTE below). No keyboard hook for dictation. The box never takes the focus. Default off.
 - Speech server: loopback addresses only, proxies off. Never OpenAI or any remote server.
 - Dictation never runs through the WSL bridge. Voice and the conch queue are not changed, except the listening heartbeat file (Task 1).
 - Files of the voice home are only read, never written, renamed or deleted, by the helper.
@@ -29,6 +29,12 @@
   (one reader, `voice_pill_state.dictation_switched_on`): `dictate run`, `dictate status`,
   `status` and the control channel ignore the environment. Reason: the sign-in entry never sees a
   connector's or FELIX's environment, so an environment value can only mislead.
+- Ruling R-PASTE (Robert, 2026-12-15, after his real check: SendInput typing garbles text in the
+  Windows 11 Notepad unless paced at 30 ms or more): dictation pastes by default
+  (`VOICEMODE_DICTATE_INSERT=paste`; `type` stays, paced at 40 ms per character). This replaces
+  "No clipboard" for the insert step only: the words go on the clipboard with the three formats
+  that keep them out of clipboard history and the cloud clipboard, Ctrl+V is pressed, and the
+  saved clipboard is put back after 0.3 s unless something new was copied. Task 8b.
 
 ## Review Focus
 

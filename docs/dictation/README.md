@@ -1,6 +1,6 @@
-# Dictation: hold a shortcut, speak, the words are typed
+# Dictation: hold a shortcut, speak, the words are written
 
-> **TL;DR:** Hold Ctrl+Alt+Space, speak, let go. The words are typed where the cursor is, in any
+> **TL;DR:** Hold Ctrl+Alt+Space, speak, let go. The words are pasted where the cursor is, in any
 > app. Windows only for now. It runs on its own from sign-in, with or without voice. Speech
 > recognition is local. Off by default: `voicemode_native.py dictate on`. Nothing is stored.
 
@@ -8,7 +8,7 @@
 |--------------|-------|
 | Status       | In Progress: built and tested by the Linux suites; nothing of the standalone work has run on real Windows yet. Real check by Robert pending |
 | Created      | 2026-12-15 |
-| Last Updated | 2026-12-15 (dictation standalone, Task 8) |
+| Last Updated | 2026-12-15 (dictation standalone, Task 8b: paste by default) |
 | Project      | voicemode-local, branch feat/dictation (not merged, not in any release) |
 
 Design: `docs/superpowers/specs/2026-12-03-dictation-design.md`, then
@@ -29,11 +29,25 @@ open. On Robert's laptop voice runs in WSL and dictation runs natively on Window
 1. Hold the dictation shortcut. A box at the bottom of the screen says "Listening", with the
    words so far.
 2. Speak.
-3. Let go. The box says "Writing". The words are typed at the cursor, with one space after them.
-   The box goes away.
+3. Let go. The box says "Writing". The words are pasted at the cursor, with one space after
+   them. The box goes away.
 
-The words are typed one character at a time (Windows `SendInput`, Unicode). No clipboard is used,
-so any keyboard layout and any character work.
+**Paste, not typing (ruling R-PASTE, Robert, 2026-12-15).** Typing with `SendInput` (Unicode)
+garbles text in the Windows 11 Notepad unless each character is paced. Robert's check on his
+laptop (Notepad 11.2609.11.0, n=1 per row): no gap garbled; all in one call, nothing arrived;
+10 ms garbled; 20 ms lost one letter; 30 ms and 50 ms clean. So the words are pasted:
+1. The helper saves what the clipboard holds, puts the words on it as Unicode text, with the
+   three formats that keep them out of clipboard history (Win+V) and off the cloud clipboard
+   (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory` = 0,
+   `CanUploadToCloudClipboard` = 0; Microsoft Learn, "Clipboard Formats").
+2. It presses Ctrl+V (one `SendInput` call: Ctrl down, V down, V up, Ctrl up).
+3. 0.3 s later it puts the saved clipboard back, also kept out of history, unless something new
+   was copied meanwhile (`GetClipboardSequenceNumber` changed): that is left alone. An empty
+   clipboard comes back empty.
+
+`VOICEMODE_DICTATE_INSERT=type` types instead, one character at a time with 40 ms after each
+(about 25 characters a second). A stop during typing stops it. Any keyboard layout and any
+character work either way.
 
 **It runs on its own.** The dictation helper is its own process (`pythonw.exe -m
 voice_mode.dictation`). The voice host no longer starts or stops it. It needs no voice chat, no
@@ -44,7 +58,8 @@ and exits at once.
 - `patches/dictation.py`: the turn, the speech server choice, the native fallback and the helper
   process.
 - `patches/dictation_core.py`: the rules (60 s, 0.8 s, loudness, the text to type).
-- `patches/dictation_windows.py`: the shortcut (`RegisterHotKey`, no keyboard hook) and the typing.
+- `patches/dictation_windows.py`: the shortcut (`RegisterHotKey`, no keyboard hook), the paste
+  and the typing.
 - `patches/dictation_box_windows.py`: the helper's own box (a plain Win32 window).
 - `patches/dictation_voice_home.py`: the voice state of another voice home (WSL), read only.
 - `patches/dictation_client.py`: reads the helper's status (owner-only pipe or socket).
@@ -205,7 +220,7 @@ behind `VOICEMODE_PILL_DICTATION`, off by default.
 | No microphone | The microphone did not open (it gets 3 s), or it stopped sending audio for 1 s during the turn (unplugged). The next press tries again |
 | Speech recognition did not answer | The speech server failed or took more than 60 s; the native one was still starting after 20 s; or no listed server answers and there is no native one |
 | No local speech recognition | The native one could not start; or no speech server is listed at all, no voice home is set and there is no native one |
-| Not written | Windows refused the typing |
+| Not written | Windows refused the paste or the typing, or another program held the clipboard for 0.2 s (10 tries) |
 
 ## Configuration
 
@@ -218,6 +233,7 @@ counts only in `voicemode.env`.
 |---|---|---|
 | `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`). Read from `voicemode.env` only; the environment is ignored |
 | `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space` | The dictation shortcut |
+| `VOICEMODE_DICTATE_INSERT` | `paste` | `paste`: through the clipboard, put back after (see above). `type`: typed, 40 ms per character. Anything else is `paste`, and `dictate status` says why |
 | `VOICEMODE_DICTATE_VOICE_HOME` | unset | The voice's base folder (the one holding `pill\`), for example `\\wsl.localhost\<distro>\home\<you>\.voicemode`. Filled once by `dictate on`. Unset: the local voice state only |
 | `VOICEMODE_DICTATE_STT_URLS` | unset | Speech servers for dictation only, comma separated, loopback only. Set: replaces the `VOICEMODE_STT_BASE_URLS` lists |
 | `VOICEMODE_STT_BASE_URLS` | as voice | Its loopback entries are candidates, local first, then the voice home's |
@@ -263,10 +279,15 @@ A changed shortcut or setting takes effect when the helper starts again: `dictat
 
 Nothing. No audio and no words go to disk, to logs or to command lines.
 - The audio stays in memory. It goes to the local speech server as a WAV built in memory.
-- The words go only to the typing and to the helper's own box, in memory.
+- The words go to the helper's own box, in memory, and to the clipboard for about 0.3 s while
+  they are pasted (kept out of clipboard history and the cloud clipboard), then the old clipboard
+  comes back. With `VOICEMODE_DICTATE_INSERT=type` they never touch the clipboard.
 - The helper's log is `<root>\run\dictation.log` (root as in `docs/windows-native/README.md`). One
-  line per turn: result code, times, lengths and counts. Errors are logged by their type name
-  only. The box logs "dictation box: shown" or "hidden", never words.
+  line per turn: result code, times, lengths and counts, and how the words went in
+  (`insert=paste|type`, `restored=yes|changed|busy|failed`, `lost_formats=<n>`). Errors are logged
+  by their type name only. Nothing of the clipboard's contents is logged. When the helper ends,
+  `dictate run` adds one line with its exit code; an error that escapes the helper is logged by
+  its type name ("dictation: crashed <type>") and the helper exits 1. The box logs "dictation box: shown" or "hidden", never words.
 - The command lines (`dictate run`, the helper, `serve --stt-only`) hold no setting values and no
   words.
 - The WSL heartbeat file holds only `until`.
@@ -283,8 +304,20 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   tested on Linux only, with fakes for the Windows parts. The box was drawn once on this laptop
   by a throwaway script for screenshots (96 DPI, one monitor, the focus unchanged, n=6). The
   Windows-only tests run in the Windows transport runner, not yet run for this work.
-- **Administrator apps.** Windows does not let a normal program type into an app run as
-  administrator. Nothing is typed there. "Not written" may show, or nothing at all.
+- **Administrator apps.** Windows does not let a normal program paste or type into an app run as
+  administrator. Nothing is written there. "Not written" may show, or nothing at all. The
+  clipboard is put back either way.
+- **The clipboard while pasting.** What cannot be saved is lost when the clipboard is put back:
+  GDI handles (`CF_BITMAP`, metafiles, palettes; Windows also offers a bitmap as `CF_DIB`, which
+  is saved, so a copied picture survives), programs' private handle formats, and data whose
+  program does not hand it over. The count is in the log (`lost_formats`). Data a program renders
+  only when asked (delayed rendering) is asked for at the paste; a hung program can slow that.
+  Something copied in the 0.3 s between the paste and the restore wins; the old clipboard is
+  then not put back. An app that reads the clipboard later than 0.3 s after Ctrl+V would paste
+  the old clipboard: not seen yet, 0.3 s is the spike's value (n=1).
+- **Clipboard owner.** The helper has no window, so the clipboard is opened with no owner.
+  Microsoft's `OpenClipboard` page says `SetClipboardData` then fails; Robert's spike with no owner
+  worked (n=1), and a failure is "Not written", not lost text. The Windows clipboard test checks it.
 - **A stale WSL `paused.json`** (the WSL pill crashed while paused) blocks Windows dictation with
   "Microphone is paused" until WSL clears it (unpause in the WSL pill, or start it again). The
   helper must not delete it (a WSL process is never visible from Windows).
@@ -308,8 +341,8 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   says it still answers and does not stop it.
 - **The pill and the helper's box at once:** only with `VOICEMODE_PILL_DICTATION=true` and native
   voice on Windows; then both show the words.
-- **60 seconds** is the longest dictation. Then recording stops, and the words are typed when you
-  let go.
+- **60 seconds** is the longest dictation. Then recording stops, and the words are written when
+  you let go.
 - **Shorter than 0.8 s, or too quiet** (peak below 600 of 32767): "Nothing heard".
 - **Characters.** Control characters are dropped and line breaks become spaces. Format
   characters that carry meaning are typed: ZWJ, ZWNJ, LRM/RLM, the soft hyphen, emoji tag
@@ -326,6 +359,9 @@ Dictation was never released: none of this is in v1.4.4 or earlier (checked 2026
 the earlier branch state (the 2026-12-03 plan, helper started by the voice host).
 
 **Dictation standalone (2026-12-15):**
+- behaviour change: dictation pastes the words (clipboard, restored afterwards, kept out of
+  clipboard history and cloud clipboard) instead of typing them; old behaviour via
+  VOICEMODE_DICTATE_INSERT=type (now paced at 40 ms per character).
 - behaviour change: the voice host no longer starts or stops the dictation helper;
   `VOICEMODE_DICTATE=on` in a voice connector's environment or `voicemode.env` starts nothing.
   `dictate on` writes a sign-in entry and starts the helper on its own, with or without voice.
@@ -393,7 +429,8 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
 
 - Linux suite and `node --test tests/*.test.mjs` in the worktree (numbers in the task reports).
 - Windows transport runner (`tests/run_windows_transport_tests.sh`): the box, the endpoint, the
-  native serve. Not yet run for the standalone work.
+  native serve, the real clipboard round trip (`tests/test_dictation_clipboard_windows.py`, no
+  key sent). Not yet run for the standalone work.
 - Real check on Windows by Robert: the script at the end of
   `.superpowers/sdd/2026-12-15-dictation-standalone/task-8-report.md`.
 

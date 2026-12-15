@@ -124,8 +124,13 @@ When the user says voice mode ends the turn too late or too early, or background
 
 ## Dictation (Windows, branch feat/dictation)
 
-Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are typed at the
+Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are pasted at the
 cursor in any app, through a local speech server. Windows only. Off by default.
+**Paste (ruling R-PASTE, 2026-12-15):** `VOICEMODE_DICTATE_INSERT=paste` (default) saves the
+clipboard, puts the words on it kept out of clipboard history and the cloud clipboard, presses
+Ctrl+V, and puts the old clipboard back after 0.3 s unless something new was copied; `type` types
+instead, 40 ms per character (unpaced typing garbled the Windows 11 Notepad). Invalid = paste,
+said in `dictate status`.
 **Standalone (2026-12-15):** the helper runs on its own, with or without voice; the voice host no
 longer starts it, and `VOICEMODE_DICTATE=on` in an environment starts nothing. Switch it with
 `voicemode_native.py dictate on|off|status`: on writes `voicemode-dictation.cmd` to the Startup
