@@ -519,6 +519,29 @@ def test_main_logs_an_uncaught_error_by_its_type_and_exits_1(monkeypatch, tmp_pa
     assert marker not in text
 
 
+def test_main_logs_an_escaping_thread_error_by_its_type_only(monkeypatch, tmp_path):
+    """Review M6: a turn thread's error never reaches pythonw's missing stderr; it is logged by
+    type name (its message could hold words), and the old hook is back after main."""
+    _MainWorld(monkeypatch)
+    marker = "zanzibarquokka"
+    before = threading.excepthook
+
+    def run_with_a_failing_thread(*a, **k):
+        def boom():
+            raise KeyError(marker)
+        t = threading.Thread(target=boom)
+        t.start()
+        t.join(WAIT)
+        return 0
+    monkeypatch.setattr(dictation, "run", run_with_a_failing_thread)
+    log_file = tmp_path / "dictation.log"
+    assert dictation.main(["--log", str(log_file)]) == 0
+    text = log_file.read_text(encoding="utf-8")
+    assert "dictation: thread_crashed KeyError" in text
+    assert marker not in text
+    assert threading.excepthook is before
+
+
 def test_main_says_not_supported_off_windows_also_with_a_log(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(dictation.sys, "platform", "linux")
     log_file = tmp_path / "dictation.log"

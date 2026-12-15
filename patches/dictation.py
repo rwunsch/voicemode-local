@@ -1510,6 +1510,11 @@ def main(argv=None) -> int:
         logger.setLevel(logging.INFO)
     else:
         logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+    previous_hook = threading.excepthook
+
+    def thread_crashed(hook_args):   # review M6: never the message, which could hold words
+        log.error("dictation: thread_crashed %s", getattr(hook_args.exc_type, "__name__", "unknown"))
+    threading.excepthook = thread_crashed
     try:
         keys = platform_keys()
         if keys is None:
@@ -1524,6 +1529,7 @@ def main(argv=None) -> int:
         log.error("dictation: crashed %s", type(exc).__name__)
         return 1
     finally:
+        threading.excepthook = previous_hook
         if handler is not None:
             logger.removeHandler(handler)
             logger.setLevel(level)
