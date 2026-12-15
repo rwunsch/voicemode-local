@@ -291,20 +291,26 @@ function Resolve-TalkKey {
 # The one key test, for the key loop and -ReplayKeys. $IsDown answers for one virtual key.
 # Starting a press: the key, and exactly its modifiers. While held ($Held): the key and its
 # modifiers still down; another modifier pressed meanwhile does not end the hold.
-# The key seen down with another modifier (Ctrl+Alt+Space) blocks it until the key goes
-# up: letting go of Alt first is not a press of Ctrl+Space; a press needs a fresh key-down.
+# The key seen down, not held, with any wrong modifier set (one too many, as Ctrl+Alt+Space,
+# or one missing, as Alt+Space or Space alone) blocks it until the key goes up: letting go of
+# Alt or pressing Ctrl afterwards is not a press of Ctrl+Space; a press needs a fresh key-down.
+# This is the Linux and macOS listeners' rule.
 $script:TalkBlocked = $false
 function Test-TalkKeyDown {
     param([scriptblock]$IsDown, [bool]$Held)
     if (-not (& $IsDown $Talk.Vk)) { $script:TalkBlocked = $false; return $false }
     if ($script:TalkBlocked -and -not $Held) { return $false }
+    $missing = $false
+    $extra = $false
     foreach ($name in $ModifierNames) {
         $has = $false
         foreach ($vk in $ModifierVks[$name]) { if (& $IsDown $vk) { $has = $true; break } }
         $want = $Talk.Mods -contains $name
-        if ($want -and -not $has) { return $false }
-        if ($has -and -not $want -and -not $Held) { $script:TalkBlocked = $true; return $false }
+        if ($want -and -not $has) { $missing = $true }
+        if ($has -and -not $want) { $extra = $true }
     }
+    if ($Held) { return (-not $missing) }   # an extra modifier during a hold does not end it
+    if ($missing -or $extra) { $script:TalkBlocked = $true; return $false }
     return $true
 }
 

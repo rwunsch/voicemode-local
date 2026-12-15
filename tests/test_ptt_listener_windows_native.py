@@ -303,6 +303,11 @@ def _replayed(tmp_path, keys, *extra, env=None):
     # Fix round 1: letting go of the extra modifier first is not a fresh press of Ctrl+Space
     ("0:held:ctrl+alt+space,300:held:ctrl+space,1500:held:", []),
     ("0:held:ctrl+shift+space,300:held:ctrl+space,1500:held:", []),
+    # ... also when a required modifier was missing too: Alt+Space, press Ctrl, let go of Alt
+    ("0:held:alt+space,300:held:ctrl+alt+space,500:held:ctrl+space,1700:held:", []),
+    ("0:held:alt+space,300:held:ctrl+space,1500:held:", []),   # both changed between two polls
+    # ... and Space down before Ctrl (Ctrl missing) is not a press of Ctrl+Space either
+    ("0:held:space,300:held:ctrl+space,1500:held:", []),
     # ... but Space let go and pressed again is one
     ("0:held:ctrl+alt+space,300:held:ctrl+space,400:held:ctrl,500:held:ctrl+space,1700:held:",
      ["hold_start", "hold_release"]),
