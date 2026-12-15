@@ -606,7 +606,13 @@ async def wait_while_paused(until=None, poll: float = 0.25, base=None) -> None:
 
 def mic_mute_state(base=None) -> tuple[bool, int]:
     """Mute only VoiceMode's input. The revision invalidates audio captured across a toggle."""
-    value, status = _read_json_state(_base(base) / "mic-mute.json")
+    return mic_mute_at(_base(base))
+
+
+def mic_mute_at(pill) -> tuple[bool, int]:
+    """mic_mute_state of the pill folder `pill`, read only: no folder is created or changed
+    (a dictation helper reads another OS's voice home with it)."""
+    value, status = _read_json_state(Path(pill) / "mic-mute.json")
     if status == "missing":
         return False, 0
     if status != "ok" or type(value.get("on")) is not bool or type(value.get("revision")) is not int:

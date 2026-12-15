@@ -185,6 +185,7 @@ HOTKEYS_LINES = [
     b'    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},\n',
     b'    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},\n',
     b'    {"copy": "dictation_client.py", "to": "dictation_client.py", "why": "the dictation helper\'s status, read from its owner-only endpoint (dictation.sock) within 0.3 s; for the pill"},\n',
+    b'    {"copy": "dictation_voice_home.py", "to": "dictation_voice_home.py", "why": "dictation\'s voice state from another voice home (VOICEMODE_DICTATE_VOICE_HOME, e.g. the WSL voice seen from Windows), read only, within the 0.3 s press bound; never deletes the other side\'s pause"},\n',
 ]
 # Dictation (2026-12-04): Windows keys and typing, native list only, right after dictation.py.
 WINDOWS_DICTATION_LINES = [
@@ -195,10 +196,10 @@ INTENDED = {
     # patches in the order the manifests apply them
     "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES,
                       "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES,
-                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py"], "edits": ORB_EDITS},
+                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py"], "edits": ORB_EDITS},
     "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES,
                               "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES,
-                              "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_windows.py"], "edits": ORB_EDITS},
+                              "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py", "dictation_windows.py"], "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 

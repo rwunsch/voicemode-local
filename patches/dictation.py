@@ -24,6 +24,10 @@ one falls back to the default and says why in the status message) and runs the s
 until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
 Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
 default ctrl+space; Task 7), which the helper then does not register at all. One helper per install: a second one that finds the endpoint answering exits.
+
+Voice in another home (dictation standalone, Task 2): with VOICEMODE_DICTATE_VOICE_HOME set (the
+WSL voice's base folder, seen from Windows), the voice state and the talk key are also read
+there, read only (dictation_voice_home).
 """
 from __future__ import annotations
 
@@ -47,10 +51,12 @@ import numpy as np
 try:
     from .dictation_core import MAX_S, RATE, Preview, heard, typed
     from . import dictation_client
+    from . import dictation_voice_home
     from .hotkeys import choose, shown, talk_key
 except ImportError:  # loaded on its own (tests, a script): the modules are beside this file
     from dictation_core import MAX_S, RATE, Preview, heard, typed
     import dictation_client
+    import dictation_voice_home
     from hotkeys import choose, shown, talk_key
 
 log = logging.getLogger("voice_mode.dictation")
@@ -497,31 +503,51 @@ def choose_key(text):
     return choose(text, DEFAULT_KEY)
 
 
-def same_as_talk(hk, setting=None) -> str:
+def same_as_talk(hk, setting=None, homes=None) -> str:
     """"" or why dictation must not take hk: push-to-talk (VOICEMODE_PTT_KEY, its default
     Ctrl+Space, on a Mac the old modifier setting) uses the same keys. One press would then
     talk and dictate at once. Not while VOICEMODE_PTT_ENABLED says off (false/0/no/off):
     then no listener takes the talk key. Unset counts as on, since the WSL relay listener
-    runs from the Windows Startup folder whatever that setting says."""
+    runs from the Windows Startup folder whatever that setting says.
+
+    Also VOICEMODE_PTT_KEY in each voice home's voicemode.env (`homes`; default: the
+    VOICEMODE_DICTATE_VOICE_HOME setting), since the WSL relay listener reads it there. Read
+    only, and a home that is missing or slow (dictation_voice_home.HOME_ENV_TIMEOUT_S) adds
+    nothing."""
     read = setting or _st().setting
     if (read(TALK_ENABLED_SETTING, None) or "").strip().strip("\"'").strip().lower() in _OFF_WORDS:
         return ""
-    talk, _problem = talk_key(read(TALK_KEY_SETTING, None), read(TALK_MAC_SETTING, None),
-                              mac=sys.platform == "darwin")
-    if talk != hk:
-        return ""
-    return (f"Dictation and push-to-talk both use {'+'.join(shown(talk))}: "
-            f"set {KEY_SETTING} to other keys")
+    mac = sys.platform == "darwin"
+    talks = [talk_key(read(TALK_KEY_SETTING, None), read(TALK_MAC_SETTING, None), mac=mac)[0]]
+    if homes is None:
+        home = dictation_voice_home.voice_home(read)
+        homes = [home] if home is not None else []
+    for home in homes:
+        word = dictation_voice_home.home_setting(home, TALK_KEY_SETTING)
+        if word and word.strip():
+            talks.append(talk_key(word, None, mac=mac)[0])
+    for talk in talks:
+        if talk == hk:
+            return (f"Dictation and push-to-talk both use {'+'.join(shown(talk))}: "
+                    f"set {KEY_SETTING} to other keys")
+    return ""
 
 
-def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, muted=None):
+def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, muted=None,
+                       homes=None, now=time.time):
     """voice_state() for Dictation (ruling R1): "listening" while the voice server records (its
     control status says listening, or holding: the push-to-talk key is down), "muted" while the
     Pill's microphone is paused (Pause) or muted (Mute mic), else "free". A spoken reply does
     not block (spec).
 
     Bounded: a read that takes longer than `timeout` raises TimeoutError, which Dictation takes
-    as free (ruling R8)."""
+    as free (ruling R8).
+
+    Then each voice home in `homes` (default: the VOICEMODE_DICTATE_VOICE_HOME setting, read
+    once here, not at each press), read only (dictation_voice_home.remote_state): the first
+    that is not free wins. All of it within the one `timeout`: a home still reading then counts
+    as free, and a home whose earlier read is still stuck is not read again (no thread pile-up).
+    A local error or timeout is raised only when no home says listening or muted."""
     if status is None:
         status = lambda: _st()._status(_st().control_socket_path())  # noqa: E731
     if paused is None:
@@ -536,7 +562,13 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
             return "listening"
         return "muted" if paused() or muted() else "free"
 
+    if homes is None:
+        home = dictation_voice_home.voice_home()
+        homes = [home] if home is not None else []
+    readers = [dictation_voice_home.HomeReader(h, now) for h in homes]
+
     def read():
+        deadline = time.monotonic() + timeout
         box, done = {}, threading.Event()
 
         def run_it():
@@ -547,11 +579,25 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
             finally:
                 done.set()
         threading.Thread(target=run_it, name="dictation-voice-state", daemon=True).start()
+        pending = [r.start() for r in readers]
         if not done.wait(timeout):
-            raise TimeoutError("the voice state took too long")
-        if "error" in box:
-            raise box["error"]
-        return box["value"]
+            local = TimeoutError("the voice state took too long")
+        elif "error" in box:
+            local = box["error"]
+        elif box["value"] != "free":
+            return box["value"]
+        else:
+            local = None
+        for p in pending:
+            if p is None:       # an earlier read of this home is still stuck: free
+                continue
+            home_done, home_box = p
+            if home_done.wait(max(0.0, deadline - time.monotonic())) and \
+                    home_box.get("value") in ("listening", "muted"):
+                return home_box["value"]
+        if local is not None:
+            raise local
+        return "free"
     return read
 
 
