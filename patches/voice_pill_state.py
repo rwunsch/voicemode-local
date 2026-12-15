@@ -1290,8 +1290,12 @@ def pill_in_use(base, home, sock, ignore=None):
     return False, f"it was last used {int(minutes)} min ago"
 
 
+# Every file of the pill: an update that changes any of them replaces a running older pill.
+# The ui/pill entries are every page file the manifests copy (the Orb's included: Talos #2219 r2).
 _PILL_FILES = ("voice_pill.py", "voice_pill_state.py", "voice_pill_mac.py", "pill-windows.ps1",
-               "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css")
+               "ui/pill/index.html", "ui/pill/app.js", "ui/pill/model.js", "ui/pill/pill.css",
+               "ui/pill/orb-pill.css", "ui/pill/orb-pill.js", "ui/pill/orb-felix.png",
+               "ui/pill/orb-felix-motion.webp", "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt")
 _CODE = None
 
 

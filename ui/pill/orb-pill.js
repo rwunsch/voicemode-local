@@ -291,7 +291,12 @@
       send({ window: { keyboard: true } });
     });
     $("orbKeyboardClose").addEventListener("click", releaseKeyboard);
-    $("orbPreview").addEventListener("click", function () { $("preview").click(); });
+    // Preview goes through classic's button, which hears classic's list: give it the Orb's
+    // voice first, so Preview right after a pick here hears that voice (Talos #2219 r2).
+    $("orbPreview").addEventListener("click", function () {
+      if (voice.value) $("voice").value = voice.value;
+      $("preview").click();
+    });
     $("orbBarge").addEventListener("change", function () { $("barge").click(); });
     $("orbBeeps").addEventListener("change", function () { $("beeps").click(); });
     $("orbAnotherVoice").addEventListener("click", function () {
@@ -322,6 +327,7 @@
     voice.addEventListener("change", function () {
       if (panel !== "settings" || voice.value === rendered.voice) return;
       rendered.voice = voice.value;
+      $("voice").value = voice.value;   // classic shows it too, and its Preview hears it
       send(M.aimedAt({ cmd: "set_voice", voice: voice.value }, rendered.pid));
     });
     card.addEventListener("keydown", function (e) {

@@ -654,3 +654,21 @@ def test_two_sessions_starting_together_do_not_both_count_as_first(base, others,
     voices = [st.get_override(p, base).get("voice") or st._install_default() for p in (b, c)]
     assert voices[0] != voices[1], voices
     assert sum(bool(st.get_override(p, base)) for p in (b, c)) == 1   # one first, one random
+
+
+def test_a_one_turn_voice_of_another_language_leaves_the_users_pick_in_force(base):
+    """Talos #2219 r2 (declined, pinned here): after a turn that spoke the caller's German voice
+    over the user's English pick (precedence 1: the voice follows the language of the text, for
+    that turn), session_voice still reports the English pick, because the next turn without a
+    voice, or with an English one, speaks exactly that. Without a user pick (a random voice), the
+    chat's own German voice is the session's, so it reports German."""
+    enter(ME, None, base)
+    st.set_override(ME, "am_puck", None, base)              # the user's pick for this chat
+    enter(ME, "p_de_thorsten", base)
+    assert st._read_json(st._session_path(ME, base))["voice"] == "p_de_thorsten"   # spoke German
+    assert st.session_voice(ME, base) == ("am_puck", "English")
+    assert st.effective_voice(ME, None, base) == "am_puck"
+    assert st.effective_voice(ME, "af_sky", base) == "am_puck"
+    st.set_override(ME, "bf_emma", None, base, assigned="random")
+    enter(ME, "p_de_thorsten", base)
+    assert st.session_voice(ME, base) == ("p_de_thorsten", "German")

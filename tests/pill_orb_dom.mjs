@@ -69,6 +69,12 @@ export function page({ now = () => 0 } = {}) {
     sent.push(plain(M.aimedAt({ cmd: "set_language", language: classicLanguage.value }, floorPid)));
   };
   doc.getElementById("preview").setAttribute("aria-busy", "false");
+  // Classic's voice list and Preview as app.js has them: render() fills the list with the
+  // snapshot's voice, and Preview hears whatever the classic list holds (Talos #2219 r2).
+  const classicVoice = doc.getElementById("voice");
+  doc.getElementById("preview").addEventListener("click", () => {
+    if (classicVoice.value) sent.push({ cmd: "preview_voice", voice: classicVoice.value });
+  });
   // The tree the outside-click check walks: the gear menu's items sit inside #orbMenu.
   for (const id of ["orbOpenSettings", "orbDock", "orbTray", "orbKeyboard", "orbQuit"]) {
     doc.getElementById(id).parent = doc.getElementById("orbMenu");
@@ -81,6 +87,7 @@ export function page({ now = () => 0 } = {}) {
   return { doc, M, orbPill, sent, saved, quits, timers, $: (id) => doc.getElementById(id),
     show(s, ui = {}, t = 0) {
       last = s; floorPid = s && s.floor ? s.floor.pid : null;   // app.js render(), before the Orb's
+      classicVoice.value = (s && s.voice) || "";
       orbPill.update(M.viewModel(s, t, t), s, ui, true, true);
     },
     commands: () => sent.filter((m) => m.cmd) };

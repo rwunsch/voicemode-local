@@ -246,7 +246,8 @@ def test_nothing_to_fall_back_to_keeps_todays_result():
 def test_the_fallback_is_tried_once_and_a_second_failure_is_returned():
     call, calls = _speaker(installed=())
     result, notes = _run(call, "af_nobody")
-    assert result[0] is False and [c[1] for c in calls] == ["af_nobody", "af_sky"] and notes == []
+    assert result[0] is False and [c[1] for c in calls] == ["af_nobody", "af_sky"]
+    assert notes == [vf.note_failed("af_nobody", "af_sky")]
 
 
 def test_a_five_tuple_synthesis_result_works_too():
@@ -309,6 +310,8 @@ def _resolution_fallback(voice, configured=("bm_george", "af_sky"), installed=AT
 def test_resolution_fallback_chooses_as_with_fallback(voice, expected):
     with vf.notes_scope() as notes:
         assert _resolution_fallback(voice) == expected
+        assert notes == []                  # not yet spoken
+        vf._confirm_spoken(expected)        # the TTS request with it succeeded
     assert notes == [vf.note(voice, expected)]
 
 
@@ -332,6 +335,7 @@ def test_the_note_is_recorded_once_per_converse_call():
     with vf.notes_scope() as notes:
         for _ in range(3):
             assert _resolution_fallback("dm_martin") == "p_de_thorsten"
+            vf._confirm_spoken("p_de_thorsten")
     assert notes == [vf.note("dm_martin", "p_de_thorsten")]
 
 
@@ -349,4 +353,52 @@ def test_resolution_fallback_asks_local_servers_only(servers):
     with vf.notes_scope() as notes:
         used = vf.resolution_fallback("dm_martin", base_urls=[remote, local], configured=[],
                                       is_local=lambda url: url == local)
+        vf._confirm_spoken(used)
     assert used == "p_de_thorsten" and notes == [vf.note("dm_martin", "p_de_thorsten")]
+
+
+def test_resolution_fallback_keeps_the_requested_voice_when_a_server_lists_it_again():
+    """Talos #2219 r2: the resolver refused dm_martin while its voice list was stale (a listing
+    that failed once), but the live listing has it again. choose() leaves the requested voice
+    out, so the German request was spoken with an English voice. A voice a local server lists
+    is spoken as itself, with no note."""
+    back = [("af_sky", "English"), ("bm_george", "English"), ("dm_martin", "German")]
+    with vf.notes_scope() as notes:
+        assert _resolution_fallback("dm_martin", installed=back) == "dm_martin"
+    assert notes == []
+
+
+def _after_resolution(spoken_ok):
+    """resolution_fallback, then the turn's TTS request with the voice it chose."""
+    async def tts(text, voice, model=None, **kwargs):
+        if spoken_ok:
+            return True, {"ttfa": 0.1}, {"base_url": LOCAL_K, "voice": voice}
+        return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": [
+            _attempt(LOCAL_K, "Error code: 503 - busy", voice)]}
+
+    with vf.notes_scope() as notes:
+        used = _resolution_fallback("dm_martin")
+        before = list(notes)
+        result = asyncio.run(vf.with_fallback(tts, "Hallo", used, None, {}, base_urls=[LOCAL_K],
+                                              configured=[], is_local=_local, installed=lambda: []))
+    return used, before, result, notes
+
+
+def test_the_resolution_note_waits_for_the_speech():
+    """Talos #2219 r2: the note says "spoke with" only once the stand-in voice has spoken."""
+    used, before, result, notes = _after_resolution(spoken_ok=True)
+    assert used == "p_de_thorsten" and before == [] and result[0]
+    assert notes == [vf.note("dm_martin", "p_de_thorsten")]
+
+
+def test_no_spoke_with_note_when_the_speech_failed():
+    used, before, result, notes = _after_resolution(spoken_ok=False)
+    assert used == "p_de_thorsten" and not result[0]
+    assert "spoke with" not in " ".join(notes)
+
+
+def test_a_failed_stand_in_says_it_was_tried():
+    """Talos #2219 r2: the agent must tell "voice missing" from "TTS down"."""
+    used, before, result, notes = _after_resolution(spoken_ok=False)
+    assert notes == ["Voice dm_martin is not installed here; tried p_de_thorsten, which failed."]
+    assert notes == [vf.note_failed("dm_martin", "p_de_thorsten")]
