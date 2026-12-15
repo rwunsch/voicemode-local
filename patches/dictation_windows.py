@@ -288,11 +288,14 @@ class Keyboard:
         fewer events than sent, for example while an administrator window has the focus.
         What was typed before the refusal stays typed."""
         api = self._a
-        for unit in units(text):
-            pair = (INPUT * 2)()
-            for event, flags in zip(pair, (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)):
+        for char in text:
+            codes = units(char)   # two for a surrogate pair: sent in one call, never split
+            events = (INPUT * (2 * len(codes)))()
+            steps = [(unit, flags) for unit in codes
+                     for flags in (KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]
+            for event, (unit, flags) in zip(events, steps):
                 event.type = INPUT_KEYBOARD
                 event.ki.wVk, event.ki.wScan, event.ki.dwFlags = 0, unit, flags
-            if api.send(pair) != len(pair):
+            if api.send(events) != len(events):
                 code = api.last_error()
                 raise OSError(code, f"Windows refused the typing (error {code})")

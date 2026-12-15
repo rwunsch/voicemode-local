@@ -125,14 +125,21 @@ def clean_state():
     dw._reset()
 
 
-def test_type_sends_one_down_up_pair_per_unit_as_unicode():
+def test_type_sends_one_call_per_character_as_unicode():
+    """A character outside the BMP (an emoji) is a surrogate pair: both halves go in one
+    SendInput call, so no other input can land between them."""
     api = FakeApi()
-    dw.Keyboard(api).type("ä😀")
+    dw.Keyboard(api).type("ä😀b")
     assert api.batches == [
         [(1, 0, 0xE4, 0x4), (1, 0, 0xE4, 0x6)],
-        [(1, 0, 0xD83D, 0x4), (1, 0, 0xD83D, 0x6)],
-        [(1, 0, 0xDE00, 0x4), (1, 0, 0xDE00, 0x6)],
+        [(1, 0, 0xD83D, 0x4), (1, 0, 0xD83D, 0x6), (1, 0, 0xDE00, 0x4), (1, 0, 0xDE00, 0x6)],
+        [(1, 0, 0x62, 0x4), (1, 0, 0x62, 0x6)],
     ]
+
+
+def test_a_partly_sent_surrogate_pair_is_a_failure():
+    with pytest.raises(OSError):
+        dw.Keyboard(FakeApi(sent_per_call=2, error=0)).type("😀")
 
 
 def test_a_blocked_send_raises_oserror_with_the_error_code():
