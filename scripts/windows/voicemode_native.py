@@ -1546,8 +1546,6 @@ def switch(root, kind, action):
     name, on = SWITCHES[kind], action in ("on", "auto")
     value = "auto" if action == "auto" else ("true" if on else "false")
     if kind == "dictation":
-        value = "on" if on else "off"   # VOICEMODE_DICTATE=on|off
-    if kind == "dictation":
         # The helper runs on its own (dictation standalone Tasks 6, 7), never under the voice host.
         return dictate_on(root) if on else dictate_off(root)
     if on and kind == "barge":
