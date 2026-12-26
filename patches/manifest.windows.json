@@ -61,6 +61,13 @@
     {"patch": "patch_git_timeout.py", "targets": ["config.py"], "why": "the transcript-saving git call is bounded (5 s, stdin closed): it froze the voice server for 176 s on Windows"},
     {"patch": "patch_env_file_encoding.py", "targets": ["config.py"], "why": "voicemode.env is written as UTF-8 and read in whatever encoding wrote it: a cp1252 template (multiplication sign) crashed every UTF-8-mode voice server at import on Windows"},
     {"patch": "patch_silence_default.py", "targets": ["config.py"], "why": "a pause of 1.2 s ends the turn by default (upstream: 1.0 s); VOICEMODE_SILENCE_THRESHOLD_MS still wins"},
+    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},
+    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},
+    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},
+    {"copy": "dictation_client.py", "to": "dictation_client.py", "why": "the dictation helper's status, read from its owner-only endpoint (dictation.sock) within 0.3 s; for the pill"},
+    {"copy": "dictation_voice_home.py", "to": "dictation_voice_home.py", "why": "dictation's voice state from another voice home (VOICEMODE_DICTATE_VOICE_HOME, e.g. the WSL voice seen from Windows), read only, within the 0.3 s press bound; never deletes the other side's pause"},
+    {"copy": "dictation_windows.py", "to": "dictation_windows.py", "why": "dictation on Windows: the shortcut through RegisterHotKey, its release through GetAsyncKeyState, typing through SendInput; native Windows only"},
+    {"copy": "dictation_box_windows.py", "to": "dictation_box_windows.py", "why": "the dictation helper's own word box on Windows: a plain Win32 window drawn with GDI, never activated, click-through, bottom centre of the active monitor; shows Listening, Writing or the problem, the words never leave the process; native Windows only"},
     {"copy": "tts_chunks.py", "to": "tts_chunks.py", "why": "a long reply is spoken in parts, one TTS request each (VOICEMODE_TTS_CHUNK_CHARS, default 300)"},
     {"patch": "patch_tts_chunks.py", "targets": ["simple_failover.py"], "why": "simple_tts_failover speaks a long reply in parts; needs tts_chunks.py"},
     {"patch": "patch_tts_no_double_synthesis.py", "targets": ["core.py", "streaming.py"], "why": "a timed-out local TTS request is not sent again buffered, so the server never generates the same speech twice"},
@@ -89,6 +96,7 @@
     {"patch": "patch_session_label_override.py", "targets": ["tools/converse.py"], "why": "per chat: the voice_session_name override under COPILOT_AGENT_SESSION_ID ranks above the Copilot chat title; needs patch_session_name"},
     {"patch": "patch_spoken_name.py", "targets": ["tools/converse.py"], "why": "per chat: the session's name is said before its message on its first spoken turn and after another session spoke; needs voice pill"},
     {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse's description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},
+    {"patch": "patch_listening_beat.py", "targets": ["tools/converse.py"], "why": "while the recorder listens (VAD loop or fixed-length fallback) a daemon thread leaves a listening heartbeat (pill/listening.json, until = now + 2 s, every 0.5 s) and removes it when the recorder ends, so a Windows dictation helper can tell the microphone is taken; no audio or words"},
     {"patch": "patch_native_client_folder.py", "targets": ["tools/converse.py"], "why": "the session label uses the client's folder; voice-mode itself runs in the runtime folder"}
   ]
 }

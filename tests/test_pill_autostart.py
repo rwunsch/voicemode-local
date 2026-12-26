@@ -328,3 +328,56 @@ def test_the_middle_process_waits_seconds_not_a_minute():
     """Talos on FELIX #1813: the middle process normally answers in well under a second; a
     stalled one must not hold a start for 60 s."""
     assert pa.DETACH_TIMEOUT_S <= 10
+
+
+# -- Dictation (Task 6): a dictation brings the window up for the box, the close untouched ----
+
+def test_a_dictation_starts_the_window_even_when_the_pill_was_quit(env):
+    base, started = env
+    st.set_pill_closed(True, base)                        # Quit pill earlier
+    assert pa.start(base) == ("not_due", "")              # a voice turn keeps it away
+    assert pa.start_for_dictation(base) == ("started", "")
+    assert len(started) == 1
+    assert st.pill_closed(base)                           # never changed by a dictation
+
+
+def test_a_dictation_never_changes_the_close_either_way(env):
+    base, started = env
+    assert not st.pill_closed(base)
+    assert pa.start_for_dictation(base) == ("started", "")
+    assert not st.pill_closed(base)
+
+
+def test_a_dictation_does_not_start_a_second_window(env):
+    base, started = env
+    st._write_json(st._base(base) / "backend.json",
+                   {"pid": os.getpid(), "start": st.process_start(os.getpid())})
+    assert pa.start_for_dictation(base)[0] == "not_due" and started == []
+
+
+def test_a_dictation_follows_the_launch_spacing(env):
+    base, started = env
+    assert pa.start_for_dictation(base)[0] == "started"
+    assert pa.start_for_dictation(base)[0] == "not_due"   # each press must not start another
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("setting,value", [("VOICEMODE_PILL", "false"), ("VOICEMODE_PILL_AUTOSTART", "off")])
+def test_a_dictation_respects_pill_off_and_autostart_off(env, monkeypatch, setting, value):
+    base, started = env
+    monkeypatch.setenv(setting, value)
+    assert pa.start_for_dictation(base)[0] == "not_due" and started == []
+
+
+def test_a_dictation_needs_a_platform_with_a_window(env, monkeypatch):
+    base, started = env
+    monkeypatch.setattr(pa, "platform_kind", lambda: None)
+    assert pa.start_for_dictation(base)[0] == "not_due" and started == []
+
+
+def test_a_failed_dictation_start_says_so(env, monkeypatch):
+    base, started = env
+    monkeypatch.setattr(pa, "spawn", lambda cmd, kind, base=None: None)
+    result, why = pa.start_for_dictation(base)
+    assert result == "failed" and why
+    assert st.pill_closed(base) is False

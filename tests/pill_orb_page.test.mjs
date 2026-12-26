@@ -256,6 +256,26 @@ test("an open list lets go when the floor moves: a pick in it is never sent for 
   }
 });
 
+// Dictation (Task 6), the Orb's look A: a bubble beside the Orb, as its own window shape.
+test("dictation: the Orb asks for its bubble shape while the words show there, and lets it go after", () => {
+  const p = page();
+  const s = snap({ phase: "working", dictation: { state: "listening", text: "hi", message: "" } });
+  const vm = (dv) => Object.assign(p.M.viewModel(s, 0, 0), { dictation: dv });
+  const surfaces = () => p.sent.filter((m) => m.window && m.window.surface).map((m) => m.window.surface);
+  p.orbPill.update(vm({ place: "pill", title: "Listening", text: "hi", note: "" }), s, {}, true, true);
+  assert.equal(surfaces().at(-1), "dictation");
+  assert.equal(p.doc.body.dataset.orbSurface, "dictation");
+  // The box is elsewhere: the Orb keeps its own shapes.
+  p.orbPill.update(vm({ place: "box", title: "Listening", text: "hi", note: "" }), s, {}, true, true);
+  assert.notEqual(surfaces().at(-1), "dictation");
+  p.orbPill.update(vm({ place: "pill", title: "Writing", text: "hi", note: "" }), s, {}, true, true);
+  assert.equal(surfaces().at(-1), "dictation");
+  p.orbPill.update(vm({ place: null, title: "", text: "", note: "" }), s, {}, true, true);
+  assert.notEqual(surfaces().at(-1), "dictation");
+  // Nothing about the dictation is saved with the UI state.
+  assert.deepEqual(p.saved, []);
+});
+
 test("Preview right after picking another Orb voice previews the new voice (Talos #2219 r2)", () => {
   const p = page();
   const s7 = snap({ floor: { pid: 7, label: "alpha", voice: "af_sky" } });

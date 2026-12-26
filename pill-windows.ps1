@@ -395,6 +395,9 @@ public class VmlPill {
     [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT p, uint f);
     [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
 
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint f);
+    [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr h, uint key, byte alpha, uint flags);
+
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
 
@@ -406,6 +409,11 @@ public class VmlPill {
     // window, so the window is the shape and nothing transparent takes a click.
     const int ORB_ROW = 56, ORB_OPEN_WIDTH = 328, ORB_DOCK_MARGIN = 14;
     const int ORB_STRIP_H = 90, ORB_MENU_H = 340, ORB_SETTINGS_H = 650;
+    const int ORB_DICTATION_H = 140;  // the bubble beside the Orb while dictated words show there
+    // The dictation box (look B): the same page in a second window, at the bottom centre of the
+    // screen with the active window, while the pill is not on screen as a pill. Its height
+    // follows the page (the bridge's ResizeObserver), within BOX_MIN_H..BOX_MAX_H.
+    const int BOX_W = 640, BOX_H = 72, BOX_MIN_H = 40, BOX_MAX_H = 240, BOX_MARGIN = 24;
     static readonly IntPtr TOPMOST = new IntPtr(-1);
     const string HOST = "pill.voicemode.example";
     const string BRIDGE = @"
@@ -432,6 +440,7 @@ document.addEventListener('DOMContentLoaded',function(){
     System.Windows.Forms.NotifyIcon tray; string phase = "";
     Dictionary<string, System.Drawing.Icon> trayIcons = new Dictionary<string, System.Drawing.Icon>();
     DispatcherTimer dragTimer; int dragDx, dragDy; bool moved;
+    Window box; IntPtr boxHwnd; CoreWebView2Controller boxCtl; bool boxWanted, boxShown; int boxCssHeight = BOX_H; RECT boxArea;
 
     void Log(string s) {
         try { File.AppendAllText(logFile, DateTime.Now.ToString("HH:mm:ss.fff") + "  " + s + Environment.NewLine); } catch (IOException) { }
@@ -567,7 +576,85 @@ document.addEventListener('DOMContentLoaded',function(){
             await web.AddScriptToExecuteOnDocumentCreatedAsync(BRIDGE);
             web.NavigationCompleted += (s, e) => { if (!started) { started = true; StartBackend(); } };
             web.Navigate("https://" + HOST + "/index.html");
+            InitBox(env);
         } catch (Exception e) { Log("FATAL: webview: " + e); exitCode = 2; Shutdown(); }
+    }
+
+    // -- the dictation box (look B) --------------------------------------------
+    // A second window of this process with the same page (?view=dictation), shown only when the
+    // main page says so ({"window":{"dictation":"box"}}): the pill is closed, minimized, slid out
+    // of view or the narrow strip. Never active, not in Alt+Tab, and click-through: a layered
+    // window with WS_EX_TRANSPARENT lets every click fall to the window below. It gets the
+    // backend's snapshot lines in memory, as the main page does; it logs when, never what.
+    async void InitBox(CoreWebView2Environment env) {
+        try {
+            box = new Window { Title = "Voice pill dictation", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
+                ShowInTaskbar = false, ShowActivated = false, Topmost = true, Width = BOX_W, Height = BOX_H };
+            boxHwnd = new WindowInteropHelper(box).EnsureHandle();
+            // NOACTIVATE | TOOLWINDOW | TRANSPARENT | LAYERED
+            SetWindowLong(boxHwnd, -20, GetWindowLong(boxHwnd, -20) | 0x08000000 | 0x80 | 0x20 | 0x80000);
+            SetLayeredWindowAttributes(boxHwnd, 0, 255, 2);  // LWA_ALPHA, opaque: layered only for the click-through
+            HwndSource.FromHwnd(boxHwnd).AddHook(WndProc);
+            var ctl2 = await env.CreateCoreWebView2ControllerAsync(boxHwnd);
+            ctl2.IsVisible = false;
+            var web = ctl2.CoreWebView2;
+            var st = web.Settings;
+            st.AreDevToolsEnabled = false; st.AreDefaultContextMenusEnabled = false; st.IsStatusBarEnabled = false;
+            st.AreBrowserAcceleratorKeysEnabled = false; st.IsZoomControlEnabled = false; st.IsPinchZoomEnabled = false;
+            web.SetVirtualHostNameToFolderMapping(HOST, Path.Combine(local, "ui"), CoreWebView2HostResourceAccessKind.Deny);
+            web.NavigationStarting += (s, e) => { if (!e.Uri.StartsWith("https://" + HOST + "/")) e.Cancel = true; };
+            web.NewWindowRequested += (s, e) => { e.Handled = true; };
+            web.PermissionRequested += (s, e) => { e.State = CoreWebView2PermissionState.Deny; };  // never the mic
+            web.ProcessFailed += (s, e) => { Log("dictation box: webview process failed: " + e.ProcessFailedKind); if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited) web.Reload(); };
+            web.WebMessageReceived += OnBoxMessage;
+            await web.AddScriptToExecuteOnDocumentCreatedAsync(BRIDGE);
+            web.Navigate("https://" + HOST + "/index.html?view=dictation");
+            boxCtl = ctl2;
+            if (boxWanted) ShowBox(true);
+        } catch (Exception e) { Log("dictation box: could not start: " + e.GetType().Name); }
+    }
+
+    // The box page sends only its height; nothing from it reaches the backend.
+    void OnBoxMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
+        Dictionary<string, object> m;
+        try { m = json.DeserializeObject(e.TryGetWebMessageAsString()) as Dictionary<string, object>; } catch (ArgumentException) { return; }
+        object v;
+        if (m == null || !m.TryGetValue("window", out v)) return;
+        var w = v as Dictionary<string, object>;
+        if (w == null || !w.TryGetValue("height", out v) || !(v is int)) return;
+        boxCssHeight = Math.Max(BOX_MIN_H, Math.Min(BOX_MAX_H, (int)v));
+        if (boxShown) PlaceBox();
+    }
+
+    void ShowBox(bool want) {
+        boxWanted = want;
+        if (closing || boxCtl == null) return;
+        if (!want) {
+            if (!boxShown) return;
+            ShowWindow(boxHwnd, 0);
+            boxCtl.IsVisible = false;
+            boxShown = false;
+            Log("dictation box hidden");
+            return;
+        }
+        if (!boxShown) Log("dictation box shown");
+        PlaceBox();
+    }
+
+    void PlaceBox() {
+        if (!boxShown) {  // the screen with the active window, as the box comes up; it stays there
+            var i = new MONITORINFO { cbSize = Marshal.SizeOf(typeof(MONITORINFO)) };
+            GetMonitorInfo(MonitorFromWindow(GetForegroundWindow(), 2), ref i);  // nearest; no window: the primary
+            boxArea = i.rcWork;
+        }
+        var a = boxArea;
+        int w = Math.Min(Scale(BOX_W, boxHwnd), a.right - a.left), h = Scale(boxCssHeight, boxHwnd);
+        int x = a.left + (a.right - a.left - w) / 2, y = a.bottom - h - Scale(BOX_MARGIN, boxHwnd);
+        SetWindowPos(boxHwnd, TOPMOST, x, y, w, h, NOACTIVATE);
+        boxCtl.Bounds = new System.Drawing.Rectangle(0, 0, w, h);
+        int round = Scale(16, boxHwnd);
+        SetWindowRgn(boxHwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, round, round), true);  // the OS owns the region
+        if (!boxShown) { ShowWindow(boxHwnd, 4); boxCtl.IsVisible = true; boxShown = true; }  // SW_SHOWNOACTIVATE
     }
 
     IntPtr WndProc(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) {
@@ -667,6 +754,7 @@ document.addEventListener('DOMContentLoaded',function(){
         object v;
         if (m.TryGetValue("visible", out v) && v is bool && (bool)v != snapshotVisible) { snapshotVisible = (bool)v; Apply(); }
         ctl.CoreWebView2.PostWebMessageAsString(line);
+        if (boxCtl != null) boxCtl.CoreWebView2.PostWebMessageAsString(line);  // the dictation box's words
     }
 
     void OnPageMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e) {
@@ -709,6 +797,7 @@ document.addEventListener('DOMContentLoaded',function(){
         // The page's own trace (a click, a switch changing on screen): with "cmd -> backend" below,
         // a repeat shows which hop of a click was missing or late (Mac, 2026-11-13; same here).
         if (w.TryGetValue("log", out v) && v is string) { var t = (string)v; Log("page: " + (t.Length > 200 ? t.Substring(0, 200) : t)); return; }
+        if (w.TryGetValue("dictation", out v) && v is string) { ShowBox((string)v == "box"); return; }  // a place, never words
         if (w.TryGetValue("orbMenuOpen", out v) && v is bool) { WatchOrbMenu((bool)v); return; }
         if (w.TryGetValue("keyboard", out v) && v is bool) { FocusControls((bool)v); return; }
         if (w.ContainsKey("drag")) {
@@ -733,7 +822,8 @@ document.addEventListener('DOMContentLoaded',function(){
     }
 
     // -- window --------------------------------------------------------------
-    int Scale(int css) { return (int)Math.Round(css * GetDpiForWindow(hwnd) / 96.0); }
+    int Scale(int css) { return Scale(css, hwnd); }
+    int Scale(int css, IntPtr h) { return (int)Math.Round(css * GetDpiForWindow(h) / 96.0); }
     bool IsOrbMode() { return mode == "orb-docked" || mode == "orb-floating"; }
 
     MONITORINFO MonitorAt(int x, int y) {
@@ -863,10 +953,10 @@ document.addEventListener('DOMContentLoaded',function(){
         int x = hasPos ? posX : a.right - w - Scale(16), y = hasPos ? posY : a.bottom - Scale(DEFAULT_H) - Scale(16);
         if (IsOrbMode()) {
             int row = Scale(ORB_ROW), widest = Math.Min(Scale(ORB_OPEN_WIDTH), a.right - a.left);
-            bool openOrb = orbSurface == "strip" || orbSurface == "menu" || orbSurface == "settings";
+            bool openOrb = orbSurface == "strip" || orbSurface == "menu" || orbSurface == "settings" || orbSurface == "dictation";
             w = openOrb ? widest : Math.Min(a.right - a.left, row);
             h = Scale(orbSurface == "settings" ? ORB_SETTINGS_H : orbSurface == "menu" ? ORB_MENU_H :
-                orbSurface == "strip" ? ORB_STRIP_H : ORB_ROW);
+                orbSurface == "strip" ? ORB_STRIP_H : orbSurface == "dictation" ? ORB_DICTATION_H : ORB_ROW);
             bool leftSide = side == "left";
             int anchorY = (hasDock ? dockCy : (a.top + a.bottom) / 2) - row / 2;
             int anchorX = leftSide ? a.left : a.right - row;
@@ -1080,6 +1170,8 @@ document.addEventListener('DOMContentLoaded',function(){
         try { if (stdin != null) stdin.Close(); } catch (IOException) { }  // EOF ends the backend and lifts its Pause
         try { if (proc != null && !proc.WaitForExit(2000)) proc.Kill(); } catch (Exception) { }
         try { if (ctl != null) ctl.Close(); } catch (Exception e) { Log("webview close failed: " + e.Message); }
+        try { if (boxCtl != null) boxCtl.Close(); } catch (Exception e) { Log("dictation box: close failed: " + e.GetType().Name); }
+        if (box != null) box.Close();
         win.Close();
         ui.InvokeShutdown();
     }

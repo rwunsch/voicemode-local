@@ -29,7 +29,8 @@ def home(tmp_path, monkeypatch):
     (h / ".voicemode").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(h))
     monkeypatch.setenv("USERPROFILE", str(h))
-    for key in ("VOICEMODE_VOICE_BARGE", "VOICEMODE_PTT_ENABLED", "VOICEMODE_NATIVE_ENV_SETTINGS"):
+    for key in ("VOICEMODE_VOICE_BARGE", "VOICEMODE_PTT_ENABLED", "VOICEMODE_DICTATE",
+                "VOICEMODE_NATIVE_ENV_SETTINGS"):
         monkeypatch.delenv(key, raising=False)
     return h
 
@@ -115,6 +116,23 @@ def test_the_helpers_are_the_trigger_and_the_listener(tmp_path):
         assert str(root) in " ".join(spec.argv)
     assert claude.optional_command("ptt", p.runtime_dir, root, windows=True) == (ptt.argv, ptt.marker)
     assert claude.optional_command("barge", p.runtime_dir, root, windows=True) == (barge.argv, barge.marker)
+
+
+def test_the_voice_host_has_no_dictation_helper_even_with_dictate_on(home, tmp_path, monkeypatch):
+    """Dictation standalone Task 6: the helper runs on its own (`dictate run`), never as a helper
+    of the voice host, whatever VOICEMODE_DICTATE says in the environment or voicemode.env."""
+    monkeypatch.setenv("VOICEMODE_DICTATE", "on")
+    _env_file(home, "VOICEMODE_DICTATE=on\n")
+    root = tmp_path / "root"
+    p = claude.personal_profile(root, root / "runtime" / "abc", windows=True,
+                                env={"VOICEMODE_DICTATE": "on"})
+    assert "dictation" not in p.helpers
+    assert "dictation" not in claude.MODE_SETTINGS
+    assert claude.read_mode(p.to_dict(), "dictation") is None      # not a helper here
+    env = claude.environment(p.to_dict(), str(p.runtime_dir), {}, {"dictation": "on"})
+    assert env.get("VOICEMODE_DICTATE") == "on"                     # passed through, not decided
+    claude.write_modes(p.run_dir, {"dictation": "on", "ptt": "true"})
+    assert claude.read_modes(p.run_dir) == {"ptt": "true"}
 
 
 def test_the_profile_survives_the_file_the_host_reads(tmp_path):
@@ -374,3 +392,19 @@ def test_a_profile_with_piper_survives_the_file_the_host_reads(tmp_path):
     p.to_file(path)
     again, problems = load_profile(path)
     assert problems == [] and again == p and "piper" in again.services
+
+
+# -- Task 7: the talk key reaches the listener ---------------------------------------------
+
+def test_the_talk_key_from_voicemode_env_reaches_the_listener(home, tmp_path, monkeypatch):
+    """The listener is PowerShell: it reads VOICEMODE_PTT_KEY from its environment only, so the
+    hook copies the connector's voicemode.env value in (quotes dropped)."""
+    monkeypatch.delenv("VOICEMODE_PTT_KEY", raising=False)
+    env = {"HOME": str(home), "USERPROFILE": str(home)}
+    p = _profile(tmp_path, env=env).to_dict()
+    assert "VOICEMODE_PTT_KEY" not in claude.environment(p, str(tmp_path), {}, {"ptt": "true"})
+    _env_file(home, 'VOICEMODE_PTT_KEY="ctrl+shift+f9"\n')
+    assert claude.environment(p, str(tmp_path), {}, {"ptt": "true"})["VOICEMODE_PTT_KEY"] == "ctrl+shift+f9"
+    # A value the connector's own environment holds wins over the file.
+    p = _profile(tmp_path, env={**env, "VOICEMODE_PTT_KEY": "f9"}).to_dict()
+    assert claude.environment(p, str(tmp_path), {}, {"ptt": "true"})["VOICEMODE_PTT_KEY"] == "f9"

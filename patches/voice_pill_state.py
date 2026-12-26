@@ -230,6 +230,18 @@ def file_first_setting(name: str, default=None, home=None):
     return os.environ.get(name, default)
 
 
+DICTATE_SETTING = "VOICEMODE_DICTATE"
+
+
+def dictation_switched_on(home=None) -> bool:
+    """VOICEMODE_DICTATE from voicemode.env only (ruling, dictation standalone Task 8 review): the
+    sign-in entry never sees a connector's or FELIX's environment, so an environment value could
+    only mislead. on or true (any case, quotes and spaces dropped) = on; anything else = off.
+    The one reader for the native switch, dictate run, the control channel and this module."""
+    word = (_env_view(home).get(DICTATE_SETTING) or "").strip().strip("\"'").strip().lower()
+    return word in ("on", "true")
+
+
 def pill_enabled(home=None) -> bool:
     return (setting("VOICEMODE_PILL", "", home) or "").strip().lower() == "true"
 
@@ -606,7 +618,13 @@ async def wait_while_paused(until=None, poll: float = 0.25, base=None) -> None:
 
 def mic_mute_state(base=None) -> tuple[bool, int]:
     """Mute only VoiceMode's input. The revision invalidates audio captured across a toggle."""
-    value, status = _read_json_state(_base(base) / "mic-mute.json")
+    return mic_mute_at(_base(base))
+
+
+def mic_mute_at(pill) -> tuple[bool, int]:
+    """mic_mute_state of the pill folder `pill`, read only: no folder is created or changed
+    (a dictation helper reads another OS's voice home with it)."""
+    value, status = _read_json_state(Path(pill) / "mic-mute.json")
     if status == "missing":
         return False, 0
     if status != "ok" or type(value.get("on")) is not bool or type(value.get("revision")) is not int:
@@ -625,6 +643,91 @@ def set_mic_muted(on: bool, base=None) -> None:
 
 def mic_muted(base=None) -> bool:
     return mic_mute_state(base)[0]
+
+
+# -- listening heartbeat (dictation standalone) -------------------------------
+# While the recording loop listens, the voice server writes <base>/pill/listening.json =
+# {"until": now + 2.0}, at most every 0.5 s, and removes it when the loop ends. A dictation
+# helper on the other side of the WSL boundary only reads it. If the server dies, the file goes
+# stale and the helper's block ends within 2 s. No audio, no words: one number.
+LISTENING_BEAT_EVERY_S = 0.5
+LISTENING_BEAT_TTL_S = 2.0
+_LISTEN_LAST = {}  # file path -> time of the last write attempt, failed or not
+
+
+def listening_beat(base=None, now=time.time) -> None:
+    """Write the heartbeat unless one was attempted in the last 0.5 s: never raises, logs
+    nothing per call. A throttled call touches no file or folder."""
+    try:
+        path = (Path(base) if base is not None else default_base()) / "listening.json"
+        t = now()
+        last = _LISTEN_LAST.get(str(path))
+        if last is not None and 0 <= t - last < LISTENING_BEAT_EVERY_S:
+            return
+        _LISTEN_LAST[str(path)] = t
+        _write_json(_base(base) / "listening.json", {"until": t + LISTENING_BEAT_TTL_S})
+    except Exception as e:
+        _warn_once(f"listening heartbeat not written: {type(e).__name__}")
+
+
+class ListeningBeat:
+    """A daemon thread that beats every 0.5 s from start() until stop(), whichever recording
+    path runs (VAD loop or the fixed-length fallback). stop() ends the thread within the
+    wait it is in (it waits on an event, not a sleep), then removes the file."""
+
+    def __init__(self, base=None):
+        self._base_arg = base
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="vml-listening-beat", daemon=True)
+
+    def _run(self):
+        try:
+            while not self._stop.wait(LISTENING_BEAT_EVERY_S):
+                listening_beat(self._base_arg)
+        except BaseException:
+            return
+
+    def start(self):
+        listening_beat(self._base_arg)  # the first beat is written before start() returns
+        try:
+            self._thread.start()
+        except Exception as e:
+            _warn_once(f"listening heartbeat thread not started: {type(e).__name__}")
+        return self
+
+    def stop(self):
+        try:
+            self._stop.set()
+            if self._thread.is_alive() and self._thread is not threading.current_thread():
+                self._thread.join(1.0)
+        except Exception:
+            pass
+        listening_end(self._base_arg)
+
+
+def start_listening_beat(base=None) -> ListeningBeat:
+    """Start the heartbeat thread; the caller stops it in a finally."""
+    return ListeningBeat(base).start()
+
+
+def listening_end(base=None) -> None:
+    """The recording loop ended: remove the heartbeat; a missing file is fine."""
+    try:
+        path = _base(base) / "listening.json"
+        _LISTEN_LAST.pop(str(path), None)
+        _unlink(path)
+    except Exception as e:
+        _warn_once(f"listening heartbeat not removed: {type(e).__name__}")
+
+
+def listening_until(base) -> "float | None":
+    """The heartbeat's end time, or None when missing or unreadable. Reads only: a stale
+    file is left for the voice server to replace or remove."""
+    obj, status = _read_json_state(Path(base) / "listening.json")
+    until = obj.get("until") if status == "ok" else None
+    if isinstance(until, bool) or not isinstance(until, (int, float)) or not math.isfinite(until):
+        return None
+    return float(until)
 
 
 MIC_MUTED_NOTE = "Microphone muted in the voice pill."
@@ -1067,7 +1170,8 @@ def _barge_note_once(pid: int, base) -> str:
 # time, next_step) in the folder this setting names; voicemode_native.py sets it for voice-mode.
 # Read from the real environment only (trusted_env): its text goes to the agent.
 HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
-HELPER_NAMES = {"pill": "the voice pill", "ptt": "push-to-talk", "barge": "interrupt by voice"}
+HELPER_NAMES = {"pill": "the voice pill", "ptt": "push-to-talk", "barge": "interrupt by voice",
+                "dictation": "dictation"}
 
 
 def _helpers_told_path(pid, base) -> Path:
@@ -1083,6 +1187,8 @@ def _helper_wanted(kind: str) -> bool:
         return (setting("VOICEMODE_PTT_ENABLED", "") or "").strip().strip("\"'").strip().lower() == "true"
     if kind == "barge":
         return (setting("VOICEMODE_VOICE_BARGE", "") or "").strip().strip("\"'").strip().lower() in ("true", "auto")
+    if kind == "dictation":   # no host writes this record since standalone Task 6: an old one only
+        return dictation_switched_on()
     return True
 
 

@@ -11,10 +11,13 @@ job is still found; 60 s to start, 5 s to stop, a look every 3 s, at most 3 rest
 Hooks (vml_supervisor.hooks; loaded once by the host, so this module imports what it needs at
 import time and takes plain data):
 - read_mode(profile, kind): the trigger's (barge) or the listener's (ptt) mode: "true" or "auto"
-  for the trigger, "true" for the listener, "off" for neither.
+  for the trigger, "true" for the listener, "off" for neither. The dictation helper is not a
+  helper of the host (dictation standalone Task 6): it runs on its own (`voicemode_native.py
+  dictate run`), so VOICEMODE_DICTATE is not read here.
 - environment(profile, runtime, ports, modes): the connector's environment (profile.env, built by
   the launcher from runtime_environment, tool_selection and voice_mode_settings), pointed at the
-  services' actual ports, with a helper's mode as its setting.
+  services' actual ports, with a helper's mode as its setting, and FILE_SETTINGS (the talk key)
+  from the connector's voicemode.env when its environment does not hold them.
 
 Where a mode comes from, first match wins:
 1. run/modes.json: a helper a launch's settings turned on (a launch never turns one off:
@@ -53,6 +56,9 @@ PORTS_FILE = "ports.json"   # in run_dir: {"tts": port, "stt": port, "piper": po
 MODES_FILE = "modes.json"   # in run_dir: {"barge": mode, "ptt": mode}, the latest decision
 MODE_SETTINGS = {"barge": "VOICEMODE_VOICE_BARGE", "ptt": "VOICEMODE_PTT_ENABLED"}
 ENV_SETTINGS = "VOICEMODE_NATIVE_ENV_SETTINGS"
+# Read by a helper from its environment only (the PowerShell listener): copied in from the
+# connector's voicemode.env when its environment does not hold them (Task 7).
+FILE_SETTINGS = ("VOICEMODE_PTT_KEY",)
 SILERO = "models/silero/silero_vad.onnx"
 LEASE_MARKERS = ("voicemode_native.py launch", "voicemode_native.py serve")
 WATCH_MARKER = "voicemode_native.py watch"
@@ -132,7 +138,9 @@ def ptt_log(root) -> Path:
 
 def optional_command(kind, runtime, root=None, windows=WINDOWS):
     """(command, marker) of the pill window, the push-to-talk listener or the barge trigger, which
-    hears the mic through sounddevice. root is the install; by default the one that holds runtime.
+    hears the mic through sounddevice. (The dictation helper is not started from here: it runs on
+    its own, voicemode_native.py dictation_command.) root is the install; by default the one that
+    holds runtime.
     The listener runs in native mode: -SenderExe, the runtime's Python running
     voice_mode.ptt_control_client --stdin, which names the control pipe from the environment
     voice-mode also gets and writes the command; never the WSL relay."""
@@ -188,7 +196,9 @@ def service_specs(runtime, windows=WINDOWS, piper=True) -> dict:
 
 
 def helper_specs(root, runtime, windows=WINDOWS) -> dict:
-    """The trigger and the listener: Windows only, each started and stopped by its mode."""
+    """The trigger and the listener: Windows only, each started and stopped by its mode. Not the
+    dictation helper (dictation standalone Task 6): it runs on its own, whatever VOICEMODE_DICTATE
+    says in a connector's environment."""
     specs = {}
     for kind in ("barge", "ptt"):
         argv, marker = optional_command(kind, runtime, root, windows)
@@ -240,8 +250,11 @@ def personal_profile(root: Path, runtime: Path, *, env: dict | None = None, allo
 
 def mode_of(kind: str, value) -> str:
     """A setting's value as the helper's mode, read as voice_pill_state reads it: spaces and quotes
-    around it dropped, any case. The trigger: true, auto or off; the listener: true or off."""
+    around it dropped, any case. The trigger: true, auto or off; the listener: true or off;
+    dictation (VOICEMODE_DICTATE=on|off): on or off, true taken as on."""
     word = (value or "").strip().strip("\"'").strip().lower()
+    if kind == "dictation":
+        return "on" if word in ("on", "true") else "off"
     if word == "true" or (kind == "barge" and word == "auto"):
         return word
     return "off"
@@ -337,6 +350,13 @@ def environment(profile: dict, runtime: str, ports: dict, modes: dict) -> dict:
         name = MODE_SETTINGS.get(kind)
         if name and isinstance(mode, str) and mode != "off":
             env[name] = mode
+    missing = [name for name in FILE_SETTINGS if name not in env]
+    if missing:
+        values = _file_settings(env)
+        for name in missing:
+            value = (values.get(name) or "").strip().strip("\"'").strip()
+            if value:
+                env[name] = value
     return env
 
 

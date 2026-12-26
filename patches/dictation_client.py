@@ -1,0 +1,221 @@
+"""Read the dictation helper's status (voicemode-local, 2026-12-04).
+
+  socket_path(home=None)  <home>/dictation.sock; home defaults to voice-mode's base folder
+                          (VOICEMODE_BASE_DIR, else ~/.voicemode, as voice_pill_state reads it)
+  status(home=None)       the helper's status as a dict, or {} when no helper answers
+  Endpoint(path, answer)  the helper's side: serves answer() to each status request
+
+The helper (patches/dictation.py) serves one JSON line per connection: the request
+{"cmd": "status"} is answered with {state, text, message, seq, key}. On Windows the endpoint is
+a named pipe through control_transport (owned by and open to this user only; a pipe served by
+anyone else is refused before anything is read). Elsewhere it is an AF_UNIX socket file with
+mode 0600. status() never raises and gives up after TIMEOUT_S in all, so the pill can ask it
+ten times a second.
+
+The text field holds the words recognised so far: they stay in memory, never on disk or in a
+log, here as in the helper. Standard library only; no import of voice_mode.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import logging
+import os
+import socket
+import stat
+import sys
+import threading
+import time
+from pathlib import Path
+
+log = logging.getLogger("voice_mode.dictation")
+
+SOCKET_NAME = "dictation.sock"
+TIMEOUT_S = 0.3
+MAX_ANSWER = 64 * 1024
+
+_HERE = Path(__file__).resolve().parent
+_LOADED = {}
+
+
+def _beside(name: str):
+    """voice_mode.<name> when installed, else the file beside this one (patches/ in the repo).
+    Never a bare module of that name found elsewhere on sys.path."""
+    installed = sys.modules.get(f"voice_mode.{name}")
+    if installed is not None:
+        return installed
+    if name not in _LOADED:
+        path = _HERE / f"{name}.py"
+        if not path.is_file():
+            raise OSError(f"no {name} at {path}")
+        spec = importlib.util.spec_from_file_location(f"_vml_dictation_{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _LOADED[name] = module
+    return _LOADED[name]
+
+
+def _control_transport():
+    return _beside("control_transport")
+
+
+def _use_pipe() -> bool:
+    return not hasattr(socket, "AF_UNIX")
+
+
+def socket_path(home=None) -> Path:
+    if home is not None:
+        return Path(home) / SOCKET_NAME
+    return _beside("voice_pill_state").voicemode_base() / SOCKET_NAME
+
+
+def connect(path, timeout: float):
+    """A connected client end: the owner-checked pipe on Windows, else AF_UNIX."""
+    if _use_pipe():
+        return _control_transport().connect(path, timeout)
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        s.connect(str(path))
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def status(home=None) -> dict:
+    """The helper's status, or {} when there is none, it is not ours, or it does not answer in
+    time. Never raises."""
+    deadline = time.monotonic() + TIMEOUT_S
+    try:
+        path = socket_path(home)
+        if not _use_pipe() and not path.exists():
+            return {}
+        with connect(path, TIMEOUT_S) as conn:
+            conn.sendall(b'{"cmd": "status"}\n')
+            buf = b""
+            while b"\n" not in buf and len(buf) < MAX_ANSWER:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return {}
+                conn.settimeout(left)
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+        answer = json.loads(buf.split(b"\n", 1)[0])
+    except Exception:  # noqa: BLE001 - absent, refused, slow or garbled: no status
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+class Endpoint:
+    """The status endpoint: one JSON line in ({"cmd": "status"}), one JSON line out (answer()),
+    per connection. Windows: control_transport's named pipe for `path`, owned by and open to
+    this user only, refused when the name is taken. Elsewhere: an AF_UNIX socket file with mode
+    0600, refused while another server answers there; a dead one's file is replaced.
+    Nothing it is sent is logged."""
+
+    ACCEPT_S = 0.2
+    READ_S = 1.0
+
+    def __init__(self, path, answer):
+        self.path = Path(path)
+        self._answer = answer
+        self._server = None
+        self._ino = None
+        self._closed = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            self._server = _control_transport().create_server(self.path)
+        else:
+            self._server = self._bind_unix()
+        self._server.settimeout(self.ACCEPT_S)
+        self._thread = threading.Thread(target=self._accept_loop, name="dictation-endpoint", daemon=True)
+        self._thread.start()
+
+    def _bind_unix(self):
+        path = self.path
+        if os.path.lexists(path):
+            try:
+                with connect(path, 0.3):
+                    raise PermissionError(f"{path} is served by another process")
+            except PermissionError:
+                raise
+            except OSError:
+                if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                    raise FileExistsError(f"{path} is not a socket")
+                path.unlink()                     # a dead server's file
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        old = os.umask(0o177)
+        try:
+            s.bind(str(path))
+        except BaseException:
+            s.close()
+            raise
+        finally:
+            os.umask(old)
+        os.chmod(path, 0o600)
+        self._ino = os.stat(path).st_ino
+        s.listen(8)
+        return s
+
+    def _accept_loop(self) -> None:
+        while not self._closed.is_set():
+            try:
+                conn, _ = self._server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._closed.is_set():
+                    return
+                time.sleep(0.1)
+                continue
+            threading.Thread(target=self._serve, args=(conn,), name="dictation-endpoint-client",
+                             daemon=True).start()
+
+    def _serve(self, conn) -> None:
+        try:
+            with conn:
+                conn.settimeout(self.READ_S)
+                buf = b""
+                while b"\n" not in buf and len(buf) < 4096:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                try:
+                    request = json.loads(buf.split(b"\n", 1)[0])
+                except ValueError:
+                    request = None
+                if isinstance(request, dict) and request.get("cmd") == "status":
+                    try:
+                        reply = self._answer()
+                    except Exception as exc:  # noqa: BLE001 - the endpoint keeps serving
+                        log.warning("dictation: status failed: %s", type(exc).__name__)
+                        reply = {"error": "failed"}
+                else:
+                    reply = {"error": "unknown"}
+                conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+        except Exception as exc:  # noqa: BLE001 - one client's trouble is its own
+            log.debug("dictation: endpoint client: %s", type(exc).__name__)
+
+    def close(self) -> None:
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        if self._server is not None:
+            try:
+                self._server.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(2.0)
+        if self._ino is not None:
+            try:
+                if os.stat(self.path).st_ino == self._ino:   # still ours, not a later helper's
+                    self.path.unlink()
+            except OSError:
+                pass

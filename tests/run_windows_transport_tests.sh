@@ -20,6 +20,21 @@
 #                                            (the full host test needs psutil, else it skips)
 #   tests/test_heard_text_switch_patch.py    heard.py patched for 9.x: without fcntl it locks
 #                                            with the real msvcrt (needs VM_SRC, else skips)
+#   tests/test_dictation_windows.py          dictation's shortcut: RegisterHotKey of
+#                                            ctrl+alt+shift+f19, a second process refused,
+#                                            stop() ends the loop; no keys pressed or typed
+#   tests/test_dictation_endpoint_windows.py dictation's status endpoint on a real pipe
+#                                            (another user's refused), its real shortcut
+#                                            ctrl+alt+shift+f19, one helper per install;
+#                                            no microphone, nothing typed
+#   tests/test_dictation_box_windows.py      the dictation helper's own word box: a real
+#                                            click-through window shows for a moment at the
+#                                            bottom of the screen, never takes the focus (a
+#                                            test window holds it); nothing typed
+#   tests/test_dictation_clipboard_windows.py the paste's own steps on the real clipboard:
+#                                            sentinel text and the three markers set, the
+#                                            previous clipboard put back; no Ctrl+V, no key
+#                                            sent; the machine's clipboard restored after
 #   tests/test_pill_takeover.py              the pill takeover's judging on Windows: the control
 #                                            channel is a named pipe there (its WSL-driven
 #                                            window tests skip: no wslpath)
@@ -98,7 +113,8 @@ for t in test_control_transport_windows.py test_voice_pill_windows.py test_apply
          test_voicemode_native_windows.py test_pill_windows_native_windows.py \
          test_ptt_listener_windows_native_windows.py test_supervisor_winjob_windows.py \
          test_supervisor_host_windows.py test_heard_text_switch_patch.py test_pill_takeover.py \
-         test_powershell_env.py; do
+         test_powershell_env.py test_dictation_windows.py test_dictation_endpoint_windows.py \
+         test_dictation_box_windows.py test_dictation_clipboard_windows.py; do
     cp "$REPO/tests/$t" "$DIR/tests/"
     TESTS_WIN="$TESTS_WIN '$(wslpath -w "$DIR/tests/$t")'"
 done

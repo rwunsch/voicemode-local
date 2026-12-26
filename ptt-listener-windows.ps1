@@ -3,7 +3,11 @@
     Windows push-to-talk listener for VoiceMode Local: WSL2 relay or native.
 
 .DESCRIPTION
-    Watches for Ctrl+Space. The rule is the same on every platform (Robert,
+    Watches for the talk key: -TalkKey, else VOICEMODE_PTT_KEY, else Ctrl+Space
+    (names as patches/hotkeys.py reads them: ctrl+space, ctrl+shift+f9, f9; an
+    invalid one is Ctrl+Space and the log says why). The modifiers held must be
+    exactly the key's: Ctrl+Shift+Space or Ctrl+Alt+Space (dictation's default)
+    are not Ctrl+Space (2026-12-07). The rule is the same on every platform (Robert,
     2026-11-07): key down sends hold_start at once -- the reply is cut and the
     mic opens; key up after $TapMaxMs (800 ms) sends hold_release -- the
     recording is transcribed and answered; key up sooner sends short_press, a
@@ -39,8 +43,9 @@
 
     Why polling rather than a low-level keyboard hook: a hook needs a message
     pump and marshals every keystroke in the system through this process. A
-    ~50ms poll of GetAsyncKeyState is far less invasive, sees only the two keys
-    it asks about, and is plenty responsive for hold-to-talk.
+    ~50ms poll of GetAsyncKeyState is far less invasive, sees only the keys it
+    asks about (the talk key, Ctrl, Alt, Shift and the Windows keys), and is
+    plenty responsive for hold-to-talk.
 
 .PARAMETER Port
     The WSL relay's port. Default 8765 (VOICEMODE_PTT_PORT on the WSL side).
@@ -77,9 +82,23 @@
     function the keys use, log each, then exit 0. Reads no keys.
 
 .PARAMETER ReplayKeys
-    Diagnosis and tests: key events as "<ms>:down" / "<ms>:up", comma-
-    separated (e.g. "0:down,500:up"), run through the same rule the key loop
-    uses and sent; each is logged as "replay <action> sent=...". Reads no keys.
+    Diagnosis and tests: key events as "<ms>:down" / "<ms>:up" (the talk key
+    pressed and let go), or "<ms>:held:<keys>" (these keys are down from then on,
+    e.g. "0:held:ctrl+shift+space,1200:held:"; empty = none), comma-separated,
+    run through the same rule and the same key test the key loop uses and sent;
+    each is logged as "replay <action> sent=...". Reads no keys.
+
+.PARAMETER TalkKey
+    The push-to-talk key, e.g. ctrl+space, ctrl+shift+f9 or f9. Default: the
+    VOICEMODE_PTT_KEY environment variable, else VOICEMODE_PTT_KEY in -SettingsPath,
+    else ctrl+space.
+
+.PARAMETER SettingsPath
+    A voicemode.env to read VOICEMODE_PTT_KEY from when neither -TalkKey nor the
+    environment sets it. Relay mode default: ~/.voicemode/voicemode.env in WSL, the file
+    the Pill reads (the Startup folder's voicemode-ptt.cmd passes no -TalkKey and the
+    Windows environment does not carry WSL settings). Native mode: none (the launcher
+    puts the setting in the environment).
 
 .EXAMPLE
     .\ptt-listener-windows.ps1
@@ -100,6 +119,8 @@ param(
     [string]$LogPath = "",
     [string[]]$SendAction = @(),
     [string]$ReplayKeys = "",
+    [string]$TalkKey = $env:VOICEMODE_PTT_KEY,
+    [string]$SettingsPath = "",
     # Foreground processes that count as "the voice window". FELIX passes '^github$'
     # (the Copilot app is github.exe). Default: terminals and VS Code.
     [string]$FocusPattern = 'WindowsTerminal|powershell|pwsh|wsl|conhost|cmd|alacritty|wezterm|Code'
@@ -174,7 +195,8 @@ function Get-WslHome {
     return ""
 }
 $WslHome = ""
-if (-not $Native -and (-not $LogPath -or -not $TokenPath)) { $WslHome = Get-WslHome }
+if (-not $Native -and (-not $LogPath -or -not $TokenPath -or
+        (-not $SettingsPath -and -not ([string]$TalkKey).Trim()))) { $WslHome = Get-WslHome }
 if ($LogPath) {
     $LogFile = $LogPath
 } elseif ($Native -or -not $WslHome) {
@@ -193,6 +215,144 @@ function Log {
     Write-Host "  $line" -ForegroundColor $Colour
     if ($LogFile) { try { $line | Out-File -Append -FilePath $LogFile -Encoding utf8 } catch { } }
 }
+
+# -- the talk key (2026-12-07): read as patches/hotkeys.py reads it ---------------
+# Names: ctrl, alt, shift, cmd (also control, option, command, win, super); one key:
+# space, a-z, 0-9, f1-f24. A letter, digit or space needs ctrl, alt or cmd with it.
+$TalkDefault = "ctrl+space"
+$ModifierNames = @("ctrl", "alt", "shift", "cmd")
+$ModifierVks = @{ ctrl = @(0x11); alt = @(0x12); shift = @(0x10); cmd = @(0x5B, 0x5C) }
+$ModifierLabels = @{ ctrl = "Ctrl"; alt = "Alt"; shift = "Shift"; cmd = "Win" }
+$KeySynonyms = @{ control = "ctrl"; option = "alt"; command = "cmd"; win = "cmd"; super = "cmd" }
+
+function Get-KeyVk {
+    param([string]$Name)
+    if ($Name -ceq "space") { return 0x20 }
+    if ($Name -cmatch '^[a-z0-9]$') { return [int][char]$Name.ToUpperInvariant() }
+    if ($Name -cmatch '^f([1-9]|1[0-9]|2[0-4])$') { return 0x6F + [int]$Matches[1] }
+    return $null
+}
+
+# The raw setting as quoted in a log line: at most 40 characters, "..." when cut (hotkeys._q).
+function Get-Quoted {
+    param([string]$Text)
+    $t = $Text.Trim()
+    if ($t.Length -le 40) { return $t }
+    return $t.Substring(0, 40) + "..."
+}
+
+# The key as @{ Mods; Vk; Label }, or a throw with the reason (hotkeys.parse's words).
+function ConvertTo-TalkKey {
+    param([string]$Text)
+    $whole = Get-Quoted $Text
+    $mods = @()
+    $key = $null
+    foreach ($raw in $Text.Split([char]'+')) {
+        $part = $raw.Trim().ToLowerInvariant()
+        if (-not $part) { throw ("The shortcut '" + $whole + "' has an empty part. Write it like ctrl+alt+space.") }
+        if ($KeySynonyms.ContainsKey($part)) { $part = $KeySynonyms[$part] }
+        if ($ModifierNames -contains $part) {
+            if ($mods -contains $part) { throw ("'" + $part + "' is named twice in '" + $whole + "'.") }
+            $mods += $part
+        } elseif ($null -ne (Get-KeyVk $part)) {
+            if ($null -ne $key) {
+                throw ("'" + $whole + "' names two keys, '" + $key + "' and '" + (Get-Quoted $part) + "'. Use one key and any modifiers.")
+            }
+            $key = $part
+        } else {
+            throw ("'" + (Get-Quoted $raw) + "' is not a key name. Use space, a-z, 0-9, f1-f24, or ctrl, alt, shift, cmd.")
+        }
+    }
+    if ($null -eq $key) { throw ("'" + $whole + "' has no key, only modifiers. Add a key, such as space.") }
+    $isF = $key -cmatch '^f\d+$'
+    if (-not $isF -and -not (($mods -contains "ctrl") -or ($mods -contains "alt") -or ($mods -contains "cmd"))) {
+        throw ("'" + $whole + "' needs ctrl, alt or cmd with '" + $key + "', or typing would start it. An F key may stand alone.")
+    }
+    $labels = @()
+    foreach ($name in $ModifierNames) { if ($mods -contains $name) { $labels += $ModifierLabels[$name] } }
+    if ($key -eq "space") { $labels += "Space" } else { $labels += $key.ToUpperInvariant() }
+    return @{ Mods = $mods; Vk = (Get-KeyVk $key); Label = ($labels -join "+") }
+}
+
+# -TalkKey (VOICEMODE_PTT_KEY): unset is Ctrl+Space; invalid is Ctrl+Space, said once.
+function Resolve-TalkKey {
+    param([string]$Text)
+    $default = ConvertTo-TalkKey $TalkDefault
+    $word = ([string]$Text).Trim().Trim([char[]]@([char]34, [char]39)).Trim()
+    if (-not $word) { return $default }
+    try {
+        return ConvertTo-TalkKey $word
+    } catch {
+        Log ("VOICEMODE_PTT_KEY: " + $_.Exception.Message.Trim().TrimEnd(".") + "; using " + $default.Label) "Yellow"
+        return $default
+    }
+}
+
+# The one key test, for the key loop and -ReplayKeys. $IsDown answers for one virtual key.
+# Starting a press: the key, and exactly its modifiers. While held ($Held): the key and its
+# modifiers still down; another modifier pressed meanwhile does not end the hold.
+# The key seen down, not held, with any wrong modifier set (one too many, as Ctrl+Alt+Space,
+# or one missing, as Alt+Space or Space alone) blocks it until the key goes up: letting go of
+# Alt or pressing Ctrl afterwards is not a press of Ctrl+Space; a press needs a fresh key-down.
+# This is the Linux and macOS listeners' rule.
+$script:TalkBlocked = $false
+function Test-TalkKeyDown {
+    param([scriptblock]$IsDown, [bool]$Held)
+    if (-not (& $IsDown $Talk.Vk)) { $script:TalkBlocked = $false; return $false }
+    if ($script:TalkBlocked -and -not $Held) { return $false }
+    $missing = $false
+    $extra = $false
+    foreach ($name in $ModifierNames) {
+        $has = $false
+        foreach ($vk in $ModifierVks[$name]) { if (& $IsDown $vk) { $has = $true; break } }
+        $want = $Talk.Mods -contains $name
+        if ($want -and -not $has) { $missing = $true }
+        if ($has -and -not $want) { $extra = $true }
+    }
+    if ($Held) { return (-not $missing) }   # an extra modifier during a hold does not end it
+    if ($missing -or $extra) { $script:TalkBlocked = $true; return $false }
+    return $true
+}
+
+# voicemode.env as voice_pill_state._parse_env reads it: BOM, CRLF, comments and "export"
+# allowed, surrounding quotes dropped, the last assignment wins. "" when absent or unreadable.
+function Get-FileSetting {
+    param([string]$Path, [string]$Name)
+    if (-not $Path) { return "" }
+    $value = ""
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return "" }
+        foreach ($line in [System.IO.File]::ReadAllLines($Path, [System.Text.Encoding]::UTF8)) {
+            $line = $line.Trim()
+            if (-not $line -or $line.StartsWith("#") -or -not $line.Contains("=")) { continue }
+            $at = $line.IndexOf("=")
+            $key = $line.Substring(0, $at).Trim()
+            if ($key.StartsWith("export ")) { $key = $key.Substring(7).Trim() }
+            if ($key -cne $Name) { continue }
+            $v = $line.Substring($at + 1).Trim()
+            if ($v.Length -ge 2 -and $v[0] -eq $v[$v.Length - 1] -and ($v[0] -eq [char]34 -or $v[0] -eq [char]39)) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
+            $value = $v
+        }
+    } catch { return "" }
+    return $value
+}
+
+# Which voicemode.env holds the settings: -SettingsPath, else in relay mode the WSL one.
+function Resolve-SettingsPath {
+    if ($SettingsPath) { return $SettingsPath }
+    if (-not $Native -and $WslHome) {
+        $file = Join-Path $WslHome ".voicemode\voicemode.env"
+        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+        return (Join-Path $WslHome ".voicemode\.voicemode.env")   # upstream's old name
+    }
+    return ""
+}
+
+if (-not ([string]$TalkKey).Trim()) { $TalkKey = Get-FileSetting (Resolve-SettingsPath) "VOICEMODE_PTT_KEY" }
+$Talk = Resolve-TalkKey $TalkKey
+Log ("talk key " + $Talk.Label) "DarkGray"
 
 Add-Type @"
 using System;
@@ -218,7 +378,6 @@ public static class VmlKey {
 "@
 
 $VK_CONTROL = 0x11
-$VK_SPACE   = 0x20
 
 try {
     [void][VmlKey]::Down($VK_CONTROL)
@@ -228,7 +387,7 @@ try {
     exit 1
 }
 
-# Only fire while a terminal has focus, so Ctrl+Space in another app (where it
+# Only fire while a terminal has focus, so the talk key in another app (where Ctrl+Space
 # is often "next input method") cannot grab the microphone.
 #
 # Match the foreground PROCESS, not the window title. Titles are whatever the
@@ -419,13 +578,28 @@ function Get-ReleaseAction {
 if ($ReplayKeys) {
     try {
         $downAt = $null
+        $script:ReplayHeld = @()
         foreach ($item in ($ReplayKeys -split ",")) {
             $parts = $item.Trim() -split ":"
             $ms = [double]$parts[0]
-            if ($parts[1] -eq "down" -and $null -eq $downAt) {
+            $event = $parts[1]
+            if ($event -eq "held") {
+                # These keys are down now; the key loop's own test says whether that is the talk key.
+                $script:ReplayHeld = @()
+                foreach ($name in ([string]$parts[2]).Split([char]'+')) {
+                    $name = $name.Trim().ToLowerInvariant()
+                    if (-not $name) { continue }
+                    if ($KeySynonyms.ContainsKey($name)) { $name = $KeySynonyms[$name] }
+                    if ($ModifierNames -contains $name) { $script:ReplayHeld += $ModifierVks[$name][0] }
+                    else { $script:ReplayHeld += (Get-KeyVk $name) }
+                }
+                $isDown = Test-TalkKeyDown { param($vk) $script:ReplayHeld -contains $vk } ($null -ne $downAt)
+                $event = if ($isDown) { "down" } else { "up" }
+            }
+            if ($event -eq "down" -and $null -eq $downAt) {
                 $downAt = $ms
                 $action = "hold_start"
-            } elseif ($parts[1] -eq "up" -and $null -ne $downAt) {
+            } elseif ($event -eq "up" -and $null -ne $downAt) {
                 $action = Get-ReleaseAction ($ms - $downAt)
                 $downAt = $null
             } else { continue }
@@ -475,7 +649,7 @@ Write-Host "  sender       : $SenderExe $SenderArgs"
 } else {
 Write-Host "  relay        : $RelayHost`:$Port"
 }
-Write-Host "  hotkey       : Ctrl+Space"
+Write-Host ("  hotkey       : " + $Talk.Label)
 Write-Host "  tap (<${TapMaxMs}ms) : stop, back to text"
 Write-Host "  hold         : talk (the mic opens on key-down)"
 Write-Host "  active while : a terminal process has focus"
@@ -486,7 +660,7 @@ Write-Host ""
 # voice turn, so there is nothing to probe natively.
 if (-not $Native) {
 if (Send-Action "press") {
-    Log "relay reachable; watching for Ctrl+Space" "Green"
+    Log ("relay reachable; watching for " + $Talk.Label) "Green"
 } else {
     if (-not $script:RelayToken) {
         Write-Host "  relay token not found yet (see the message above); push-to-talk sends nothing until it is" -ForegroundColor Yellow
@@ -496,7 +670,7 @@ if (Send-Action "press") {
     }
 }
 } else {
-    Log "native: sending through $SenderExe; watching for Ctrl+Space" "Green"
+    Log ("native: sending through " + $SenderExe + "; watching for " + $Talk.Label) "Green"
 }
 
 $down        = $false
@@ -506,8 +680,8 @@ $lastSeen    = $false
 try {
     while ($true) {
         Start-Sleep -Milliseconds 50
-        $isDown = ([VmlKey]::Down($VK_CONTROL)) -and ([VmlKey]::Down($VK_SPACE))
-        if ($isDown -ne $lastSeen) { Log ("keys ctrl+space = " + $isDown) "DarkGray"; $lastSeen = $isDown }
+        $isDown = Test-TalkKeyDown { param($vk) [VmlKey]::Down($vk) } $down
+        if ($isDown -ne $lastSeen) { Log ("keys " + $Talk.Label + " = " + $isDown) "DarkGray"; $lastSeen = $isDown }
 
         if ($isDown -and -not $down) {
             if (-not (Test-TerminalFocused)) {

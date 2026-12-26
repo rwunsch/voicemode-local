@@ -130,3 +130,29 @@ def test_the_indicator_dot_is_labelled_and_driven_by_the_model():
                    '$("orb").setAttribute("aria-label", ',
                    "M.interruptFlash(", "{ interruptedUntil: interruptedUntil }"):
         assert needle in js, needle
+
+
+# -- Dictation (Task 6): one section shows the words, in the pill, beside the Orb, in the box --
+
+def test_the_dictation_section_is_a_status_with_title_and_words():
+    html = (UI / "index.html").read_text(encoding="utf-8")
+    tag, attrs, inner = _tag(html, "dictation")
+    assert tag == "section" and 'role="status"' in attrs and 'aria-live="polite"' in attrs
+    assert 'id="dictationTitle"' in inner and 'id="dictationText"' in inner
+    # Inside the card, right under the top row: the classic pill grows downwards in place.
+    assert html.index('id="card"') < html.index('id="dictation"') < html.index('id="orbStrip"')
+
+
+def test_the_css_shows_the_words_only_where_the_view_puts_them():
+    css = (UI / "pill.css").read_text(encoding="utf-8")
+    orb = (UI / "orb-pill.css").read_text(encoding="utf-8")
+    assert re.search(r"(^|\n)\.dictation\{display:none\}", css)
+    # look A, classic: the pill grows in place; the Orb: a bubble beside it
+    assert "body[data-dictation=pill]:not([data-orb-layout]) .dictation{display:block" in css
+    assert "body[data-orb-layout][data-dictation=pill] .dictation" in orb
+    # the bubble is its own window shape; the strip and the panels wait until it has gone
+    assert "body[data-orb-layout][data-orb-surface=dictation] :is(#orbStrip, #orbStatus, .orb-panel)" in orb
+    # look B: the box page shows nothing but the words
+    assert "body[data-view=dictation] #card > :not(#dictation)" in css
+    # long words wrap, they never widen the window
+    assert "overflow-wrap:anywhere" in css

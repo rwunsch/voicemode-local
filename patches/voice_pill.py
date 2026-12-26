@@ -18,6 +18,11 @@ files are read where upstream keeps them; the pill's own follow the base dir
   <base>/pill/...                                  sessions, pause, overrides, ui
   ~/.claude/sessions/<pid>.json                    Wake: is the woken session busy yet
                                                    (session_wake, read only)
+  <base>/dictation.sock                            the dictation helper's status (dictation_client),
+                                                   only with VOICEMODE_PILL_DICTATION=true (default
+                                                   off: the helper draws its own box): its words go
+                                                   into the snapshot line only, never to a log or a
+                                                   file; a helper keeps this process up
 
 Voice preview (2026-11-17): {"cmd": "preview_voice", "voice": id} asks the first local TTS
 server that lists the voice for one short sentence and plays it in a child process
@@ -58,6 +63,24 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from voice_languages import language_from_id, voice_pairs
 
+try:  # the dictation helper's status (stdlib only, manifest copy beside this file)
+    import dictation_client
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import dictation_client
+    except ImportError:  # an install that never copied it: no dictation in the pill
+        dictation_client = None
+
+try:  # the talk key's name (stdlib only, manifest copy beside this file)
+    import hotkeys
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import hotkeys
+    except ImportError:  # an install that never copied it: the page shows the platform default
+        hotkeys = None
+
 try:  # Wake: wake the last voice session. Absent on an install that never copied it.
     import session_wake as sw
 except ImportError:
@@ -74,6 +97,8 @@ except ImportError:  # POSIX
 
 IDLE_INTERVAL_S = 1.0
 TURN_INTERVAL_S = 0.25
+DICTATION_INTERVAL_S = 0.1    # while a dictation runs: the words follow the speech
+DICTATION_WATCH_S = 0.25      # between snapshots, while a helper is there: its status alone
 # (Robert, 2026-11-10) The pill closes with the last voice session: once no session (and
 # no recent push-to-talk) has been seen for QUIT_GRACE_S, the backend prints {"quit": true}
 # and exits EXIT_DONE; the window closes on that and does not restart it. Never in the
@@ -110,6 +135,8 @@ class Context:
         self.preview_proc = None          # the child playing the sample, while it plays
         self.preview_cut = False          # the guard stopped it: a turn began
         self.level_watch = LevelWatch()   # warns once per process if the Orb never gets a level
+        self.dictation_home = None        # where the dictation helper's endpoint is (see below)
+        self.dictation_seen = False       # the last look found a dictation helper answering
 
     base = property(lambda self: Path(self._base) if self._base else st.default_base(),
                     lambda self, v: setattr(self, "_base", v), doc="pill state dir")
@@ -118,6 +145,10 @@ class Context:
                     doc="upstream's ~/.voicemode: conch, voicemode.env")
     sock = property(lambda self: Path(self._sock) if self._sock else st.control_socket_path(),
                     lambda self, v: setattr(self, "_sock", v), doc="control socket")
+    dictation_home = property(
+        lambda self: Path(self._dictation_home) if self._dictation_home else self.base.parent,
+        lambda self, v: setattr(self, "_dictation_home", v),
+        doc="the base folder holding dictation.sock: the one above the pill state, as the helper")
 
 
 # -- conch files -------------------------------------------------------------
@@ -415,6 +446,18 @@ def ptt_listening(platform, home=None) -> bool:
     return True
 
 
+def ptt_keys(platform, home=None):
+    """The talk key's caps as the listener reads them (Task 7): VOICEMODE_PTT_KEY, else
+    Ctrl+Space, on a Mac VOICEMODE_PTT_MACOS_MODIFIERS + Space; an invalid setting is that
+    default, as in the listener. None without hotkeys.py: the page then shows its default."""
+    if hotkeys is None:
+        return None
+    mac = platform == "mac"
+    hk, _problem = hotkeys.talk_key(st.setting("VOICEMODE_PTT_KEY", None, home),
+                                    st.setting("VOICEMODE_PTT_MACOS_MODIFIERS", None, home), mac=mac)
+    return hotkeys.shown(hk, mac=mac)
+
+
 def _floor_voice(floor, is_holder, sessions, conch, overrides):
     ov = overrides.get(floor["pid"], {})
     own = next((s for s in sessions if s["pid"] == floor["pid"]), {})
@@ -510,12 +553,65 @@ class LevelWatch:
                 "or the MCP server was not restarted after apply (/mcp, reconnect voicemode).")
 
 
+# Dictation (Task 6): what the helper says, for the page (model.js dictationView). Its words
+# are passed on in the snapshot line only: never logged, never written (plan constraint).
+DICTATION_STATES = ("idle", "listening", "writing", "problem")
+
+
+def dictation_view(status):
+    """{state, text, message, lasting} from the helper's status, or None when there is no helper
+    or nothing to show. lasting: a problem of the helper itself (its shortcut cannot be had),
+    shown in the pill, not as a dictation. An idle helper's message stays (ruling R17)."""
+    if not isinstance(status, dict) or status.get("state") not in DICTATION_STATES:
+        return None
+    text, message = status.get("text"), status.get("message")
+    view = {"state": status["state"], "text": text if isinstance(text, str) else "",
+            "message": message if isinstance(message, str) else "",
+            "lasting": status.get("lasting") is True}
+    if view["state"] == "idle" and not view["message"]:
+        return None
+    return view
+
+
+def dictation_running(view) -> bool:
+    """A dictation turn is on: its words or its problem are on screen."""
+    return bool(view) and (view["state"] in ("listening", "writing") or
+                           (view["state"] == "problem" and not view.get("lasting")))
+
+
+# Dictation standalone (Task 8, 2026-12-15): the helper draws its own box, so the pill no
+# longer asks it. The pill's dictation view stays in the code behind this setting, off by
+# default; true (also 1, yes, on) is the old behaviour: the words in the pill's box.
+PILL_DICTATION_SETTING = "VOICEMODE_PILL_DICTATION"
+
+
+def pill_dictation(home=None) -> bool:
+    """The pill shows the dictation helper's words (old behaviour): VOICEMODE_PILL_DICTATION
+    true, from the environment first, then voicemode.env. Default false."""
+    value = (st.setting(PILL_DICTATION_SETTING, "", home) or "").strip().lower()
+    return value in ("true", "1", "yes", "on")
+
+
+def read_dictation(ctx, enabled=None) -> dict:
+    """The helper's status ({} when none answers; dictation_client.status never raises), and
+    remembers whether one answered. {} without asking while the pill's dictation is off.
+    enabled: the setting as the caller already read it (None = read it here)."""
+    if enabled is None:
+        enabled = pill_dictation(ctx.home)
+    if dictation_client is None or not enabled:
+        ctx.dictation_seen = False
+        return {}
+    status = dictation_client.status(ctx.dictation_home)
+    ctx.dictation_seen = bool(status)
+    return status
+
+
 def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=False,
                    last_floor=None, overrides=None, barge=None, ui=None, platform=None, beeps=False,
                    default_voice=st.FALLBACK_VOICE, play=None, wake=None,
                    german=True, ptt_listener=None, german_list=None, voices=None, appearance=None,
                    mic_muted=False, still_after_s=STILL_LISTENING_DEFAULT, now=None,
-                   voice_per_chat=True, show_at=None) -> dict:
+                    voice_per_chat=True, dictation=None, ptt_keys=None, show_at=None) -> dict:
     overrides = overrides or {}
     floor, is_holder = _floor(sessions, conch, last_floor)
     visible = bool(sessions or ptt) and not closed
@@ -596,10 +692,12 @@ def build_snapshot(status, sessions, conch, *, paused=False, ptt=False, closed=F
             "play": play, "wake": wake, "german_available": bool(german),
             "german_voices": list(german_list) if german_list is not None else list(GERMAN_VOICES),
             "ptt": (platform != "mac") if ptt_listener is None else bool(ptt_listener),
+            "ptt_keys": list(ptt_keys) if ptt_keys else None,
             "voices_by_language": dict(voices or {}),
             "voice_per_chat": bool(voice_per_chat), "voice_choices": choices,
             # FELIX #2177: when "show the pill" was last asked; a new value un-minimizes.
-            "show_at": show_at if isinstance(show_at, float) else None}
+            "show_at": show_at if isinstance(show_at, float) else None,
+            "dictation": dictation_view(dictation)}
 
 
 def _barge_enabled(home) -> bool:
@@ -693,7 +791,12 @@ def wake_view(ctx, now=None):
 def gather(ctx) -> dict:
     sessions = st.live_sessions(ctx.base)
     ptt = st.ptt_recent(base=ctx.base)
-    ctx.alive = bool(sessions or ptt)
+    shows_dictation = pill_dictation(ctx.home)
+    dictation = read_dictation(ctx, shows_dictation)
+    # With the pill's dictation on (VOICEMODE_PILL_DICTATION=true), a running dictation helper
+    # keeps the backend up (hidden while the pill is closed), so the words can show in the box;
+    # the close itself is never changed by a dictation. Off (default), the helper is not asked.
+    ctx.alive = bool(sessions or ptt or ctx.dictation_seen)
     play = _play_target(ctx, sessions)
     conch = read_conch(ctx.home)
     barge = {"enabled": _barge_enabled(ctx.home), "available": st.barge_available(),
@@ -713,10 +816,14 @@ def gather(ctx) -> dict:
         default_voice=st.default_voice(ctx.home),
         play={"label": play.label} if play else None, wake=wake_view(ctx), platform=platform,
         german=german_available(ctx.home), ptt_listener=ptt_listening(platform, ctx.home),
+        ptt_keys=ptt_keys(platform, ctx.home),
         german_list=german_voices(ctx.home), voices=voices_by_language(ctx.home, wait=False),
         appearance=pill_appearance(ctx),
         still_after_s=still_after(ctx.home), voice_per_chat=st.voice_per_chat(ctx.home),
-        show_at=st.show_requested(ctx.base))
+        show_at=st.show_requested(ctx.base),
+        dictation=dictation)
+    if not shows_dictation:
+        del snap["dictation"]
     # The Orb on screen, not just chosen: a closed or minimized (dot) pill shows no Orb.
     orb_shown = snap["orb"] and snap["visible"] and not (snap.get("ui") or {}).get("minimized")
     warning = ctx.level_watch.observe(snap["phase"], status, orb_shown, _monotonic())
@@ -1181,6 +1288,8 @@ def _emit(ctx, out) -> float:
         _write_replies(ctx, out)
     out.write(json.dumps(snap) + "\n")
     out.flush()
+    if dictation_running(snap.get("dictation")):
+        return DICTATION_INTERVAL_S
     return TURN_INTERVAL_S if snap["phase"] in ("speaking", "listening", "holding") else IDLE_INTERVAL_S
 
 
@@ -1245,6 +1354,7 @@ def run_stdio(ctx, stdin_fd=0, out=None):
     buf, interval = b"", _emit(ctx, out)
     last_alive = started
     next_at = time.monotonic() + interval
+    watch_at = time.monotonic() + DICTATION_WATCH_S
     while True:
         now = time.monotonic()
         if ctx.quit:
@@ -1253,7 +1363,10 @@ def run_stdio(ctx, stdin_fd=0, out=None):
             last_alive = now
         elif now - started >= START_GRACE_S and now - last_alive >= QUIT_GRACE_S:
             return _quit(ctx, out)
-        chunk = source.wait(max(0.0, next_at - time.monotonic()))
+        # While a dictation helper is there, its status alone is asked between snapshots, so a
+        # dictation that starts shows at once rather than at the next 1 s idle snapshot.
+        watching = ctx.dictation_seen and next_at > watch_at
+        chunk = source.wait(max(0.0, (watch_at if watching else next_at) - time.monotonic()))
         sent = False
         if chunk is not None:
             if not chunk:
@@ -1268,9 +1381,13 @@ def run_stdio(ctx, stdin_fd=0, out=None):
                 except Exception as e:  # one bad command must not end the pill
                     print(f"voice_pill: command failed: {e}", file=sys.stderr)
                 sent = True
+        if not sent and watching and time.monotonic() >= watch_at:
+            watch_at = time.monotonic() + DICTATION_WATCH_S
+            sent = dictation_running(dictation_view(read_dictation(ctx)))
         if sent or time.monotonic() >= next_at:
             interval = _emit(ctx, out)
             next_at = time.monotonic() + interval
+            watch_at = time.monotonic() + DICTATION_WATCH_S
 
 
 def _install_stop_signals() -> None:

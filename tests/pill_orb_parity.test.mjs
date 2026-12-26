@@ -137,6 +137,7 @@ const VM_FIELD_IN_THE_ORB = {
   voice: "voiceMenu.current", language: "voiceMenu.language", keys: "orbView",
   barge: "orbView", beeps: "orbView", voices: "voiceMenu.items", languages: "vm",
   session: "orbView", stateText: "orbView", wakeText: "orbView.stateText", waitingText: "orbView",
+  dictationNote: "orbView.stateText",                     // R17: the status line between turns, both looks
 };
 
 test("every field of the classic view model reaches the Orb", () => {

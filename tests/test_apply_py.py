@@ -146,11 +146,23 @@ INTENDED_SINCE_BASELINE: list = [
     # Review 2026-12-15: the voice-fallback stand-in goes to local servers only (first written
     # into patch_voice_fallback.py's output, which change control refuses; now its own step)
     ("patch_voice_fallback_route.py", ["simple_failover.py"], "(voice fallback route)"),
+    # dictation standalone (2026-12-15): the recorder leaves a listening heartbeat
+    ("patch_listening_beat.py", ["tools/converse.py"], "(listening beat)"),
 ]
 # Modules added as "copy" steps since BASELINE (their "to" names). Empty at the baseline.
 INTENDED_COPIES_SINCE_BASELINE: list = [
     "ui/pill/orb-pill.css", "ui/pill/orb-pill.js", "ui/pill/orb-felix.png",
     "ui/pill/orb-felix-motion.webp", "ui/pill/spectrum.js", "ui/pill/spectrum.NOTICES.txt",
+    # dictation (2026-12-04): shortcut names
+    "hotkeys.py",
+    # dictation (2026-12-04): recording rules and live words
+    "dictation_core.py",
+    # dictation (2026-12-04): the dictation turn
+    "dictation.py",
+    # dictation (2026-12-04): the helper's status client, for the pill
+    "dictation_client.py",
+    # dictation standalone (2026-12-15): voice state from another voice home, read only
+    "dictation_voice_home.py",
 ]
 
 

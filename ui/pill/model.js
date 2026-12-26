@@ -96,7 +96,17 @@
     return r.state === "waiting" ? r.position || 1e6 : 2e6;
   }
 
-  function keysFor(platform) {
+  // keys: the talk key's caps from the snapshot (VOICEMODE_PTT_KEY, Task 7); none from an
+  // older backend: the platform's default. On a Mac the stop key is its modifiers + Escape,
+  // and a key with no modifiers has none.
+  function keysFor(platform, keys) {
+    if (Array.isArray(keys) && keys.length) {
+      var rows = [{ keys: keys.slice(), text: "tap: voice off, hold: talk" }];
+      if (platform === "mac" && keys.length > 1) {
+        rows.push({ keys: keys.slice(0, -1).concat(["Escape"]), text: "voice off" });
+      }
+      return rows;
+    }
     if (platform === "mac") {
       return [{ keys: ["Control", "Option", "Space"], text: "tap: voice off, hold: talk" },
         { keys: ["Control", "Option", "Escape"], text: "voice off" }];
@@ -229,6 +239,39 @@
     return current;
   }
 
+  // Dictation (Task 6): the words while the dictation shortcut is held. s.dictation is the
+  // backend's {state, text, message, lasting} from the dictation helper, or null. Where they show
+  // (spec, Robert 2026-12-03): "pill" = look A, the classic pill grows in place or the Orb gets a
+  // bubble beside it; "box" = look B, the box at the bottom of the screen, when the pill is not
+  // on screen as a pill (closed or quit, minimized, slid out of view, the narrow strip); null =
+  // nothing to show. One place per snapshot, so the box never shows beside the grown pill.
+  // opts: {ui: the page's own UI state (default s.ui), hidden: the page was quit, connected}.
+  // note: an idle helper's message (ruling R17: an invalid shortcut setting) or a lasting
+  // problem (the shortcut is taken), shown in the pill's status line, never in the box.
+  var DICTATION_CHARS = 230;
+  var DICTATION_TITLES = { listening: "Listening", writing: "Writing" };
+  function dictationView(s, opts) {
+    var o = opts || {}, d = s && s.dictation;
+    var none = { place: null, state: "", title: "", text: "", note: "" };
+    if (!d || typeof d !== "object" || o.connected === false) return none;
+    var message = typeof d.message === "string" ? d.message : "";
+    if (d.state === "idle" || (d.state === "problem" && d.lasting === true)) {
+      return Object.assign(none, { note: message ? "Dictation: " + message : "" });
+    }
+    var title = DICTATION_TITLES[d.state] || (d.state === "problem" ? message : "");
+    if (!title) return none;
+    var text = d.state === "problem" || typeof d.text !== "string" ? "" : Array.from(d.text).slice(-DICTATION_CHARS).join("");
+    var ui = o.ui || s.ui || {};
+    var place;
+    if (s.visible !== true || o.hidden) place = "box";
+    else if (appearanceOf(s, ui).orb) place = ui.minimized && s.platform !== "mac" ? "box" : "pill";
+    else {
+      var mode = presentation(ui);
+      place = mode === "pill" || mode === "expanded" || mode === "docked" ? "pill" : "box";
+    }
+    return { place: place, state: d.state, title: title, text: text, note: "" };
+  }
+
   function viewModel(snapshot, lastSeenMs, nowMs, extra) {
     var connected = !!snapshot && lastSeenMs != null && nowMs - lastSeenMs <= STALE_MS;
     var off = { enabled: false };
@@ -240,7 +283,7 @@
         indicator: indicatorFor("disconnected", "", false),
         inTurn: false, pickersEnabled: false, minimizeEnabled: true, queue: [], queueMore: "", voice: null, language: null, keys: [], session: "", stateText: LABELS.disconnected, waitingText: "",
         barge: { visible: false, on: false, enabled: false, countText: "" }, beeps: { on: false }, voices: VOICES, languages: LANGUAGES,
-        wakeText: "" };
+        wakeText: "", dictationNote: "" };
     }
     var s = snapshot, phase = s.phase || "idle", ui = s.ui || {}, barge = s.barge || {};
     var count = barge.count || 0;
@@ -288,6 +331,7 @@
     var wakeText = s.wake && s.wake.text ? s.wake.text : "";
     var interrupted = !!(extra && extra.interruptedUntil != null && nowMs < extra.interruptedUntil);
     var mode = presentation(ui);
+    var dictationNote = dictationView(s).note;
     return {
       connected: true, phase: phase, inTurn: inTurn, label: LABELS[phase] || LABELS.idle, mode: mode,
       side: mode === "docked" || mode === "rail" || mode === "tab" ? (ui.side === "left" ? "left" : "right") : null,
@@ -307,7 +351,7 @@
       }),
       queueMore: rows.length > MAX_ROWS ? "+" + (rows.length - MAX_ROWS) + " more queued" : "",
       voice: s.voice || null, language: language,
-      keys: s.ptt === false ? [] : keysFor(s.platform), // no listener runs: no shortcut to show
+      keys: s.ptt === false ? [] : keysFor(s.platform, s.ptt_keys), // no listener runs: no shortcut to show
       barge: { visible: !!barge.available, on: !!barge.enabled, enabled: true,
         countText: count + (count === 1 ? " interruption today" : " interruptions today") },
       beeps: { on: !!s.beeps },
@@ -315,7 +359,9 @@
       session: name,
       stateText: interrupted ? TONE_TEXT.interrupted : wakeText
         || (phase === "listening" && s.still_listening ? STILL_LISTENING_TEXT : "")
+        || ((phase === "idle" || phase === "working") && dictationNote)
         || STATE_TEXT[phase] || LABELS[phase] || LABELS.idle,
+      dictationNote: dictationNote,
       wakeText: wakeText,
       waitingText: waiting ? "+" + waiting + " waiting" : "",
     };
@@ -522,7 +568,7 @@
     anotherAnswerAfterSend: anotherAnswerAfterSend, PREVIEW_SHOW_MS: PREVIEW_SHOW_MS, PREVIEW_PENDING_MS: PREVIEW_PENDING_MS,
     interruptFlash: interruptFlash, FLASH_MS: FLASH_MS, GUARD_MS: GUARD_MS, STILL_LISTENING_TEXT: STILL_LISTENING_TEXT, clickBarge: clickBarge, bargeShown: bargeShown, PENDING_MS: PENDING_MS, incomingKind: incomingKind, showRequest: showRequest, nextHidden: nextHidden, quitStep: quitStep, presentation: presentation, orbLevel: orbLevel, viewModel: viewModel,
     orbSurfaceVisible: orbSurfaceVisible, orbMotion: orbMotion, felixStep: felixStep, orbLevelTarget: orbLevelTarget, orbHaloTarget: orbHaloTarget, orbLevelFollow: orbLevelFollow, orbHaloStyle: orbHaloStyle, orbHaloLoop: orbHaloLoop, ORB_HALO: ORB_HALO, surfaceVisibleAfter: surfaceVisibleAfter,
-    orbView: orbView, voiceMenu: voiceMenu, commandFor: commandFor, aimedAt: aimedAt,
+    orbView: orbView, voiceMenu: voiceMenu, dictationView: dictationView, DICTATION_CHARS: DICTATION_CHARS, commandFor: commandFor, aimedAt: aimedAt,
     LABELS: LABELS, STATE_TEXT: STATE_TEXT, HINTS: HINTS, appearanceOf: appearanceOf, createGuard: createGuard, languageOf: languageOf, voiceForLanguage: voiceForLanguage, VOICES: VOICES, GERMAN_VOICES: GERMAN_VOICES, LANGUAGES: LANGUAGES, STALE_MS: STALE_MS };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.PillModel = api;

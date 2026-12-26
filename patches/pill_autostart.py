@@ -15,6 +15,10 @@ window only when all of these hold:
 The window closes itself when no session is left (voice_pill.EXIT_DONE), so nothing this
 starts outlives the last voice session for long.
 
+A dictation (Task 6) starts it through start_for_dictation() instead: the same rules except the
+user's close, which neither keeps it away nor is changed, so a quit pill shows only the
+dictation box; its backend then stays up, hidden, while the dictation helper runs.
+
 Every start from here may replace another install's unused pill (-Takeover / --takeover): a
 start comes only from a voice turn or "show the pill". The window asks its backend whether the
 running pill is in use (voice_pill.may_replace); if it is, or that is not known, it stays and
@@ -299,6 +303,11 @@ def start(base=None, show=False) -> tuple[str, str]:
         return ("not_due", f"a pill start was already made in the last {int(LAUNCH_SPACING_S)} s" if replace else "")
     if replace is not None:
         st._write_json(st._base(base) / "takeover.json", {"pid": replace, "at": time.time()})
+    return _launch(base)
+
+
+def _launch(base) -> tuple[str, str]:
+    """Start the window process now: ("started", "") or ("failed", why)."""
     # Replaced by the real answer, or removed by the backend that comes up. Written here because
     # the window may get no answer to its question, and then nobody else can write one.
     st.set_blocked(f"The pill window was started but gave no answer; see {st._base(base) / 'autostart.log'} "
@@ -315,6 +324,21 @@ def start(base=None, show=False) -> tuple[str, str]:
     if proc is None:
         return ("failed", last_failure or f"the window process could not be started; see {st._base(base) / 'autostart.log'}")
     return ("started", "")
+
+
+def start_for_dictation(base=None) -> tuple[str, str]:
+    """The window for a dictation (Task 6): the words show in the pill, or in its box when the
+    pill is not on screen. Started as start() would, except that a user's close (Quit pill) does
+    not keep it away and is never changed: the window comes up hidden and shows only the box.
+    Never replaces a running pill. ("started", ""), ("not_due", "") or ("failed", why)."""
+    kind = platform_kind()
+    if kind is None or not st.pill_enabled() or not autostart_on():
+        return ("not_due", "")
+    if kind == "macos" and not Path(mac_python()).exists():
+        return ("not_due", "")
+    if backend_alive(base) or not _launch_due(base):
+        return ("not_due", "")
+    return _launch(base)
 
 
 def ensure(base=None) -> bool:

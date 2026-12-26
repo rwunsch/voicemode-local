@@ -122,6 +122,29 @@ When the user says voice mode ends the turn too late or too early, or background
 
 **Conversation text** (`patches/patch_conversation_text.py`): default unchanged; `VOICEMODE_SAVE_CONVERSATION_TEXT=false` stops storing conversation text (no exchanges log, TTS_START / STT_COMPLETE events carry only `"chars"`, no transcription files even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG). Log lines and SAVE_AUDIO are not covered; see `docs/conversation-text/README.md`.
 
+## Dictation (Windows, branch feat/dictation)
+
+Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are pasted at the
+cursor in any app, through a local speech server. Windows only. Off by default.
+**Paste (ruling R-PASTE, 2026-12-15):** `VOICEMODE_DICTATE_INSERT=paste` (default) saves the
+clipboard, puts the words on it kept out of clipboard history and the cloud clipboard, presses
+Ctrl+V, and puts the old clipboard back after 0.3 s unless something new was copied; `type` types
+instead, 40 ms per character (unpaced typing garbled the Windows 11 Notepad). Invalid = paste,
+said in `dictate status`.
+**Standalone (2026-12-15):** the helper runs on its own, with or without voice; the voice host no
+longer starts it, and `VOICEMODE_DICTATE=on` in an environment starts nothing. Switch it with
+`voicemode_native.py dictate on|off|status`: on writes `voicemode-dictation.cmd` to the Startup
+folder (start at sign-in), fills `VOICEMODE_DICTATE_VOICE_HOME` once (the WSL `~/.voicemode`, read
+only over `\\wsl.localhost`, so WSL voice listening, muted or paused blocks dictation) and starts
+the helper now; off removes the entry and stops it. Speech server: `VOICEMODE_DICTATE_STT_URLS`,
+else loopback `VOICEMODE_STT_BASE_URLS` (local, then the voice home's): the first in list order
+that answers `/health` within 0.5 s; none = the native whisper.cpp, leased for STT only, released after 10 min idle. Words
+show in the helper's own box (Win32, never takes the focus); the pill no longer shows dictation
+(`VOICEMODE_PILL_DICTATION=true` = old behaviour). Helper problems show in `dictate status`.
+Nothing is stored: no audio or words on disk, in logs or in command lines. Push-to-talk's key is
+`VOICEMODE_PTT_KEY` (default Ctrl+Space), matched with exactly its modifiers; the same keys for
+both = dictation registers nothing. Not yet run on real Windows. See `docs/dictation/README.md`.
+
 ## Never End a Voice Conversation on Your Own Initiative
 
 Only the **user** ends a voice conversation (e.g. "goodbye", "that's all",

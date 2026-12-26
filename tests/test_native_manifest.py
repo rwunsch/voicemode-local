@@ -36,6 +36,8 @@ FELIX_OURS = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py"]
 # Ours, native only. Runs last. (patch_windows_tempfile.py stood first here until it was retired
 # for 9.2.0: upstream #587 closes each temp file before deleting it.)
 NATIVE_OURS = ["patch_native_client_folder.py"]
+# Modules copied on native Windows only ("to" names): nothing else may differ between the lists.
+NATIVE_ONLY_COPIES = ["dictation_windows.py", "dictation_box_windows.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
@@ -153,6 +155,12 @@ ECHO_LINES = [
     b'    {"patch": "patch_echo_in_chat.py", "targets": ["tools/converse.py"], "why": "converse\'s description asks the agent to write each spoken turn into the chat as > **Claude (voicemode):** / > **User (voicemode):**; VOICEMODE_ECHO_IN_CHAT=false turns it off, VOICEMODE_ECHO_ASSISTANT_LABEL / VOICEMODE_ECHO_USER_LABEL name the speakers"},\n',
 ]
 ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
+# Dictation standalone (2026-12-15): the recorder leaves a listening heartbeat; right after
+# patch_echo_in_chat in both lists.
+BEAT_LINES = [
+    b'    {"patch": "patch_listening_beat.py", "targets": ["tools/converse.py"], "why": "while the recorder listens (VAD loop or fixed-length fallback) a daemon thread leaves a listening heartbeat (pill/listening.json, until = now + 2 s, every 0.5 s) and removes it when the recorder ends, so a Windows dictation helper can tell the microphone is taken; no audio or words"},\n',
+]
+BEAT_PATCHES = [("patch_listening_beat.py", ["tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text
 # does; right after patch_heard_text_switch in both lists.
 HEARD_LINES = [
@@ -176,15 +184,30 @@ ROUTE_LINES = [
     b'    {"patch": "patch_voice_fallback_route.py", "targets": ["simple_failover.py"], "why": "the voice-fallback stand-in is sent to local servers only, none that timed out or refused this turn (never the cloud); needs patch_voice_fallback"},\n',
 ]
 ROUTE_PATCHES = [("patch_voice_fallback_route.py", ["simple_failover.py"])]
+# Dictation (2026-12-04): the shortcut names module, a copy step in both lists, right after
+# patch_silence_default.
+HOTKEYS_LINES = [
+    b'    {"copy": "hotkeys.py", "to": "hotkeys.py", "why": "shortcut names for dictation and push-to-talk: ctrl+alt+space written as text, parsed and drawn on key caps"},\n',
+    b'    {"copy": "dictation_core.py", "to": "dictation_core.py", "why": "dictation rules with no I/O: when a recording counts, when to ask for live words, what to type"},\n',
+    b'    {"copy": "dictation.py", "to": "dictation.py", "why": "the dictation turn: microphone, live words, final recognition and typing, driven by a shortcut; nothing dictated is stored or logged"},\n',
+    b'    {"copy": "dictation_client.py", "to": "dictation_client.py", "why": "the dictation helper\'s status, read from its owner-only endpoint (dictation.sock) within 0.3 s; for the pill"},\n',
+    b'    {"copy": "dictation_voice_home.py", "to": "dictation_voice_home.py", "why": "dictation\'s voice state from another voice home (VOICEMODE_DICTATE_VOICE_HOME, e.g. the WSL voice seen from Windows), read only, within the 0.3 s press bound; never deletes the other side\'s pause"},\n',
+]
+# Dictation (2026-12-04): Windows keys and typing, native list only, right after dictation.py.
+WINDOWS_DICTATION_LINES = [
+    b'    {"copy": "dictation_windows.py", "to": "dictation_windows.py", "why": "dictation on Windows: the shortcut through RegisterHotKey, its release through GetAsyncKeyState, typing through SendInput; native Windows only"},\n',
+    # Dictation standalone (2026-12-15, Task 5): the helper's own word box, right after it.
+    b'    {"copy": "dictation_box_windows.py", "to": "dictation_box_windows.py", "why": "the dictation helper\'s own word box on Windows: a plain Win32 window drawn with GDI, never activated, click-through, bottom centre of the active monitor; shows Listening, Writing or the problem, the words never leave the process; native Windows only"},\n',
+]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
     # patches in the order the manifests apply them
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + ROUTE_LINES,
-                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + ROUTE_PATCHES,
-                      "copies": ORB_COPIES, "edits": ORB_EDITS},
-    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + ROUTE_LINES,
-                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + ROUTE_PATCHES,
-                              "copies": ORB_COPIES, "edits": ORB_EDITS},
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + ROUTE_LINES,
+                      "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES + ROUTE_PATCHES,
+                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py"], "edits": ORB_EDITS},
+    "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES + ROUTE_LINES,
+                              "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES + ROUTE_PATCHES,
+                              "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py", "dictation_windows.py", "dictation_box_windows.py"], "edits": ORB_EDITS},
 }
 LISTS = {"manifest.json": [], "manifest.windows.json": ["--native-windows"]}
 
@@ -234,7 +257,9 @@ def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     assert native[-len(ours):] == ours and [s["patch"] for s in ours] == NATIVE_OURS
     assert ours[0]["targets"] == ["tools/converse.py"]
     # The provider-keys step is deliberately default-only (FELIX never sets a provider key).
-    assert [s for s in native if s not in added and s not in ours] == \
+    only = [s for s in native if s.get("copy") in NATIVE_ONLY_COPIES]
+    assert [s["to"] for s in only] == NATIVE_ONLY_COPIES
+    assert [s for s in native if s not in added and s not in ours and s not in only] == \
         [s for s in default if s.get("patch") != "patch_env_provider_keys.py"]
     # FELIX's order: listen_overrun, simple_failover, then its three (turns_playback_stop
     # stood between the first two until it was retired for 9.2.0).
@@ -271,7 +296,7 @@ def test_native_output_differs_from_default_only_by_felixs_patches_and_the_clien
     _apply(PATCHES / "apply.py", default)
     _apply(PATCHES / "apply.py", native, "--native-windows")
     d, n = _files(default), _files(native)
-    assert set(d) == set(n)
+    assert set(n) == set(d) | set(NATIVE_ONLY_COPIES)
     assert {rel for rel in d if d[rel] != n[rel]} == {"tools/converse.py", "server.py",
                                                      "config.py", "tools/configuration_management.py"}
     assert "VML: ENV PROVIDER KEYS" in d["config.py"].decode("utf-8")

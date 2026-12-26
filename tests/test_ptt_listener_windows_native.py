@@ -10,6 +10,8 @@ tests/test_ptt_listener_windows_native_windows.py, on Windows.
 import re
 import shutil
 import subprocess
+import tempfile
+import uuid
 from pathlib import Path
 
 import pytest
@@ -73,7 +75,13 @@ def test_the_sender_is_told_the_outcome_words_the_client_answers():
         assert f'"{word}"' in TEXT and f'"{word}"' in client, word
 
 
+# A settings file that never exists, so no run reads the real WSL ~/.voicemode/voicemode.env.
+NO_SETTINGS = Path(tempfile.gettempdir()) / f"vml-test-no-such-{uuid.uuid4().hex}" / "voicemode.env"
+
+
 def _ps(*args, timeout=60):
+    if "-SettingsPath" not in args:
+        args = (*args, "-SettingsPath", _win(NO_SETTINGS))
     script = subprocess.run(["wslpath", "-w", str(PS1)], capture_output=True, text=True).stdout.strip()
     return subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *args],
                           capture_output=True, text=True, timeout=timeout)
@@ -81,6 +89,18 @@ def _ps(*args, timeout=60):
 
 def _win(path):
     return subprocess.run(["wslpath", "-w", str(path)], capture_output=True, text=True).stdout.strip()
+
+
+def test_every_run_passes_a_settings_file_that_is_not_the_real_one(monkeypatch):
+    """Without -SettingsPath a relay-mode run reads the real WSL ~/.voicemode/voicemode.env."""
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: calls.append(argv) or
+                        subprocess.CompletedProcess(argv, 0, "C:\\x", ""))
+    _ps("-Port", "9", "-SendAction", "short_press")
+    argv = calls[-1]
+    assert "-SettingsPath" in argv and argv[argv.index("-SettingsPath") + 1], argv   # "" would read the real one
+    _ps("-SettingsPath", "C:\\given.env")
+    assert calls[-1].count("-SettingsPath") == 1 and "C:\\given.env" in calls[-1], calls[-1]
 
 
 @needs_powershell
@@ -267,3 +287,141 @@ def test_a_wsl_home_not_found_at_start_is_looked_up_again():
     body = TEXT.split("function Get-RelayToken", 1)[1].split("\nfunction ", 1)[0]
     assert "Get-WslHome" in body and "WslHomeTried" in body and "-ge 30" in body
     assert "$script:TokenPath = Join-Path" in body
+
+
+# --- Task 7: the talk key is a setting (VOICEMODE_PTT_KEY), matched exactly --------------------
+# Replay "<ms>:held:<keys>" says which keys are down from then on ("" = none); it goes through
+# the same test the key loop uses, so these runs check the real matching, not a copy of it.
+
+def _replayed(tmp_path, keys, *extra, env=None):
+    import os
+    import uuid
+    log = tmp_path / f"ptt-{uuid.uuid4().hex}.log"   # one log per run: Log appends
+    run_env = None
+    if env is not None:
+        run_env = {**os.environ, **env, "WSLENV": ":".join(env)}
+    if "-SettingsPath" not in extra:   # never the real WSL ~/.voicemode/voicemode.env
+        extra = (*extra, "-SettingsPath", _win(tmp_path / "no-such-voicemode.env"))
+    script = subprocess.run(["wslpath", "-w", str(PS1)], capture_output=True, text=True).stdout.strip()
+    done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
+                           "-Port", "9", "-LogPath", _win(log), *extra, "-ReplayKeys", keys],
+                          capture_output=True, text=True, timeout=60, env=run_env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    text = log.read_text(encoding="utf-8-sig")
+    return re.findall(r"replay (\w+) sent=", text), text
+
+
+@needs_powershell
+@pytest.mark.parametrize("keys,expected", [
+    ("0:held:ctrl+space,1200:held:", ["hold_start", "hold_release"]),
+    ("0:held:ctrl+shift+space,1200:held:", []),      # the bug: this talked
+    ("0:held:ctrl+alt+space,1200:held:", []),        # dictation's default: this talked
+    ("0:held:ctrl+win+space,1200:held:", []),
+    ("0:held:space,1200:held:", []),
+    ("0:held:ctrl+space,500:held:ctrl,900:held:", ["hold_start", "short_press"]),   # Space up ends it
+    ("0:held:ctrl+space,500:held:ctrl+shift+space,1200:held:", ["hold_start", "hold_release"]),
+    # Fix round 1: letting go of the extra modifier first is not a fresh press of Ctrl+Space
+    ("0:held:ctrl+alt+space,300:held:ctrl+space,1500:held:", []),
+    ("0:held:ctrl+shift+space,300:held:ctrl+space,1500:held:", []),
+    # ... also when a required modifier was missing too: Alt+Space, press Ctrl, let go of Alt
+    ("0:held:alt+space,300:held:ctrl+alt+space,500:held:ctrl+space,1700:held:", []),
+    ("0:held:alt+space,300:held:ctrl+space,1500:held:", []),   # both changed between two polls
+    # ... and Space down before Ctrl (Ctrl missing) is not a press of Ctrl+Space either
+    ("0:held:space,300:held:ctrl+space,1500:held:", []),
+    # ... but Space let go and pressed again is one
+    ("0:held:ctrl+alt+space,300:held:ctrl+space,400:held:ctrl,500:held:ctrl+space,1700:held:",
+     ["hold_start", "hold_release"]),
+    ("0:held:ctrl+alt+space,300:held:,400:held:ctrl+space,1600:held:", ["hold_start", "hold_release"]),
+    # a required modifier let go ends a hold (as before)
+    ("0:held:ctrl+space,1000:held:space,1100:held:", ["hold_start", "hold_release"]),
+])
+def test_ctrl_space_is_matched_exactly(tmp_path, keys, expected):
+    sent, text = _replayed(tmp_path, keys)
+    assert sent == expected
+    assert "talk key Ctrl+Space" in text
+
+
+@needs_powershell
+def test_the_talk_key_parameter_and_setting_f9(tmp_path):
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-TalkKey", "f9")
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+    sent, _ = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", "-TalkKey", "f9")
+    assert sent == []
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", env={"VOICEMODE_PTT_KEY": "f9"})
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+
+
+@needs_powershell
+def test_an_invalid_talk_key_is_ctrl_space_and_the_log_says_why(tmp_path):
+    sent, text = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", env={"VOICEMODE_PTT_KEY": "ctrl+bogus"})
+    assert sent == ["hold_start", "hold_release"]
+    assert "VOICEMODE_PTT_KEY" in text and "'bogus' is not a key name" in text
+    assert "using Ctrl+Space" in text and "talk key Ctrl+Space" in text
+
+
+# Fix round 1, point 4: in WSL relay mode the listener is started from the Windows Startup
+# folder (voicemode-ptt.cmd, no -TalkKey) with only the Windows environment, so it reads
+# VOICEMODE_PTT_KEY from the WSL ~/.voicemode/voicemode.env, as the Pill does.
+@needs_powershell
+def test_relay_mode_reads_the_talk_key_from_voicemode_env(tmp_path):
+    env_file = tmp_path / "voicemode.env"
+    env_file.write_text('\ufeff# push-to-talk\nVOICEMODE_PTT_KEY=ctrl+space\n'
+                        'export VOICEMODE_PTT_KEY="f9"\r\n', encoding="utf-8")
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-SettingsPath", _win(env_file))
+    assert sent == ["hold_start", "hold_release"] and "talk key F9" in text
+    # the environment wins over the file, and -TalkKey over both (as patches/hotkeys reads it)
+    sent, text = _replayed(tmp_path, "0:held:f9,1200:held:", "-SettingsPath", _win(env_file),
+                           env={"VOICEMODE_PTT_KEY": "ctrl+space"})
+    assert sent == [] and "talk key Ctrl+Space" in text
+    sent, text = _replayed(tmp_path, "0:held:f10,1200:held:", "-SettingsPath", _win(env_file),
+                           "-TalkKey", "f10")
+    assert sent == ["hold_start", "hold_release"] and "talk key F10" in text
+
+
+@needs_powershell
+def test_an_invalid_talk_key_in_voicemode_env_is_ctrl_space_and_said(tmp_path):
+    env_file = tmp_path / "voicemode.env"
+    env_file.write_text("VOICEMODE_PTT_KEY=ctrl+bogus\n", encoding="utf-8")
+    sent, text = _replayed(tmp_path, "0:held:ctrl+space,1200:held:", "-SettingsPath", _win(env_file))
+    assert sent == ["hold_start", "hold_release"]
+    assert "'bogus' is not a key name" in text and "talk key Ctrl+Space" in text
+
+
+def test_relay_mode_finds_voicemode_env_in_the_wsl_home():
+    code = _code()
+    assert 'Join-Path $WslHome ".voicemode\\voicemode.env"' in code
+    assert "-not $Native" in code[code.index("function Resolve-SettingsPath"):][:800]
+
+
+@needs_powershell
+def test_the_raw_talk_key_in_the_log_is_capped_at_40_characters(tmp_path):
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", "ctrl+" + "x" * 200)
+    assert "VOICEMODE_PTT_KEY:" in log and "using Ctrl+Space" in log
+    assert "x" * 41 not in log
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", "ctrl+alt+" + "z" * 200 + "+space")
+    assert "z" * 41 not in log and "VOICEMODE_PTT_KEY:" in log
+
+
+@needs_powershell
+@pytest.mark.parametrize("text", ["Ctrl + Alt+SPACE", "control+option+space", "win+k", "f24", "shift+f1",
+                                  "ctrl+shift+7", '"f9"', "space", "a", "ctrl", "ctrl+ctrl+space",
+                                  "ctrl+a+b", "f25", "ctrl++space", "banana"])
+def test_the_script_reads_a_key_as_hotkeys_py_does(tmp_path, text):
+    import sys
+    sys.path.insert(0, str(REPO / "patches"))
+    try:
+        import hotkeys
+    finally:
+        sys.path.pop(0)
+    hk, problem = hotkeys.talk_key(text)
+    _, log = _replayed(tmp_path, "0:up", "-TalkKey", text)
+    assert ("talk key " + "+".join(hotkeys.shown(hk))) in log
+    assert (" is not a key name" in log or "VOICEMODE_PTT_KEY:" in log) == bool(problem), log
+
+
+def test_the_key_loop_and_the_replay_share_one_test():
+    code = _code()
+    loop = code[code.index("while ($true)"):]
+    assert "Test-TalkKeyDown" in loop[:loop.index("if ($isDown -and -not $down)")]
+    replay = code[code.index("if ($ReplayKeys)"):code.index("if ($SendAction.Count -gt 0)")]
+    assert "Test-TalkKeyDown" in replay

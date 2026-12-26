@@ -20,7 +20,12 @@
     syncTheme();
     if (scheme && scheme.addEventListener) scheme.addEventListener("change", syncTheme);
 
+    // Dictation's look A in the Orb (Robert, 2026-12-03): a bubble beside the Orb, its own
+    // window shape, while app.js shows the words in the pill (model.js dictationView). It
+    // outranks the strip and the panels for as long as it shows; they come back after.
+    function dictating() { return !!(vm && vm.dictation && vm.dictation.place === "pill"); }
     function surfaceFor(visible) {
+      if (dictating()) return "dictation";
       if (!visible) return "compact";
       return panel === "settings" ? "settings" : panel ? "menu" : "strip";   // the keyboard help is menu-sized
     }
@@ -53,13 +58,15 @@
       menu.hidden = panel !== "menu";
       settings.hidden = panel !== "settings";
       keys.hidden = panel !== "keyboard";
-      if (visible || first) {
+      if (visible || first || dictating()) {
         clearTimeout(closeTimer);
         layout(surfaceFor(visible));
+      } else if (body.dataset.orbSurface === "dictation") {
+        layout("compact");                  // the words have gone: straight back to the Orb
       } else if (was) {
         clearTimeout(closeTimer);
         closeTimer = setTimeout(function () {
-          if (active && body.dataset.orbReveal === "false") layout("compact");
+          if (active && body.dataset.orbReveal === "false" && !dictating()) layout("compact");
         }, EXIT_MS);
       }
       watchMenu(opened && panel === "menu");
