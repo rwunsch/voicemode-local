@@ -895,3 +895,30 @@ def test_bare_404_from_a_server_that_lists_the_voice_is_not_called_uninstalled()
 @pytest.mark.parametrize("error", ["Error code: 404 - {'detail': 'Not Found'}", "Error code: 400"])
 def test_only_a_404_without_a_body_counts(error):
     assert not vf.is_unknown_voice_error(error, "af_nobody")
+
+
+# tts_chunks adds its own note to each attempt's error when part 1 of a long reply fails
+CHUNK_NOTE = " (part 1 of 3; 0 parts were spoken before it, and the rest of the reply was not sent)"
+
+
+def test_bare_404_on_the_first_part_of_a_long_reply_still_gets_a_stand_in():
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice == "dm_martin":
+            return True, {}, {"base_url": KOKORO, "voice": voice}
+        return False, None, {"parts_spoken": 0, "attempted_endpoints": [
+            _attempt(KOKORO, BARE_404 + CHUNK_NOTE, voice), _attempt(PIPER, REFUSED + CHUNK_NOTE, voice)]}
+
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+
+
+def test_bare_404_for_a_listed_voice_takes_another_of_its_language():
+    call, calls = _bare_call(None, speaks=("af_sky",))
+    (ok, _, _), notes = _run_live(call, "af_heart", {KOKORO: {"voices": ["af_heart", "af_sky"]}},
+                                  configured=["af_sky"])
+    assert ok and calls == ["af_heart", "af_sky"]
+    assert notes == ["Voice af_heart failed; spoke with af_sky."]
