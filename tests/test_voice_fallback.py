@@ -841,3 +841,84 @@ def test_a_stop_during_the_voice_list_fetch_sends_no_stand_in():
         return result, notes
     result, notes = asyncio.run(go())
     assert result[0] is False and calls == ["p_de_thorsten"] and notes == []
+
+
+# -- a bare 404: the openai client's streaming path drops the body (FELIX, 2026-12-28) ----------
+# Kokoro answers 404 "Voice 'p_de_thorsten' not found", the client reports "Error code: 404".
+
+BARE_404 = "Error code: 404"
+
+
+def _bare_kokoro(voice, piper_error=None):
+    attempts = [_attempt(KOKORO, BARE_404, voice)]
+    if piper_error:
+        attempts.append(_attempt(PIPER, piper_error, voice))
+    return False, None, {"error_type": "all_providers_failed", "attempted_endpoints": attempts}
+
+
+def _bare_call(piper_error, speaks=("dm_martin",)):
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice in speaks:
+            return True, {}, {"base_url": KOKORO, "voice": voice}
+        return _bare_kokoro(voice, piper_error)
+
+    return call, calls
+
+
+def test_bare_404_and_a_refused_piper_speaks_german_with_dm_martin():
+    call, calls = _bare_call(REFUSED)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+
+
+def test_bare_404_with_kokoro_only_speaks_german_with_dm_martin():
+    call, calls = _bare_call(None)
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten is not installed here; spoke with dm_martin."]
+
+
+def test_bare_404_from_a_server_that_lists_the_voice_is_not_called_uninstalled():
+    """The voice's own server lists it, so a bare 404 there is a failure: same language only."""
+    call, calls = _bare_call(None, speaks=("bm_george",))
+    result, notes = _run_live(call, "p_de_thorsten",
+                              {KOKORO: KOKORO_VOICES, PIPER: {"voices": ["p_de_thorsten"]}},
+                              configured=["bm_george"])
+    assert result[0] is False and calls == ["p_de_thorsten"]
+    assert notes == ["Voice p_de_thorsten failed; no other German voice is available here."]
+
+
+@pytest.mark.parametrize("error", ["Error code: 404 - {'detail': 'Not Found'}", "Error code: 400"])
+def test_only_a_404_without_a_body_counts(error):
+    assert not vf.is_unknown_voice_error(error, "af_nobody")
+
+
+# tts_chunks adds its own note to each attempt's error when part 1 of a long reply fails
+CHUNK_NOTE = " (part 1 of 3; 0 parts were spoken before it, and the rest of the reply was not sent)"
+
+
+def test_bare_404_on_the_first_part_of_a_long_reply_still_gets_a_stand_in():
+    calls = []
+
+    async def call(text, voice, model=None, **kwargs):
+        calls.append(voice)
+        if voice == "dm_martin":
+            return True, {}, {"base_url": KOKORO, "voice": voice}
+        return False, None, {"parts_spoken": 0, "attempted_endpoints": [
+            _attempt(KOKORO, BARE_404 + CHUNK_NOTE, voice), _attempt(PIPER, REFUSED + CHUNK_NOTE, voice)]}
+
+    (ok, _, _), notes = _run_live(call, "p_de_thorsten", {KOKORO: KOKORO_DE_VOICES})
+    assert ok and calls == ["p_de_thorsten", "dm_martin"]
+    assert notes == ["Voice p_de_thorsten failed; spoke with dm_martin."]
+
+
+def test_bare_404_for_a_listed_voice_takes_another_of_its_language():
+    call, calls = _bare_call(None, speaks=("af_sky",))
+    (ok, _, _), notes = _run_live(call, "af_heart", {KOKORO: {"voices": ["af_heart", "af_sky"]}},
+                                  configured=["af_sky"])
+    assert ok and calls == ["af_heart", "af_sky"]
+    assert notes == ["Voice af_heart failed; spoke with af_sky."]
