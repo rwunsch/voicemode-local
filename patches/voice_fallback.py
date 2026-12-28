@@ -81,9 +81,9 @@ _UNREACHABLE = re.compile(r"connection\s+(?:error|refused|reset|aborted)|all con
 # While a stand-in request is sent: the local base URLs it must not go to. None otherwise.
 # restrict_endpoints reads it; patch_voice_fallback_route.py's wrapped _resolve_tts_endpoints calls that.
 ROUTE = contextvars.ContextVar("vml_voice_fallback_route", default=None)
-# A 404 whose error text is the status alone (an empty body): nothing says "voice not found".
-# Reported by FELIX (2026-12-28); our own servers send a body. tts_chunks may add its note
-# about the part that failed.
+# A 404 whose error text is the status alone: openai 3.41.0 keeps the server's "Voice 'x' not
+# found" in e.body only, not in str(e) (3.8.0 had both; FELIX's Windows runtime, 2026-12-28).
+# tts_chunks may add its note about the part that failed.
 _BARE_404 = re.compile(r"\s*error\s+code:\s*404\s*(?:\(part \d+ of \d+;[^)]*\)\s*)?", re.I)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
 
