@@ -81,16 +81,24 @@ _UNREACHABLE = re.compile(r"connection\s+(?:error|refused|reset|aborted)|all con
 # While a stand-in request is sent: the local base URLs it must not go to. None otherwise.
 # restrict_endpoints reads it; patch_voice_fallback_route.py's wrapped _resolve_tts_endpoints calls that.
 ROUTE = contextvars.ContextVar("vml_voice_fallback_route", default=None)
+# A 404 with no body: the openai client's streaming path reports only the status, so the
+# server's "Voice 'x' not found" never reaches the error text (FELIX, 2026-12-28).
+_BARE_404 = re.compile(r"\s*error\s+code:\s*404\s*", re.I)
 _UNKNOWN = re.compile(r"voice\b.{0,80}?\bnot\s+found|unknown\s+voice|no\s+such\s+voice", re.I | re.S)
+
+
+def is_bare_404(error):
+    return isinstance(error, str) and _BARE_404.fullmatch(error) is not None
 
 
 def is_unknown_voice_error(error, voice):
     """The error text says the server does not have the voice: "Voice 'x' not found" (our
     Kokoro server, Piper's HTML-escaped reply, Kokoro-FastAPI), "unknown voice", or the bare
-    KeyError of a kokoro-onnx-server from before its 404 (a 500 whose error is 'voice')."""
+    KeyError of a kokoro-onnx-server from before its 404 (a 500 whose error is 'voice'), or a
+    404 with no body (with_fallback checks that against the servers' voice lists)."""
     if not isinstance(error, str) or not error:
         return False
-    if _UNKNOWN.search(error):
+    if _UNKNOWN.search(error) or is_bare_404(error):
         return True
     return bool(voice) and re.search(r"\b500\b", error) is not None and (
         f"\"'{voice}'\"" in error or f"'\\'{voice}\\''" in error or f"\"error\": \"'{voice}'\"" in error)
@@ -352,18 +360,22 @@ async def with_fallback(call, text, voice, model, kwargs, *, base_urls, configur
     if user_stopped(control_state if control_state is not None else _control_state()):
         logger.info(f"voice fallback: voice {voice} failed, but the user stopped this speech; no stand-in")
         return first
-    what = "is not installed here" if why == "unknown" else "failed"
     try:
         if installed is None:
             pairs = await asyncio.to_thread(installed_voices, base_urls, is_local, fetch, avoid)
         else:
             pairs = installed()
+        if why == "unknown" and any(v == voice for v, _ in pairs) and any(
+                is_bare_404(a.get("error")) for a in first[-1].get("attempted_endpoints") or []
+                if isinstance(a, dict)):
+            why = "failed"      # a server lists the voice: a bare 404 there is not "not installed"
         tried = tried_voices(voice, first[-1])
         pairs = [(v, lang) for v, lang in pairs if v not in tried]
         fallback = (choose if why == "unknown" else choose_same_language)(voice, pairs, configured)
     except Exception:  # noqa: BLE001 - the fallback must never make a failure worse
         logger.warning("voice fallback: could not choose a voice", exc_info=True)
         return first
+    what = "is not installed here" if why == "unknown" else "failed"
     if not fallback:
         logger.warning(f"voice fallback: voice {voice} {what} and no installed voice can stand in")
         if why == "failed" and _resolution_pair(voice) is None:
