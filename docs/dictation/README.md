@@ -1,15 +1,16 @@
 # Dictation: hold a shortcut, speak, the words are written
 
-> **TL;DR:** Hold Ctrl+Alt+Space, speak, let go. The words are pasted where the cursor is, in any
-> app. Windows only for now. It runs on its own from sign-in, with or without voice. Speech
-> recognition is local. Off by default: `voicemode_native.py dictate on`. Nothing is stored.
+> **TL;DR:** Hold Ctrl+Alt+Space (on a Mac Ctrl+Shift+Space), speak, let go. The words are pasted
+> where the cursor is, in any app. For Windows and Mac. **Nothing has run on a Mac yet.** It runs on
+> its own from sign-in, with or without voice. Speech recognition is local. Off by default:
+> `voicemode_native.py dictate on`, on a Mac `voicemode-switch dictate on`. Nothing is stored.
 
 | Field        | Value |
 |--------------|-------|
-| Status       | In Progress: built and tested by the Linux suites; nothing of the standalone work has run on real Windows yet. Real check by Robert pending |
+| Status       | In Progress: built and tested by the Linux suites; nothing of the standalone work has run on real Windows yet, and nothing at all on a Mac. Real checks pending (Mac: [mac-check.md](mac-check.md)) |
 | Created      | 2026-12-15 |
-| Last Updated | 2026-12-15 (dictation standalone, Task 8b: paste by default) |
-| Project      | voicemode-local, branch feat/dictation (not merged, not in any release) |
+| Last Updated | 2026-12-29 (dictation standalone, Task 13: Mac) |
+| Project      | voicemode-local, branch merge/dictation-v1.4.4 (not in any release) |
 
 Design: `docs/superpowers/specs/2026-12-03-dictation-design.md`, then
 `docs/superpowers/specs/2026-12-15-dictation-standalone-design.md` (standalone, the owner's
@@ -23,6 +24,9 @@ Voice chat only talks to the assistant. Dictation puts speech into any text fiel
 a document, the FELIX prompt. It should work whenever you are signed in, also with no voice chat
 open. On Robert's laptop voice runs in WSL and dictation runs natively on Windows, side by side.
 
+Unless a part says otherwise, this page describes both systems. "Start at sign-in", "Voice home" and
+"Native fallback" are about Windows; the Mac's differences are under "On a Mac".
+
 ## What Was Done
 
 **A turn.**
@@ -32,7 +36,8 @@ open. On Robert's laptop voice runs in WSL and dictation runs natively on Window
 3. Let go. The box says "Writing". The words are pasted at the cursor, with one space after
    them. The box goes away.
 
-**Paste, not typing (ruling R-PASTE, Robert, 2026-12-15).** Typing with `SendInput` (Unicode)
+**Paste, not typing (ruling R-PASTE, Robert, 2026-12-15).** This part is about Windows; the Mac's
+paste is under "On a Mac". Typing with `SendInput` (Unicode)
 garbles text in the Windows 11 Notepad unless each character is paced. Robert's check on his
 laptop (Notepad 11.2609.11.0, n=1 per row): no gap garbled; all in one call, nothing arrived;
 10 ms garbled; 20 ms lost one letter; 30 ms and 50 ms clean. So the words are pasted:
@@ -50,7 +55,7 @@ laptop (Notepad 11.2609.11.0, n=1 per row): no gap garbled; all in one call, not
 character work either way.
 
 **It runs on its own.** The dictation helper is its own process (`pythonw.exe -m
-voice_mode.dictation`). The voice host no longer starts or stops it. It needs no voice chat, no
+voice_mode.dictation`, on a Mac the venv's Python). The voice host no longer starts or stops it. It needs no voice chat, no
 voice host and no pill. One helper per user: a second one finds the first one's status endpoint
 and exits at once.
 
@@ -61,14 +66,18 @@ and exits at once.
 - `patches/dictation_windows.py`: the shortcut (`RegisterHotKey`, no keyboard hook), the paste
   and the typing.
 - `patches/dictation_box_windows.py`: the helper's own box (a plain Win32 window).
+- `patches/dictation_macos.py`: the Mac's shortcut (Carbon's `RegisterEventHotKey`, no event tap: no
+  other key reaches the helper), the paste, the typing and the Accessibility check.
+- `patches/dictation_box_macos.py`: the box on a Mac (an AppKit panel).
 - `patches/dictation_voice_home.py`: the voice state of another voice home (WSL), read only.
 - `patches/dictation_client.py`: reads the helper's status (owner-only pipe or socket).
 - `patches/hotkeys.py`: parses and checks shortcuts, shared with push-to-talk.
 - `patches/patch_listening_beat.py` (voice side, also in WSL): the voice server writes a
   "listening" heartbeat file while it records.
 - `scripts/windows/voicemode_native.py`: `dictate on|off|status` and `dictate run`.
+- `voicemode-switch`: `dictate on|off|status` on a Mac.
 
-### Start at sign-in
+### Start at sign-in (Windows)
 
 ```powershell
 & <python> <repo>\scripts\windows\voicemode_native.py dictate on
@@ -127,6 +136,86 @@ and `dictate off` say so when the variable is set in the environment ("dictation
 only voicemode.env (dictate on/off) counts"), instead of the other switches' "the environment
 wins" note.
 
+### On a Mac
+
+**Not run on a Mac yet.** This part comes from the code and from tests with stand-ins for the Mac's
+functions. The steps for a real check are in [mac-check.md](mac-check.md).
+
+**Switch it on and off.** It needs `./install-mac.sh` of this version first.
+
+```bash
+voicemode-switch dictate on
+voicemode-switch dictate status
+voicemode-switch dictate off
+```
+
+- `dictate on` writes `VOICEMODE_DICTATE=on` to `~/.voicemode/voicemode.env`, writes the sign-in entry
+  `~/Library/LaunchAgents/com.voicemode-local.dictation.plist`, starts the helper, and names the
+  program to allow (see "Permissions"). Without the setup it writes nothing and names
+  `install-mac.sh`.
+- `dictate off` writes `off`, removes the sign-in entry and stops the helper. It waits until the
+  helper has ended, 25 s or a little more at most.
+- `dictate status` prints the same lines as on Windows. With no speech server it says
+  `none answers (start it with: voicemode-switch ensure)`.
+- **Restart it** after changing a setting: `dictate off`, then `dictate on`. A second `dictate on`
+  alone does not restart it. It says "already running" and shows these two commands.
+- Setting `VOICEMODE_DICTATE=off` by hand: the helper ends at once at the next sign-in. A running
+  helper goes on until `dictate off`.
+- If the helper ends, nothing starts it again before the next sign-in or `dictate on`.
+- The log is `~/.voicemode/logs/dictation.log`. An error before the log opens is written nowhere.
+
+**Shortcut.** Ctrl+Shift+Space. Ctrl+Option+Space is the Mac's push-to-talk key. Set
+`VOICEMODE_DICTATE_KEY` for another one. A letter means the key at that place on a US keyboard: `z`
+is the key labelled Y on a German one. F21 to F24 do not exist on a Mac.
+
+**Permissions** (System Settings > Privacy & Security):
+
+| Permission | Needed for | Without it |
+|---|---|---|
+| Accessibility | Pasting and typing | The box says "Not written: allow Accessibility for <program>" at the press; nothing is recorded |
+| Microphone | Hearing you | Not known. Probably "Nothing heard" or "No microphone" |
+
+- The program should be the Python behind the venv, for example `python3.12`, because the sign-in
+  entry starts it directly. `dictate on` prints its name and full path. That macOS really uses this
+  program is an assumption.
+- Started by hand from a terminal, macOS may ask for the terminal app instead.
+- The helper does not open the Accessibility question itself. If the program is not in the list, add
+  it with **+**.
+- Allow the microphone if macOS asks at the first dictation. Whether it asks for a program that is
+  not an app is not known.
+- A new Python version may need both permissions again.
+- The shortcut itself should need no permission.
+
+**Paste and the clipboard.**
+1. The helper saves everything on the clipboard and puts the words on it. They carry the
+   `nspasteboard.org` marks that ask clipboard managers not to record them.
+2. It presses Cmd+V.
+3. 0.3 s later it puts the old clipboard back, unless something new was copied meanwhile.
+
+- **"This Mac only" after a paste.** The words are not offered to your other Apple devices
+  (Universal Clipboard). The old clipboard is put back the same way: after a dictation, what you had
+  copied before no longer pastes on your iPhone or iPad. Copy it again for that. It also carries the
+  marks, so a clipboard manager does not record it a second time.
+- If the clipboard cannot be read, nothing is pasted and it stays as it is. The box names
+  `VOICEMODE_DICTATE_INSERT=type`.
+- If you copy something just before Cmd+V, nothing is pasted and your copy stays. A copy made in the
+  instant between the last look and the write is lost: a Mac has no clipboard lock.
+- Cmd+V is the US V key: right on QWERTY, QWERTZ and AZERTY, not on Dvorak. Use `type` there.
+
+**Typing (`VOICEMODE_DICTATE_INSERT=type`).** The clipboard is not used. The words go in pieces of at
+most 20 characters (an emoji counts as two or more), 40 ms after each. Limit: a program that reads
+only the first character of a piece, or the key code, writes too little or nothing, and the helper
+cannot notice. Terminal and Electron apps are not checked yet.
+
+**Messages.** A message of up to 40 characters stays 1.5 s. A longer one stays 0.06 s per character, at
+most 8 s, and wraps in the box.
+
+**Voice on the same Mac.** Dictation sees that voice is listening only while voice's control channel
+is on (`VOICEMODE_CONTROL_CHANNEL_ENABLED=true`; `voicemode-switch pill on` sets it). Without it a press
+during listening starts dictation. Pause and mute always block it.
+
+**Speech.** A Mac has no native fallback: `voicemode-switch ensure` starts whisper.cpp on port 2022.
+
 ### Voice home (voice in WSL, dictation on Windows)
 
 Dictation does not start while voice is listening, or while the voice microphone is muted or
@@ -179,7 +268,7 @@ or any remote server. Remote entries are dropped from every list.
    probes again.
 4. None answers: the native one (below).
 
-### Native fallback
+### Native fallback (Windows)
 
 When no loopback server answers, the helper starts the install's own whisper.cpp, for speech
 recognition only. It runs `voicemode_native.py serve --stt-only` as a child; that child holds a
@@ -194,52 +283,58 @@ running after 20 s says "Speech recognition did not answer"; the next press find
 
 ### The box
 
-The helper draws its own box: a plain Win32 window inside the helper process. The words never
-leave the process.
-- Bottom centre of the work area (above the taskbar) of the monitor with the active window, 640
-  logical pixels wide (never wider than the screen), 24 px above the bottom, 40 to 240 px high
+The helper draws its own box: a plain Win32 window, on a Mac an AppKit panel, inside the helper
+process. The words never leave the process.
+- Bottom centre of the work area (above the taskbar or the Dock) of the monitor with the active
+  window, 640 logical pixels wide (never wider than the screen), 24 px above the bottom, 40 to 240 px high
   depending on the words.
-- Light or dark as Windows apps are set (read when the box comes up).
-- It never takes the focus, clicks pass through it, and it is not in Alt+Tab or the taskbar.
+- Light or dark as Windows apps or the Mac are set (read when the box comes up).
+- It never takes the focus, clicks pass through it, and it is not in Alt+Tab or the taskbar. On a
+  Mac: not in Cmd+Tab, the Dock or the menu bar, and it shows on every Space.
 - It shows during a turn only: "Listening" or "Writing" with the last 230 characters, or a
-  problem as its title for 1.5 s. When the words are typed it hides at once.
-- Its window title is "Listening", "Writing" or the problem, never the words.
+  problem as its title for 1.5 s, longer for a message of more than 40 characters (0.06 s per
+  character, at most 8 s; only the Mac has such messages). When the words are written it hides at once.
+- On Windows its window title is "Listening", "Writing" or the problem, never the words.
 - It stays where it came up during a turn, even if the focus moves to another monitor.
 
 The pill no longer shows dictation (see Behaviour Changes). Its dictation view stays in the code
 behind `VOICEMODE_PILL_DICTATION`, off by default.
 
-**Problems show as the box title, for 1.5 s.**
+**Problems show as the box title.**
 
 | Message | When |
 |---|---|
 | Voice is listening | A voice turn is listening, here or in the voice home. Dictation does not start. A spoken reply does not block it |
 | Microphone is paused | The voice microphone is paused (Pause) or muted (Mute mic), here or in the voice home |
 | Nothing heard | Shorter than 0.8 s, too quiet, or no words came back |
-| Not written: let go of all keys | Ctrl, Alt, Shift or Win was still down 3 s after the words came back (the wait starts after recognition, not at the release) |
+| Not written: let go of all keys | Ctrl, Alt (Option), Shift or Win (Cmd) was still down 3 s after the words came back (the wait starts after recognition, not at the release) |
 | No microphone | The microphone did not open (it gets 3 s), or it stopped sending audio for 1 s during the turn (unplugged). The next press tries again |
 | Speech recognition did not answer | The speech server failed or took more than 60 s; the native one was still starting after 20 s; or no listed server answers and there is no native one |
 | No local speech recognition | The native one could not start; or no speech server is listed at all, no voice home is set and there is no native one |
-| Not written | Windows refused the paste or the typing, or another program held the clipboard for 0.2 s (10 tries) |
+| Not written | Windows refused the paste or the typing, or another program held the clipboard for 0.2 s (10 tries). On a Mac: the key events could not be made, or the clipboard did not take the words |
+| Not written: allow Accessibility for <program> | Mac only: the permission is missing. Said at the press, before you speak, and looked at again before writing |
+| Not written: the Mac did not let the clipboard be read. Set VOICEMODE_DICTATE_INSERT=type | Mac only: nothing was pasted, the clipboard is untouched |
+| Not written: the clipboard changed meanwhile | Mac only: something was copied just before the paste; it stays on the clipboard |
 
 ## Configuration
 
 Each setting is read from the environment first, then from `voicemode.env`
-(`%USERPROFILE%\.voicemode\voicemode.env` on Windows). The sign-in entry starts with your
-normal user environment, so put settings in `voicemode.env`. One exception: `VOICEMODE_DICTATE`
+(`%USERPROFILE%\.voicemode\voicemode.env` on Windows, `~/.voicemode/voicemode.env` on a Mac). The
+sign-in entry starts with your normal user environment, on a Mac without your shell's variables, so put settings in `voicemode.env`. One exception: `VOICEMODE_DICTATE`
 counts only in `voicemode.env`.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`). Read from `voicemode.env` only; the environment is ignored |
+| `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry; on a Mac the helper itself) starts nothing unless it is `on` (`true` counts as `on`). Read from `voicemode.env` only; the environment is ignored |
 | `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space`, on a Mac `ctrl+shift+space` | The dictation shortcut |
-| `VOICEMODE_DICTATE_INSERT` | `paste` | `paste`: through the clipboard, put back after (see above). `type`: typed, 40 ms per character. Anything else is `paste`, and `dictate status` says why |
+| `VOICEMODE_DICTATE_INSERT` | `paste` | `paste`: through the clipboard, put back after (see above). `type`: typed, 40 ms per character (on a Mac per piece of up to 20). Anything else is `paste`, and `dictate status` says why |
 | `VOICEMODE_DICTATE_VOICE_HOME` | unset | The voice's base folder (the one holding `pill\`), for example `\\wsl.localhost\<distro>\home\<you>\.voicemode`. Filled once by `dictate on`. Unset: the local voice state only |
 | `VOICEMODE_DICTATE_STT_URLS` | unset | Speech servers for dictation only, comma separated, loopback only. Set: replaces the `VOICEMODE_STT_BASE_URLS` lists |
 | `VOICEMODE_STT_BASE_URLS` | as voice | Its loopback entries are candidates, local first, then the voice home's |
 | `VOICEMODE_PTT_KEY` | `ctrl+space` | The push-to-talk key, also read from the voice home. On a Mac: `VOICEMODE_PTT_MACOS_MODIFIERS` + Space, as before |
 | `VOICEMODE_PILL_DICTATION` | `false` | `true` (also `1`, `yes`, `on`): the pill shows the helper's words again, as before standalone. Only where the pill and the helper share one base folder (native voice on Windows) |
 | `VOICEMODE_STARTUP_DIR` | Windows' Startup folder | Environment only: another folder for the sign-in entry (tests) |
+| `VOICEMODE_LAUNCH_AGENTS_DIR` | `~/Library/LaunchAgents` | Mac, environment only: another folder for the sign-in entry (tests) |
 
 `VOICEMODE_DICTATE_STT_COMMAND` (the native fallback's command) is set by `dictate run` in the
 helper's environment. It is read from the environment only, never from a file, because a file
@@ -252,8 +347,8 @@ An invalid shortcut is replaced by the default, and `dictate status` says why
 ("...; using Ctrl+Alt+Space"). Quoted text in such a message is cut at 40 characters.
 
 **Exact modifiers.** A shortcut starts only with exactly its own modifiers. Ctrl+Space does not
-start with Ctrl+Shift+Space or Ctrl+Alt+Space. For dictation Windows checks this
-(`RegisterHotKey`). For push-to-talk the listeners check it. The talk key seen down with any wrong
+start with Ctrl+Shift+Space or Ctrl+Alt+Space. For dictation the system checks this
+(`RegisterHotKey`, on a Mac `RegisterEventHotKey`). For push-to-talk the listeners check it. The talk key seen down with any wrong
 modifier set is blocked until it goes up. Letting go of the extra modifier, or pressing the
 missing one, does not start a turn: press the key again. A modifier pressed during a hold does
 not end it.
@@ -281,10 +376,13 @@ Nothing. No audio and no words go to disk, to logs or to command lines.
 - The audio stays in memory. It goes to the local speech server as a WAV built in memory.
 - The words go to the helper's own box, in memory, and to the clipboard for about 0.3 s while
   they are pasted (kept out of clipboard history and the cloud clipboard), then the old clipboard
-  comes back. With `VOICEMODE_DICTATE_INSERT=type` they never touch the clipboard.
-- The helper's log is `<root>\run\dictation.log` (root as in `docs/windows-native/README.md`). One
+  comes back. On a Mac the words are marked for clipboard managers and kept off your other devices;
+  whether macOS's own clipboard history respects the marks is not checked. With
+  `VOICEMODE_DICTATE_INSERT=type` they never touch the clipboard.
+- The helper's log is `<root>\run\dictation.log` (root as in `docs/windows-native/README.md`), on a Mac
+  `~/.voicemode/logs/dictation.log`. One
   line per turn: result code, times, lengths and counts, and how the words went in
-  (`insert=paste|type`, `restored=yes|changed|busy|failed`, `lost_formats=<n>`, and for a paste
+  (`insert=paste|type`, `restored=yes|changed|busy|failed`, on a Mac also `partial`, `lost_formats=<n>`, and for a paste
   `saved_bytes=<n>` and `save_s=<s>`: the clipboard's size and how long saving it took). Errors are logged
   by their type name only. Nothing of the clipboard's contents is logged. When the helper ends,
   `dictate run` adds one line with its exit code; an error that escapes the helper is logged by
@@ -300,6 +398,11 @@ voice host's arguments) wrote none of the recognised words to its output in one 
 
 ## Gotchas and Limits
 
+- **Not yet run on a Mac.** All Mac parts are tested on Linux only, with stand-ins. The Mac function
+  names, their arguments and the constants were written from memory. See
+  [mac-check.md](mac-check.md).
+- **Other programs and the Mac's box.** A program allowed under Accessibility may be able to read the
+  words in the box, as in any window (assumption).
 - **Not yet run on real Windows.** Everything of the standalone work (heartbeat, voice home,
   speech server choice, native fallback, box, sign-in entry, `dictate on|off|status|run`) is
   tested on Linux only, with fakes for the Windows parts. The box was drawn once on this laptop
@@ -358,8 +461,7 @@ voice host's arguments) wrote none of the recognised words to its output in one 
 - **Characters.** Control characters are dropped and line breaks become spaces. Format
   characters that carry meaning are typed: ZWJ, ZWNJ, LRM/RLM, the soft hyphen, emoji tag
   characters and variation selectors. An emoji outside the BMP goes to Windows in one call.
-- **Not yet:** dictation on Mac (Tasks 9 to 13 of the standalone plan; Mac default key
-  ctrl+shift+space) and on Linux.
+- **Not yet:** dictation on Linux.
 - **"dictate off" during a held shortcut** stops the helper process. Whether a half turn can
   still type is not yet checked on real Windows.
 
@@ -368,6 +470,19 @@ voice host's arguments) wrote none of the recognised words to its output in one 
 Dictation was never released: none of this is in v1.4.4 or earlier (checked 2026-12-15:
 `git ls-tree main patches/` and `v1.4.4` hold no dictation file). The changes below are against
 the earlier branch state (the 2026-12-03 plan, helper started by the voice host).
+
+**Dictation on a Mac (2026-12-29):**
+- behaviour change: dictation also runs on a Mac, off by default, with Ctrl+Shift+Space;
+  `voicemode-switch dictate on` writes a LaunchAgent and starts the helper. Old behaviour via
+  `voicemode-switch dictate off`.
+- behaviour change: after a paste on a Mac the old clipboard is back on this Mac only, no longer
+  offered to your other Apple devices. Old behaviour via `VOICEMODE_DICTATE_INSERT=type`.
+- behaviour change: a problem message of more than 40 characters stays longer than 1.5 s (0.06 s per
+  character, at most 8 s). Windows' messages are all shorter and stay 1.5 s. Old behaviour: none.
+- behaviour change: `python -m voice_mode.dictation` started by hand on a Mac ends at once unless
+  `voicemode.env` has `VOICEMODE_DICTATE=on`. Old behaviour: none.
+- behaviour change: `install-mac.sh` installs the PyObjC packages Cocoa and Quartz when one is
+  missing. Old behaviour: none.
 
 **Dictation standalone (2026-12-15):**
 - behaviour change: dictation pastes the words (clipboard, restored afterwards, kept out of
@@ -442,6 +557,7 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
 - Windows transport runner (`tests/run_windows_transport_tests.sh`): the box, the endpoint, the
   native serve, the real clipboard round trip (`tests/test_dictation_clipboard_windows.py`, no
   key sent). Not yet run for the standalone work.
+- Real check on a Mac: [mac-check.md](mac-check.md). Not done yet.
 - Real check on Windows by Robert: the script at the end of
   `.superpowers/sdd/2026-12-15-dictation-standalone/task-8-report.md`.
 
@@ -451,4 +567,4 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
 - [ ] Real check on Windows (Robert): voice in WSL, dictation native, German and English,
       Defender.
 - [ ] Release only with Robert's go.
-- [ ] Mac: Tasks 9 to 13 of the standalone plan.
+- [ ] Real check on a Mac: [mac-check.md](mac-check.md).

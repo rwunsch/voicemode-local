@@ -25,11 +25,11 @@ another session (FELIX-MAC, FELIX-voice) and not re-run here; **inferred** = rea
 | Native install without WSL/Docker/admin | n/a | install.ps1 -Mode windows-native | install-mac.sh (v1.0.0) + `--barge` |
 | Live on/off switch | voicemode-switch | voicemode_native.py barge/pill on/off/status | voicemode-switch |
 
-## Dictation (branch feat/dictation; not merged or tagged)
+## Dictation (branch merge/dictation-v1.4.4; not tagged)
 
-Hold a shortcut, speak, let go: the words are typed at the cursor in any app. Windows only. Full
-description: `docs/dictation/README.md`. What FELIX needs (inferred from code, not run in FELIX or
-on real Windows):
+Hold a shortcut, speak, let go: the words are pasted at the cursor in any app. Windows and Mac;
+nothing has run on a Mac yet. Full description: `docs/dictation/README.md`. What FELIX needs
+(inferred from code, not run in FELIX, on real Windows or on a Mac):
 
 - **Standalone since 2026-12-15.** The helper runs on its own, with or without voice. The voice
   host no longer starts or stops it, and `VOICEMODE_DICTATE=on` in a connector's environment
@@ -39,17 +39,23 @@ on real Windows):
   On writes `VOICEMODE_DICTATE=on`, the sign-in entry `voicemode-dictation.cmd` in the Startup
   folder, `VOICEMODE_DICTATE_VOICE_HOME` once when WSL has a `~/.voicemode`, and starts the helper
   now. Off removes the entry and stops the helper. It needs the native setup.
+  On a Mac: `<repo>/voicemode-switch dictate on|off|status`. On writes `VOICEMODE_DICTATE=on` and the
+  LaunchAgent `~/Library/LaunchAgents/com.voicemode-local.dictation.plist`, and starts the helper. It
+  needs `<repo>/.venv` with the patches applied (`install-mac.sh`). The user must allow the program it
+  names under Accessibility and Microphone.
 - **Copy** `hotkeys.py`, `dictation_core.py`, `dictation.py`, `dictation_client.py`,
   `dictation_voice_home.py` and, on Windows, `dictation_windows.py` and
-  `dictation_box_windows.py`; the patch step `patch_listening_beat.py` (after
+  `dictation_box_windows.py`, on a Mac `dictation_macos.py` and `dictation_box_macos.py` (they need
+  `pyobjc-framework-Cocoa`); the patch step `patch_listening_beat.py` (after
   `patch_echo_in_chat.py`). The manifests list them.
 - **Settings in `voicemode.env`, not only the environment:** the sign-in entry starts with the
   user's own environment, not FELIX's. `VOICEMODE_DICTATE` counts only in `voicemode.env` (written
-  by `dictate on|off`); in the environment it is ignored. `VOICEMODE_DICTATE_KEY` only to change Ctrl+Alt+Space;
+  by `dictate on|off`); in the environment it is ignored. `VOICEMODE_DICTATE_KEY` only to change Ctrl+Alt+Space (Mac: Ctrl+Shift+Space);
   `VOICEMODE_PTT_KEY` only to change Ctrl+Space (pass it to the push-to-talk listener too);
   `VOICEMODE_DICTATE_STT_URLS` to name dictation's own loopback speech servers, else the loopback
   entries of `VOICEMODE_STT_BASE_URLS` are tried in order, the first that answers `/health` in
-  0.5 s wins; none answers = the install's native whisper.cpp, leased for STT only.
+  0.5 s wins; none answers = the install's native whisper.cpp, leased for STT only (Windows; a Mac
+  has no such fallback).
 - **The words show in the helper's own box**, not in the pill. The pill no longer asks the helper
   (`VOICEMODE_PILL_DICTATION=true` = the old pill view, only with a shared base folder). The
   helper's problems (shortcut taken, same keys) show in `dictate status`.
