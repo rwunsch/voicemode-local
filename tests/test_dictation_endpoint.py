@@ -192,6 +192,102 @@ def test_the_new_helper_exits_when_the_old_socket_did_not_refuse(base, monkeypat
 
 
 @posix
+@pytest.mark.parametrize("error,name", [(PermissionError(errno.EACCES, "denied"), "EACCES"),
+                                        (socket.timeout("timed out"), "ETIMEDOUT"),
+                                        (OSError(errno.EPROTOTYPE, "wrong type"), "EPROTOTYPE")])
+def test_a_kept_socket_is_logged_by_the_errno_name_only(base, monkeypatch, caplog, error, name):
+    path = dictation_client.socket_path(base)
+    _dead_socket(path)
+    _connect_fails(monkeypatch, error)
+    caplog.set_level(logging.DEBUG, logger="voice_mode.dictation")
+    with pytest.raises(PermissionError):
+        dictation.Endpoint(path, dict).start()
+    assert [r.getMessage() for r in caplog.records] == [f"dictation: socket_kept {name}"]
+
+
+# Task 10 (review of Task 9): one helper holds <base>/dictation.lock while it lives, so two
+# starting at once cannot both find the old socket dead and unlink each other's new one.
+
+def _locked(base):
+    """True when another holder has the lock."""
+    import fcntl
+    with open(base / "dictation.lock", "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+@posix
+def test_the_lock_is_held_while_the_endpoint_serves(base):
+    ep = dictation.Endpoint(dictation_client.socket_path(base), dict)
+    ep.start()
+    try:
+        assert _locked(base)
+        assert stat.S_IMODE(os.stat(base / "dictation.lock").st_mode) == 0o600
+    finally:
+        ep.close()
+    assert not _locked(base)
+    assert (base / "dictation.lock").exists()          # never unlinked: a waiter may hold it open
+
+
+@posix
+def test_a_dead_socket_is_kept_while_another_helper_holds_the_lock(base):
+    import fcntl
+    path = dictation_client.socket_path(base)
+    ino = _dead_socket(path)
+    with open(base / "dictation.lock", "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(PermissionError):
+            dictation.Endpoint(path, dict).start()
+        assert os.stat(path).st_ino == ino
+    ep = dictation.Endpoint(path, dict)                # the holder is gone: replaced now
+    ep.start()
+    ep.close()
+
+
+@posix
+def test_a_helper_exits_when_another_holds_the_lock(base, caplog):
+    import fcntl
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    keys, stop = FakeKeys(), threading.Event()
+    stop.set()
+    with open(base / "dictation.lock", "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert dictation.run(keys, base=base, mic=_no_mic, recognise=None,
+                             voice_state=lambda: "free", stop=stop) == 0
+    assert keys.registered == []
+    assert "already_running" in caplog.text
+
+
+@posix
+def test_a_start_that_fails_lets_go_of_the_lock(base):
+    path = dictation_client.socket_path(base)
+    path.write_text("keep me")
+    with pytest.raises(FileExistsError):
+        dictation.Endpoint(path, dict).start()
+    assert not _locked(base)
+
+
+@posix
+def test_the_socket_is_removed_before_the_lock_is_let_go(base, monkeypatch):
+    path = dictation_client.socket_path(base)
+    ep = dictation.Endpoint(path, dict)
+    ep.start()
+    held = []
+    real = Path.unlink
+
+    def unlink(self, *a, **kw):
+        if self == path:
+            held.append(_locked(base))
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    ep.close()
+    assert held == [True]
+
+
+@posix
 def test_a_file_that_is_no_socket_is_never_removed(base):
     path = dictation_client.socket_path(base)
     path.write_text("keep me")

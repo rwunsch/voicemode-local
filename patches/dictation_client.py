@@ -32,6 +32,7 @@ from pathlib import Path
 log = logging.getLogger("voice_mode.dictation")
 
 SOCKET_NAME = "dictation.sock"
+LOCK_NAME = "dictation.lock"
 TIMEOUT_S = 0.3
 MAX_ANSWER = 64 * 1024
 
@@ -114,9 +115,12 @@ class Endpoint:
     """The status endpoint: one JSON line in ({"cmd": "status"}), one JSON line out (answer()),
     per connection. Windows: control_transport's named pipe for `path`, owned by and open to
     this user only, refused when the name is taken. Elsewhere: an AF_UNIX socket file with mode
-    0600. A file already there is replaced only when connecting to it is refused (ECONNREFUSED:
-    its server is dead); when a server answers, or the connect fails in any other way (EACCES,
-    a timeout), it is kept and start() raises PermissionError.
+    0600, served while holding a flock on dictation.lock beside it, from before the look at the
+    socket until after its removal. The lock file itself stays: removing it would let two helpers
+    lock two files of that name. A lock someone else holds is PermissionError.
+    A socket already there is replaced only when connecting to it is refused (ECONNREFUSED: its
+    server is dead); when a server answers, or the connect fails in any other way (EACCES, a
+    timeout), it is kept, the log says the errno's name, and start() raises PermissionError.
     Nothing it is sent is logged."""
 
     ACCEPT_S = 0.2
@@ -127,6 +131,7 @@ class Endpoint:
         self._answer = answer
         self._server = None
         self._ino = None
+        self._lock_fd = None
         self._closed = threading.Event()
         self._thread = None
 
@@ -134,27 +139,53 @@ class Endpoint:
         if not hasattr(socket, "AF_UNIX"):
             self._server = _control_transport().create_server(self.path)
         else:
-            self._server = self._bind_unix()
+            self._lock()
+            try:
+                self._server = self._bind_unix()
+            except BaseException:
+                self._unlock()
+                raise
         self._server.settimeout(self.ACCEPT_S)
         self._thread = threading.Thread(target=self._accept_loop, name="dictation-endpoint", daemon=True)
         self._thread.start()
 
+    def _lock(self) -> None:
+        import fcntl   # not on Windows
+        path = self.path.with_name(LOCK_NAME)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)   # not inherited by child processes
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            raise PermissionError(f"{path} is held by another process") from None
+        except BaseException:
+            os.close(fd)
+            raise
+        self._lock_fd = fd
+
+    def _unlock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
     def _bind_unix(self):
+        """Lock held (_lock): only then may a dead server's file be removed."""
         path = self.path
         if os.path.lexists(path):
             try:
-                with connect(path, 0.3):
-                    raise PermissionError(f"{path} is served by another process")
-            except PermissionError:
-                raise
+                connect(path, 0.3).close()
             except FileNotFoundError:
                 pass                              # gone meanwhile: nothing to replace
             except OSError as exc:
                 if not stat.S_ISSOCK(os.lstat(path).st_mode):
                     raise FileExistsError(f"{path} is not a socket")
                 if exc.errno != errno.ECONNREFUSED:   # slow is not dead
+                    code = errno.ETIMEDOUT if isinstance(exc, socket.timeout) else exc.errno
+                    log.warning("dictation: socket_kept %s", errno.errorcode.get(code, "unknown"))
                     raise PermissionError(f"{path} did not refuse the connection; kept") from None
                 path.unlink()                     # a dead server's file
+            else:
+                raise PermissionError(f"{path} is served by another process")
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old = os.umask(0o177)
         try:
@@ -226,3 +257,4 @@ class Endpoint:
                     self.path.unlink()
             except OSError:
                 pass
+        self._unlock()   # last: the socket is gone before another helper may look
