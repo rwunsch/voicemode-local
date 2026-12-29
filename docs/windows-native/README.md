@@ -213,14 +213,15 @@ with no uv, it prints the installer command (`-InstallUv` runs it, which was not
 with no WebView2 runtime, the pill window cannot show. Each of these, and a machine whose
 ANSI code page is not UTF-8, still needs a real run.
 
-**Uninstall.** `install.ps1 -Mode windows-native -Uninstall` stops the services and removes the
-MCP entry only if it is this install's: this checkout's script and this root (an entry without
+**Uninstall.** `install.ps1 -Mode windows-native -Uninstall` switches dictation off (its helper and
+sign-in entry), stops the services and removes the MCP entry only if it is this install's: this checkout's script and this root (an entry without
 `VOICEMODE_NATIVE_ROOT` belongs to the default root). Another install's entry, even one from the
 same checkout, is printed and kept. If `claude mcp remove` fails, the uninstall says so and stops.
 `-RemoveData` then runs `voicemode_native.py remove-data`, which deletes the root. It refuses the
 WSL pill's `%LOCALAPPDATA%\voicemode-local` and FELIX's folders, anything inside them, the
 profile and `%LOCALAPPDATA%` themselves, any folder that holds one of these, and a folder
-without `active.json` or `runtime`. voicemode.env keeps its lines. `native_root()` also refuses a
+without `active.json` or `runtime`, and it deletes nothing while a dictation helper is recorded.
+voicemode.env keeps its lines, with `VOICEMODE_DICTATE=off`. `native_root()` also refuses a
 root that is the profile, `%LOCALAPPDATA%`, or a folder holding either.
 
 **Two smaller guarantees.** The switch changes voicemode.env under a lock file beside it

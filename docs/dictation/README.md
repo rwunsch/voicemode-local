@@ -4,12 +4,14 @@
 > where the cursor is, in any app. For Windows and Mac. **Nothing has run on a Mac yet.** It runs on
 > its own from sign-in, with or without voice. Speech recognition is local. Off by default:
 > `voicemode_native.py dictate on`, on a Mac `voicemode-switch dictate on`. Nothing is stored.
+> **On a Mac, after a restart, dictation has no speech recognition** until voice mode or
+> `voicemode-switch ensure` has run.
 
 | Field        | Value |
 |--------------|-------|
-| Status       | In Progress: built and tested by the Linux suites; nothing of the standalone work has run on real Windows yet, and nothing at all on a Mac. Real checks pending (Mac: [mac-check.md](mac-check.md)) |
+| Status       | In Progress: built and tested by the Linux suites. On the owner's Windows laptop the helper was started on 2026-12-15 and the typing was checked (see "Paste, not typing"); the full check there and the Windows test runner are open. Nothing has run on a Mac. Real checks pending (Mac: [mac-check.md](mac-check.md)) |
 | Created      | 2026-12-15 |
-| Last Updated | 2026-12-29 (dictation standalone, Task 13: Mac) |
+| Last Updated | 2026-12-29 (fixes of the final review) |
 | Project      | voicemode-local, branch merge/dictation-v1.4.4 (not in any release) |
 
 Design: `docs/superpowers/specs/2026-12-03-dictation-design.md`, then
@@ -49,6 +51,10 @@ laptop (Notepad 11.2609.11.0, n=1 per row): no gap garbled; all in one call, not
 3. 0.3 s later it puts the saved clipboard back, also kept out of history, unless something new
    was copied meanwhile (`GetClipboardSequenceNumber` changed): that is left alone. An empty
    clipboard comes back empty.
+
+If the clipboard holds something and none of it can be saved, nothing is pasted and it stays as it
+is: "Not written: the clipboard cannot be saved". Copy something else, or use
+`VOICEMODE_DICTATE_INSERT=type`.
 
 `VOICEMODE_DICTATE_INSERT=type` types instead, one character at a time with 40 ms after each
 (about 25 characters a second). A stop during typing stops it. Any keyboard layout and any
@@ -98,7 +104,7 @@ and exits at once.
 4. Starts the helper now, hidden and outside every job, unless one already answers.
 
 `dictate off` writes `VOICEMODE_DICTATE=off`, removes the sign-in entry and stops the running
-helper. It stops only a process whose command line still holds `voice_mode.dictation`, so a
+helper. An entry that names another install folder stays (it starts nothing while dictation is off). It stops only a process whose command line still holds `voice_mode.dictation`, so a
 stranger that got the same process number is never touched. It also stops a helper that an
 older voice host started. Off twice is fine.
 
@@ -120,7 +126,18 @@ the line says `none answers (the native one starts at the first press)`.
 `dictate run` is what the sign-in entry runs. It finds the active runtime (`active.json`) and runs
 its helper until it ends. It takes no lease and starts no voice host, no service and no pill.
 Without a runtime it writes one line naming `setup` to `<root>\run\dictation.log` and exits 1.
-While the helper runs, its process number is in `<root>\run\dictation-helpers\<pid>.json`.
+While the helper runs, its process number and its runtime are in
+`<root>\run\dictation-helpers\<pid>.json`.
+
+**A helper that dies is started again** by `dictate run`: at most 3 times in 10 minutes, never
+after a normal end (exit code 0) or `dictate off`. Each end and restart is a line in
+`<root>\run\dictation.log`, with the exit code. After the third restart it stays off until
+`dictate on` or the next sign-in. Why helpers ended without a trace before is not known.
+
+**Update and uninstall while the helper runs.** Setup keeps the runtime the helper uses and says
+that the helper must be restarted (`dictate off`, `dictate on`). `install.ps1 -Uninstall` runs
+`dictate off` first, so `VOICEMODE_DICTATE=off` is written, also for another install of the same
+user. `-RemoveData` deletes nothing while a helper is recorded.
 
 **`VOICEMODE_DICTATE` off means no helper.** `dictate run` reads it first, as `dictate status`
 does, from `voicemode.env` only (ruling below). Off (or unset) = it writes one line to
@@ -153,6 +170,12 @@ voicemode-switch dictate off
   `~/Library/LaunchAgents/com.voicemode-local.dictation.plist`, starts the helper, and names the
   program to allow (see "Permissions"). Without the setup it writes nothing and names
   `install-mac.sh`.
+- `dictate on` says "started" only when the helper answers. If its process ends at once or does not
+  answer within several seconds, it warns and prints the command to run by hand, which shows the error.
+- **Speech after a restart.** Nothing starts the Mac's speech server at sign-in. After a restart
+  dictation says "Speech recognition did not answer" until voice mode or `voicemode-switch ensure`
+  has run. `dictate on` says so when no speech server answers.
+- After an update `install-mac.sh` prints the two restart commands when the helper is loaded.
 - `dictate off` writes `off`, removes the sign-in entry and stops the helper. It waits until the
   helper has ended, 25 s or a little more at most.
 - `dictate status` prints the same lines as on Windows. With no speech server it says
@@ -173,7 +196,7 @@ is the key labelled Y on a German one. F21 to F24 do not exist on a Mac.
 | Permission | Needed for | Without it |
 |---|---|---|
 | Accessibility | Pasting and typing | The box says "Not written: allow Accessibility for <program>" at the press; nothing is recorded |
-| Microphone | Hearing you | Not known. Probably "Nothing heard" or "No microphone" |
+| Microphone | Hearing you | Expected, not checked: the Mac gives only zeros, and the box says "Nothing heard: allow Microphone for <program>" |
 
 - The program should be the Python behind the venv, for example `python3.12`, because the sign-in
   entry starts it directly. `dictate on` prints its name and full path. That macOS really uses this
@@ -210,9 +233,10 @@ cannot notice. Terminal and Electron apps are not checked yet.
 **Messages.** A message of up to 40 characters stays 1.5 s. A longer one stays 0.06 s per character, at
 most 8 s, and wraps in the box.
 
-**Voice on the same Mac.** Dictation sees that voice is listening only while voice's control channel
-is on (`VOICEMODE_CONTROL_CHANNEL_ENABLED=true`; `voicemode-switch pill on` sets it). Without it a press
-during listening starts dictation. Pause and mute always block it.
+**Voice on the same Mac.** A press while voice listens says "Voice is listening". The helper reads
+`~/.voicemode/pill/listening.json`, which the voice server writes while it records (see "Voice home"),
+so the control channel is not needed. The voice server must be of this version too: reconnect it after
+the update. Pause and mute block dictation as well.
 
 **Speech.** A Mac has no native fallback: `voicemode-switch ensure` starts whisper.cpp on port 2022.
 
@@ -229,7 +253,7 @@ value you set. Without WSL it says "Voice home: none" and dictation reads the lo
 
 At each press, within one 0.3 s limit for all reads together:
 1. The local voice state first (native voice on Windows, as before): its control pipe,
-   `paused.json`, `mic-mute.json`.
+   `paused.json`, `mic-mute.json`. On a Mac also the own `listening.json`, by the rule below.
 2. Then the voice home, read only:
 
 | File in `<voice home>\pill\` | Counts as | Message |
@@ -273,7 +297,8 @@ or any remote server. Remote entries are dropped from every list.
 When no loopback server answers, the helper starts the install's own whisper.cpp, for speech
 recognition only. It runs `voicemode_native.py serve --stt-only` as a child; that child holds a
 lease for STT alone, so no Kokoro, no Piper, no barge trigger and no push-to-talk listener start
-for it. Recording starts at once; the start runs on its own thread. A request waits up to 20 s
+for it. If that server dies, the request fails, the old child is released, and the next press
+starts it again. Recording starts at once; the start runs on its own thread. A request waits up to 20 s
 for the server; the final words wait within the 60 s limit. After 10 minutes with no dictation
 the lease is released and the server stops. The next press starts it again. A lease of a voice
 chat on the same install is never released by dictation.
@@ -293,7 +318,7 @@ process. The words never leave the process.
   Mac: not in Cmd+Tab, the Dock or the menu bar, and it shows on every Space.
 - It shows during a turn only: "Listening" or "Writing" with the last 230 characters, or a
   problem as its title for 1.5 s, longer for a message of more than 40 characters (0.06 s per
-  character, at most 8 s; only the Mac has such messages). When the words are written it hides at once.
+  character, at most 8 s; nearly all of them are the Mac's). When the words are written it hides at once.
 - On Windows its window title is "Listening", "Writing" or the problem, never the words.
 - It stays where it came up during a turn, even if the focus moves to another monitor.
 
@@ -307,6 +332,7 @@ behind `VOICEMODE_PILL_DICTATION`, off by default.
 | Voice is listening | A voice turn is listening, here or in the voice home. Dictation does not start. A spoken reply does not block it |
 | Microphone is paused | The voice microphone is paused (Pause) or muted (Mute mic), here or in the voice home |
 | Nothing heard | Shorter than 0.8 s, too quiet, or no words came back |
+| Nothing heard: allow Microphone for <program> | Mac only: 0.8 s or more with not one sample above zero, as when the permission is missing |
 | Not written: let go of all keys | Ctrl, Alt (Option), Shift or Win (Cmd) was still down 3 s after the words came back (the wait starts after recognition, not at the release) |
 | No microphone | The microphone did not open (it gets 3 s), or it stopped sending audio for 1 s during the turn (unplugged). The next press tries again |
 | Speech recognition did not answer | The speech server failed or took more than 60 s; the native one was still starting after 20 s; or no listed server answers and there is no native one |
@@ -314,6 +340,7 @@ behind `VOICEMODE_PILL_DICTATION`, off by default.
 | Not written | Windows refused the paste or the typing, or another program held the clipboard for 0.2 s (10 tries). On a Mac: the key events could not be made, or the clipboard did not take the words |
 | Not written: allow Accessibility for <program> | Mac only: the permission is missing. Said at the press, before you speak, and looked at again before writing |
 | Not written: the Mac did not let the clipboard be read. Set VOICEMODE_DICTATE_INSERT=type | Mac only: nothing was pasted, the clipboard is untouched |
+| Not written: the clipboard cannot be saved | Windows only: the clipboard holds something and none of it can be saved; nothing was pasted, the clipboard is untouched |
 | Not written: the clipboard changed meanwhile | Mac only: something was copied just before the paste; it stays on the clipboard |
 
 ## Configuration
@@ -352,6 +379,10 @@ start with Ctrl+Shift+Space or Ctrl+Alt+Space. For dictation the system checks t
 modifier set is blocked until it goes up. Letting go of the extra modifier, or pressing the
 missing one, does not start a turn: press the key again. A modifier pressed during a hold does
 not end it.
+
+**AltGr counts as Ctrl+Alt on Windows.** On keyboards with AltGr (German, for example), AltGr+Space
+is the same as Ctrl+Alt+Space and can start dictation. If that happens, set `VOICEMODE_DICTATE_KEY`
+to keys without Ctrl+Alt, for example `ctrl+shift+space`. Not checked on real Windows.
 
 **The same keys.** When `VOICEMODE_DICTATE_KEY` and the push-to-talk key (local, or in the voice
 home's `voicemode.env`) are the same keys, the helper registers nothing. `dictate status` says
@@ -403,9 +434,10 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   [mac-check.md](mac-check.md).
 - **Other programs and the Mac's box.** A program allowed under Accessibility may be able to read the
   words in the box, as in any window (assumption).
-- **Not yet run on real Windows.** Everything of the standalone work (heartbeat, voice home,
-  speech server choice, native fallback, box, sign-in entry, `dictate on|off|status|run`) is
-  tested on Linux only, with fakes for the Windows parts. The box was drawn once on this laptop
+- **Not fully checked on real Windows.** The helper was started on the owner's laptop on 2026-12-15
+  with voice in WSL (session note). The standalone work (heartbeat, voice home, speech server choice,
+  native fallback, box, sign-in entry, `dictate on|off|status|run`) and the final review's fixes are
+  tested on Linux, with fakes for the Windows parts. The box was drawn once on this laptop
   by a throwaway script for screenshots (96 DPI, one monitor, the focus unchanged, n=6). The
   Windows-only tests run in the Windows transport runner, not yet run for this work.
 - **Administrator apps.** Windows does not let a normal program paste or type into an app run as
@@ -462,6 +494,9 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   characters that carry meaning are typed: ZWJ, ZWNJ, LRM/RLM, the soft hyphen, emoji tag
   characters and variation selectors. An emoji outside the BMP goes to Windows in one call.
 - **Not yet:** dictation on Linux.
+- **`dictate off` on Windows ends the helper hard.** In the 0.3 s between a paste and the restore the
+  old clipboard is then lost. A stop by signal (a Mac's `dictate off`, Ctrl+C) waits up to 1 s for the
+  paste, so the old clipboard comes back.
 - **"dictate off" during a held shortcut** stops the helper process. Whether a half turn can
   still type is not yet checked on real Windows.
 
@@ -471,6 +506,21 @@ Dictation was never released: none of this is in v1.4.4 or earlier (checked 2026
 `git ls-tree main patches/` and `v1.4.4` hold no dictation file). The changes below are against
 the earlier branch state (the 2026-12-03 plan, helper started by the voice host).
 
+**Fixes of the final review (2026-12-29):**
+- behaviour change: `dictate run` starts a helper that died again, at most 3 times in 10 minutes.
+  Old behaviour: none.
+- behaviour change: with a clipboard of which nothing can be saved, nothing is pasted (before: the
+  words were pasted and the clipboard was lost). Old behaviour via `VOICEMODE_DICTATE_INSERT=type`,
+  which never touches the clipboard.
+- behaviour change: `install.ps1 -Uninstall` switches dictation off and removes its sign-in entry;
+  `-RemoveData` refuses while a dictation helper is recorded. Old behaviour: none.
+- behaviour change: `dictate off` leaves a sign-in entry that names another install folder. Old
+  behaviour: none.
+- behaviour change: on a Mac voice listening blocks dictation without the control channel. Old
+  behaviour: none.
+- behaviour change: on a Mac `dictate on` takes longer when the helper does not answer, and then
+  warns instead of saying "started". Old behaviour: none.
+
 **Dictation on a Mac (2026-12-29):**
 - behaviour change: dictation also runs on a Mac, off by default, with Ctrl+Shift+Space;
   `voicemode-switch dictate on` writes a LaunchAgent and starts the helper. Old behaviour via
@@ -478,7 +528,8 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
 - behaviour change: after a paste on a Mac the old clipboard is back on this Mac only, no longer
   offered to your other Apple devices. Old behaviour via `VOICEMODE_DICTATE_INSERT=type`.
 - behaviour change: a problem message of more than 40 characters stays longer than 1.5 s (0.06 s per
-  character, at most 8 s). Windows' messages are all shorter and stay 1.5 s. Old behaviour: none.
+  character, at most 8 s). One of Windows' messages is longer: "Not written: the clipboard cannot be
+  saved" stays 2.5 s. Old behaviour: none.
 - behaviour change: `python -m voice_mode.dictation` started by hand on a Mac ends at once unless
   `voicemode.env` has `VOICEMODE_DICTATE=on`. Old behaviour: none.
 - behaviour change: `install-mac.sh` installs the PyObjC packages Cocoa and Quartz when one is

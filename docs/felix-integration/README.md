@@ -39,7 +39,8 @@ nothing has run on a Mac yet. Full description: `docs/dictation/README.md`. What
   On writes `VOICEMODE_DICTATE=on`, the sign-in entry `voicemode-dictation.cmd` in the Startup
   folder, `VOICEMODE_DICTATE_VOICE_HOME` once when WSL has a `~/.voicemode`, and starts the helper
   now. Off removes the entry and stops the helper. It needs the native setup.
-  On a Mac: `<repo>/voicemode-switch dictate on|off|status`. On writes `VOICEMODE_DICTATE=on` and the
+  On a Mac (where nothing starts the speech server at sign-in: `voicemode-switch ensure`):
+  `<repo>/voicemode-switch dictate on|off|status`. On writes `VOICEMODE_DICTATE=on` and the
   LaunchAgent `~/Library/LaunchAgents/com.voicemode-local.dictation.plist`, and starts the helper. It
   needs `<repo>/.venv` with the patches applied (`install-mac.sh`). The user must allow the program it
   names under Accessibility and Microphone.

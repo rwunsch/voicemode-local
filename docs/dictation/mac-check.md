@@ -64,6 +64,7 @@ again() {
   cp "$D/base.env" "$HOME/.voicemode/voicemode.env"
   printf '\n%s\n' "$1" >> "$HOME/.voicemode/voicemode.env"
   "$R/voicemode-switch" dictate on
+  sleep 3
 }
 ```
 
@@ -152,14 +153,16 @@ Expected: `off`, `sign-in entry: no`, `helper: not running`, `speech server: htt
 
 ```bash
 "$R/voicemode-switch" dictate on
+sleep 3
 "$R/voicemode-switch" dictate status
 plutil -p "$HOME/Library/LaunchAgents/com.voicemode-local.dictation.plist"
 launchctl print "$A" | grep -E 'pid|state|last exit'
 tail -5 "$L"
 ```
 
-Expected: "The dictation helper started (process N)" within about 2 seconds, and the program to
-allow with its path. Status says `on`, `sign-in entry: yes`, `helper: running (process N)` with the
+Expected: "The dictation helper started (process N)" within a few seconds (write down how long), and
+the program to allow with its path. If it warns that the helper ended or does not answer, run the
+command it prints and copy the output into your notes. Status says `on`, `sign-in entry: yes`, `helper: running (process N)` with the
 same N as `pid = N`. The log ends with `ready key=Ctrl+Shift+Space insert=paste`. Your front window
 stayed in front. macOS may tell you about a new background item: that is normal.
 
@@ -195,7 +198,8 @@ Settings > Privacy & Security > Microphone and write down what is listed. If you
 at all, do the steps that need none, then part I.
 
 13. Without the microphone. If the program is in the Microphone list, switch it off there, dictate,
-and write down the exact message in the box. Switch it on again, then run `dictate off` and
+and write down the exact message in the box. Expected: "Nothing heard: allow Microphone for python3.12"
+(or another program name). Switch it on again, then run `dictate off` and
 `dictate on`.
 
 ## D. The box
@@ -363,15 +367,13 @@ Press the shortcut. Expected: "Microphone is paused", nothing is written. Then:
 
 Dictate. Expected: it works again.
 
-37. Voice is listening. The control channel must be on for this.
+37. Voice is listening. This works without the control channel; write down whether it is on.
 
 ```bash
-again VOICEMODE_CONTROL_CHANNEL_ENABLED=true
 "$R/voicemode-switch" pill status
 ```
 
-Expected: `Control channel: enabled`. In Claude Code reconnect voicemode with `/mcp`, and start a voice
-conversation. While it **listens** to you, press the dictation shortcut. Expected: "Voice is
+In Claude Code reconnect voicemode with `/mcp`, and start a voice conversation. While it **listens** to you, press the dictation shortcut. Expected: "Voice is
 listening", nothing is written. While it **speaks**, dictate. Expected: dictation works. End the
 conversation.
 
@@ -382,7 +384,8 @@ again VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
 "$R/voicemode-switch" dictate status
 ```
 
-Expected: `speech server: none answers (start it with: voicemode-switch ensure)`. Dictate. Expected:
+Expected: `again` says "No speech server answers now" and what that means after a restart. Status says
+`speech server: none answers (start it with: voicemode-switch ensure)`. Dictate. Expected:
 "Speech recognition did not answer". Then run `again ""`.
 
 ## H. Stopping, starting, signing in
@@ -435,10 +438,22 @@ tail -1 "$L"
 Expected: `dictation: switched_off, exiting`, and status says `off` and `helper: not running`. Then run
 `again ""`.
 
-43. Sign out and sign in again. Do not open Terminal first. Dictate into TextEdit.
+43. **Restart the Mac** (not only sign out) and sign in. Do not open Terminal or Claude Code first.
+Dictate into TextEdit.
 
-Expected: it works, with no new permission question. Then open Terminal, run step 1 and the
-`again` part of step 4, and `"$R/voicemode-switch" dictate status`: running.
+Expected: the box comes up, with no new permission question, and then says "Speech recognition did not
+answer": after a restart nothing has started the speech server yet. That is known. If the words are
+written, write that down.
+
+Then open Terminal, run step 1 and the `again` part of step 4, and:
+
+```bash
+"$R/voicemode-switch" dictate status
+"$R/voicemode-switch" ensure
+```
+
+Expected: the helper is running and `speech server: none answers`. After `ensure`, dictate. Expected: it
+works.
 
 44. Login Items. In System Settings > General > Login Items, find the background entry and write down
 its name. Switch it off. Then:
