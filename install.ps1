@@ -429,6 +429,9 @@ function Invoke-NativeUninstall {
         ok "No voicemode MCP entry"
     }
 
+    # First, or the dictation helper and its sign-in entry outlive the install.
+    & $python $script dictate off | Out-Host
+    if ($LASTEXITCODE -ne 0) { warn "Dictation was not switched off completely (see above)." }
     & $python $script stop | Out-Host
     if (-not $RemoveData) {
         ok "Kept the install folder $($info.root) (re-run with -RemoveData to delete it)"

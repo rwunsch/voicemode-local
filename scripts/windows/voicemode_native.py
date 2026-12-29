@@ -35,14 +35,15 @@ Commands
           entry voicemode-dictation.cmd in the Startup folder (VOICEMODE_STARTUP_DIR replaces it),
           VOICEMODE_DICTATE_VOICE_HOME once when WSL holds a ~/.voicemode, and the helper started
           now (dictate run, outside every job) unless one answers already. off: VOICEMODE_DICTATE=off,
-          the entry removed, the running helper stopped (only a process whose command line holds
-          voice_mode.dictation). status: on/off, entry, helper, speech server, voice home
+          the entry removed (unless it names another root), the running helper stopped (only a
+          process whose command line holds voice_mode.dictation). status: on/off, entry, helper, speech server, voice home
   dictate run [--root <root>]
           the dictation helper on its own (dictation standalone): the active runtime's
           pythonw.exe -m voice_mode.dictation --log <root>\\run\\dictation.log, until it ends; exits
-          with its code. No voice host, no lease (its native speech server, `serve --stt-only`,
+          with its code. One that ends with another code than 0 is started again, at most 3 times
+          in 10 minutes and not after dictate off. No voice host, no lease (its native speech server, `serve --stt-only`,
           leases for itself), no pill; settings only through the environment. Its helper's pid
-          is in <root>\\run\\dictation-helpers\\<pid>.json while it runs
+          and runtime are in <root>\\run\\dictation-helpers\\<pid>.json while it runs
   info    internal: one JSON line for install.ps1 (root, runtime, a stable Python for the
           MCP entry); starts nothing
 
@@ -165,6 +166,8 @@ HELPER_FAILURES_SETTING = "VOICEMODE_HELPER_FAILURES_DIR"
 DICTATION_LOG = "dictation.log"   # in <root>\run: the standalone helper's own log (dictate run)
 DICTATION_RECORDS = "dictation-helpers"   # in <root>\run: <pid>.json per helper dictate run started
 DICTATION_MARKER = "voice_mode.dictation"  # a helper's command line holds this (procs.owned)
+DICTATION_RESTARTS = 3            # dictate run starts a helper that died again this often ...
+DICTATION_RESTART_WINDOW = 600    # ... in this many seconds
 DICTATION_ENTRY = "voicemode-dictation.cmd"   # the sign-in entry, in the Startup folder
 STARTUP_DIR_SETTING = "VOICEMODE_STARTUP_DIR"  # environment only: another Startup folder (tests)
 VOICE_HOME_SETTING = "VOICEMODE_DICTATE_VOICE_HOME"
@@ -825,55 +828,81 @@ def _dictate_say(root, line):
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
 
 
-def dictate_run(root):
-    """`dictate run`: the active runtime's dictation helper on its own, until it ends; its exit
-    code. No voice host, no lease, no pill: the helper takes no lease itself, and its native
+def dictate_run(root, clock=time.monotonic):
+    """`dictate run`: the active runtime's dictation helper (_dictate_once) until it ends for good;
+    its exit code. A helper that died (any exit code but 0) is started again, at most
+    DICTATION_RESTARTS times in DICTATION_RESTART_WINDOW seconds, and never while VOICEMODE_DICTATE
+    is off: `dictate off` writes that before it stops the helper. Each end and restart is a line in
+    the log (final review A-I4: helpers ended with no trace; the cause is open)."""
+    restarts = []
+    while True:
+        code, died = _dictate_once(root)
+        if not died or not dictation_on():
+            return code
+        now = clock()
+        restarts = [at for at in restarts if now - at < DICTATION_RESTART_WINDOW]
+        if len(restarts) >= DICTATION_RESTARTS:
+            _dictate_say(root, f"voicemode-local: the dictation helper was not started again: {len(restarts)} "
+                               f"restarts in {DICTATION_RESTART_WINDOW // 60} minutes. Start it with: dictate on")
+            return code
+        restarts.append(now)
+        _dictate_say(root, f"voicemode-local: starting it again ({len(restarts)} of {DICTATION_RESTARTS} "
+                           f"in {DICTATION_RESTART_WINDOW // 60} minutes).")
+
+
+def _dictate_once(root):
+    """(exit code, whether a helper ran and died) of one run of the active runtime's dictation
+    helper. No voice host, no lease, no pill: the helper takes no lease itself, and its native
     speech server (`serve --stt-only`) leases for itself. The runtime is the one active.json
     names, found without the manifest digest (no whisper choice, no nvidia-smi at sign-in).
     No runtime, or no helper Python in it: one line naming setup, 1; a helper that cannot be
     started: one line with the error's type, 1; each line also in the log, and so is one line with
     the helper's exit code when it ends (no words). A second helper finds
     the first one's endpoint and exits 0 at once (patches/dictation.py). VOICEMODE_DICTATE off
-    (read as switch_status reads it: voicemode.env first, then the environment): one line,
+    (dictation_on: voicemode.env only, the environment is ignored): one line,
     exit 0, nothing looked up or started, since the sign-in entry runs whatever the setting says."""
     root = Path(root)
     if not dictation_on():
         _dictate_say(root, f"voicemode-local: dictation is off ({SWITCHES['dictation']}); nothing started. "
                            "Switch it on with: dictate on")
-        return 0
+        return 0, False
     setup_line = f'Set it up first: "{sys.executable}" "{SCRIPT}" setup'
     try:
         runtime, _ = configured_runtime(root, None)
     except (VoiceError, OSError, ValueError) as error:
         _dictate_say(root, f"voicemode-local: dictation cannot start: {error} {setup_line}")
-        return 1
+        return 1, False
     command = dictation_command(root, runtime)
     if not Path(command[0]).is_file():
         _dictate_say(root, f"voicemode-local: dictation cannot start: the runtime has no {command[0]}. "
                            f"{setup_line}")
-        return 1
+        return 1, False
     (root / "run").mkdir(parents=True, exist_ok=True)
     try:
         child = subprocess.Popen(command, env=dictation_environment(runtime), cwd=str(runtime),
                                  stdin=subprocess.DEVNULL)
     except (OSError, ValueError) as error:
         _dictate_say(root, f"voicemode-local: dictation did not start: {type(error).__name__}.")
-        return 1
+        return 1, False
     record = root / "run" / DICTATION_RECORDS / f"{child.pid}.json"
     try:
-        # dictate off and dictate status find the helper by this record, checked with procs.owned.
+        # dictate off and dictate status find the helper by this record, checked with procs.owned;
+        # setup keeps its runtime (prune_runtimes).
         with contextlib.suppress(OSError):
-            atomic_write(record, json.dumps({"pid": child.pid, "marker": DICTATION_MARKER}).encode("utf-8"))
+            atomic_write(record, json.dumps({"pid": child.pid, "marker": DICTATION_MARKER,
+                                             "runtime": str(runtime)}).encode("utf-8"))
+        if not dictation_on():   # a dictate off that looked before the record was there
+            child.terminate()
         code = child.wait()
         # pythonw has no stderr: this line is the one trace of how the helper ended (Task 8b).
         _dictate_say(root, f"voicemode-local: the dictation helper ended (exit code {code}).")
-        return code
+        return code, code != 0
     except KeyboardInterrupt:
         child.terminate()
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(STOP_TIMEOUT)
         _dictate_say(root, "voicemode-local: the dictation helper was stopped (exit code 130).")
-        return 130
+        return 130, False
     finally:
         with contextlib.suppress(OSError):
             record.unlink(missing_ok=True)
@@ -1014,6 +1043,7 @@ def _setup_locked(root, data, expected, uv, uv_env, choice, piper=False):
                     relink_models(runtime, data, root)
                     prune_runtimes(root, runtime.name)
                     print(f"Already installed at {runtime}. Nothing was started.")
+                    say_dictation_restart(root, runtime)
                     print(whisper_summary(whisper_record(runtime)))
                     print(piper_summary(runtime))
                     return runtime
@@ -1078,6 +1108,7 @@ def _setup_locked(root, data, expected, uv, uv_env, choice, piper=False):
     if removed:
         print(f"Removed runtimes no longer in use: {', '.join(removed)}.")
     print(f"Installed at {runtime}. Nothing was started and no audio was played or recorded.")
+    say_dictation_restart(root, runtime)
     print(whisper_summary(whisper_record(runtime)))
     print(piper_summary(runtime))
     return runtime
@@ -1094,8 +1125,36 @@ def piper_summary(runtime):
     return f"Piper TTS: on ({names})."
 
 
+def dictation_runtimes(root):
+    """[(record file, runtime folder name or None)] of the dictation helpers `dictate run` recorded
+    that run. Without psutil (setup and remove-data under the user's Python) nobody can tell, so
+    every record counts. None: a record written before it named the runtime."""
+    checked = procs.require_psutil() is None
+    found = []
+    with contextlib.suppress(OSError):
+        for record in sorted((Path(root) / "run" / DICTATION_RECORDS).glob("*.json")):
+            entry = read_json(record)
+            if not isinstance(entry, dict) or entry.get("marker") != DICTATION_MARKER:
+                continue
+            if checked and not procs.owned(entry):
+                continue
+            name = entry.get("runtime")
+            found.append((record, Path(name).name if isinstance(name, str) and name else None))
+    return found
+
+
+def say_dictation_restart(root, runtime):
+    """After setup: a dictation helper that still runs another runtime needs a restart."""
+    if any(name != Path(runtime).name for _, name in dictation_runtimes(root)):
+        sure = procs.require_psutil() is None
+        print(("The dictation helper still runs the previous version." if sure else
+               "If the dictation helper is running, it still runs the previous version.")
+              + f' Restart it: "{sys.executable}" "{SCRIPT}" dictate off, then the same with dictate on.')
+
+
 def prune_runtimes(root, active):
-    """Remove every runtime that is neither active, nor named by a live lease, nor serving."""
+    """Remove every runtime that is neither active, nor named by a live lease, nor serving, nor
+    used by a running dictation helper."""
     holders = root / RUNTIMES
     if not holders.is_dir():
         return []
@@ -1118,6 +1177,12 @@ def prune_runtimes(root, active):
         for entry in state.values():
             if procs.owned(entry) and entry.get("runtime"):
                 keep.add(Path(entry["runtime"]).name)
+        for record, name in dictation_runtimes(root):
+            if name is None:
+                print(f"voicemode-local: {record} does not say which runtime the dictation helper uses; "
+                      "older runtimes were kept.", file=sys.stderr)
+                return []
+            keep.add(name)
         removed = []
         for folder in sorted(holders.iterdir()):
             if folder.is_dir() and folder.name not in keep:
@@ -1854,9 +1919,19 @@ def dictate_on(root):
     return 0
 
 
+def entry_names_root(entry, root):
+    """The sign-in entry was written for this install: its --root is this root, as
+    dictation_entry_text writes it. False when it cannot be read."""
+    try:
+        text = Path(entry).read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return protect_cmd_line(f"--root {format_argument(str(root))}").casefold() in text.casefold()
+
+
 def dictate_off(root):
-    """dictate off: VOICEMODE_DICTATE=off, the sign-in entry removed, the running helper stopped:
-    only a process whose command line still holds voice_mode.dictation (procs.owned)."""
+    """dictate off: VOICEMODE_DICTATE=off, the sign-in entry removed (one that names another root
+    stays), the running helper stopped: only a process whose command line still holds voice_mode.dictation (procs.owned)."""
     root = Path(root)
     _write_switch("dictation", "off", SWITCHES["dictation"], "off")
     try:
@@ -1864,8 +1939,12 @@ def dictate_off(root):
     except VoiceError:
         entry = None
     if entry is not None and entry.exists():
-        entry.unlink()
-        print(f"Removed the sign-in entry {entry}.")
+        if entry_names_root(entry, root):
+            entry.unlink()
+            print(f"Removed the sign-in entry {entry}.")
+        else:
+            print(f"The sign-in entry {entry} is another install's; left alone. While dictation is off "
+                  "it starts nothing.")
     else:
         print("No sign-in entry to remove.")
     if not can_inspect():
@@ -2289,6 +2368,12 @@ def remove_data(root):
     if not ((target / "active.json").is_file() or (target / RUNTIMES).is_dir()):
         raise VoiceError(f"Refusing to delete {target}: it is not an install folder "
                          "(no active.json or runtime folder).")
+    helpers = dictation_runtimes(target)
+    if helpers:
+        records = ", ".join(str(record) for record, _ in helpers)
+        raise VoiceError(f"Refusing to delete {target}: a dictation helper may still run from it.",
+                         f'Run: "{sys.executable}" "{SCRIPT}" dictate off, then the uninstall again. '
+                         f"If no helper runs, delete {records} first.")
     shutil.rmtree(target, ignore_errors=True)
     if target.exists():
         raise VoiceError(f"Could not delete all of {target}; a voice connector may still be using it.",

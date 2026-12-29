@@ -228,3 +228,12 @@ def test_windows_powershell_started_by_the_native_install_gets_no_pwsh_7_module_
         assert "Remove-Item Env:PSModulePath" in before
         after = native[at:at + 400]
         assert "finally { $env:PSModulePath = $savedModulePath }" in after
+
+
+def test_uninstall_switches_dictation_off_before_it_stops_and_deletes():
+    """Else the helper and its sign-in entry outlive the install (final review A-I3)."""
+    native = _native()
+    body = native[native.index("function Invoke-NativeUninstall"):]
+    off = body.index("& $python $script dictate off | Out-Host")
+    assert off < body.index("& $python $script stop | Out-Host") < body.index("remove-data | Out-Host")
+    assert body.index("$LASTEXITCODE", off) < body.index("& $python $script stop | Out-Host")

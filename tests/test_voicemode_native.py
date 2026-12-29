@@ -3318,7 +3318,7 @@ def test_dictate_run_records_its_helper_while_it_runs(vn, home, tmp_path, monkey
             return 0
     monkeypatch.setattr(vn.subprocess, "Popen", lambda *a, **k: Child())
     assert vn.dictate_run(root) == 0
-    assert seen == [{"pid": 9876, "marker": "voice_mode.dictation"}]
+    assert seen == [{"pid": 9876, "marker": "voice_mode.dictation", "runtime": str(runtime)}]
     assert not (root / "run" / vn.DICTATION_RECORDS / "9876.json").exists()
 
 
@@ -3485,7 +3485,7 @@ def test_dictate_run_logs_how_the_helper_ended(vn, home, tmp_path, monkeypatch, 
     monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
     assert vn.dictate_run(root) == 3
     log = (root / "run" / "dictation.log").read_text(encoding="utf-8").splitlines()
-    assert log and log[-1].endswith("voicemode-local: the dictation helper ended (exit code 3).")
+    assert any(line.endswith("voicemode-local: the dictation helper ended (exit code 3).") for line in log)
 
 
 def test_dictate_run_logs_a_clean_end_too(vn, home, tmp_path, monkeypatch, dictating):
@@ -3522,7 +3522,7 @@ def test_dictate_run_command_line_holds_no_setting_values_and_no_words(vn, home,
     real_popen = vn.subprocess.Popen
     monkeypatch.setattr(vn.subprocess, "Popen", lambda argv, **kw: calls.append(list(argv)) or real_popen(argv, **kw))
     assert vn.dictate_run(root) == 0
-    assert calls == [vn.dictation_command(root, runtime)]
+    assert calls == [vn.dictation_command(root, runtime)]   # exit 0: not started again
     line = " ".join(calls[0])
     for value in secret.values():
         assert value not in line
@@ -3621,3 +3621,188 @@ def test_a_relaunch_under_the_runtime_python_keeps_stt_only(vn, tmp_path, monkey
     monkeypatch.setattr(vn, "restart_with_runtime_python", lambda root, args: seen.append(args) or 7)
     assert vn.main(["serve", "--stt-only"]) == 7
     assert seen == [["serve", "--stt-only"]]
+
+
+# -- final review: a helper that dies, an update or uninstall while one runs ----------------------
+
+class HelperRuns:
+    """dictate run with fake helpers: each start takes the next exit code (the last one repeats) and
+    the clock moves on by `lasts` seconds."""
+
+    def __init__(self, vn, root, monkeypatch, codes, lasts=1.0, at_wait=None):
+        self.vn, self.root, self.codes, self.lasts, self.at_wait = vn, root, list(codes), lasts, at_wait
+        self.now, self.starts, self.terminated = 1000.0, 0, 0
+        runtime = _helper_runtime(vn, root)
+        monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
+        monkeypatch.setattr(vn.subprocess, "Popen", self.popen)
+
+    def popen(self, *args, **kwargs):
+        runs = self
+        runs.starts += 1
+        assert runs.starts < 50, "started for ever"
+
+        class Child:
+            pid = 9000 + runs.starts
+
+            def terminate(self):
+                runs.terminated += 1
+
+            def wait(self, timeout=None):
+                runs.now += runs.lasts
+                if runs.at_wait:
+                    runs.at_wait(runs)
+                return runs.codes.pop(0) if len(runs.codes) > 1 else runs.codes[0]
+        return Child()
+
+    def run(self):
+        return self.vn.dictate_run(self.root, clock=lambda: self.now)
+
+    def log(self):
+        return (self.root / "run" / "dictation.log").read_text(encoding="utf-8")
+
+
+def test_dictate_run_starts_a_helper_that_died_again(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [3221225477, 0])
+    assert runs.run() == 0
+    assert runs.starts == 2                                     # never again after exit 0
+    assert "ended (exit code 3221225477)" in runs.log() and "ended (exit code 0)" in runs.log()
+    assert "starting it again" in runs.log()
+
+
+def test_dictate_run_starts_it_again_at_most_three_times_in_ten_minutes(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [1])
+    assert runs.run() == 1
+    assert runs.starts == 4
+    assert runs.log().count("ended (exit code 1)") == 4
+    assert "not started again" in runs.log().splitlines()[-1] and "dictate on" in runs.log().splitlines()[-1]
+
+
+def test_dictate_run_counts_only_the_last_ten_minutes(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [1] * 8 + [0], lasts=300.0)
+    assert runs.run() == 0                                      # one death every 5 minutes
+    assert runs.starts == 9
+
+
+def test_dictate_run_starts_nothing_again_after_dictate_off(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [15],
+                      at_wait=lambda runs: _env_file(home, "VOICEMODE_DICTATE=off\n"))
+    assert runs.run() == 15
+    assert runs.starts == 1
+    assert "again" not in runs.log()
+
+
+def test_dictate_off_while_the_helper_starts_ends_it(vn, home, tmp_path, monkeypatch, dictating):
+    """dictate off looked for records before this one was written: the helper is ended here."""
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [15])
+    real = vn.atomic_write
+
+    def write(path, data):
+        real(path, data)
+        _env_file(home, "VOICEMODE_DICTATE=off\n")
+    monkeypatch.setattr(vn, "atomic_write", write)
+    assert runs.run() == 15
+    assert (runs.starts, runs.terminated) == (1, 1)
+
+
+def _with_helper(vn, root, runtime, pid=70):
+    for name in ("active", "helper", "old"):
+        (root / "runtime" / name / ".venv").mkdir(parents=True)
+    (root / "active.json").write_text("{}")
+    folder = root / "run" / vn.DICTATION_RECORDS
+    folder.mkdir(parents=True)
+    record = {"pid": pid, "marker": "voice_mode.dictation"}
+    if runtime is not None:
+        record["runtime"] = str(root / "runtime" / runtime)
+    (folder / f"{pid}.json").write_text(json.dumps(record))
+    return folder / f"{pid}.json"
+
+
+def _names(root):
+    return sorted(p.name for p in (root / "runtime").iterdir())
+
+
+@pytest.mark.parametrize("psutil", [True, False])
+def test_prune_keeps_the_runtime_of_a_running_dictation_helper(vn, tmp_path, monkeypatch, capsys, psutil):
+    root = tmp_path / "root"
+    _with_helper(vn, root, "helper")
+    if not psutil:                                              # setup under the user's Python
+        monkeypatch.setattr(sv_procs, "require_psutil", lambda: Result("psutil_missing", "no psutil"))
+    _fake_commands(monkeypatch, vn, lambda pid: "pythonw.exe -m voice_mode.dictation" if psutil else None)
+    assert vn.prune_runtimes(root, "active") == ["old"]
+    assert _names(root) == ["active", "helper"]
+    vn.say_dictation_restart(root, root / "runtime" / "active")
+    out = capsys.readouterr().out
+    assert "dictate off" in out and "dictate on" in out and "previous version" in out
+
+
+def test_prune_does_not_keep_the_runtime_of_a_helper_that_is_gone(vn, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    _with_helper(vn, root, "helper")
+    _fake_commands(monkeypatch, vn, lambda pid: None)
+    assert sorted(vn.prune_runtimes(root, "active")) == ["helper", "old"]
+    vn.say_dictation_restart(root, root / "runtime" / "active")
+    assert capsys.readouterr().out == ""
+
+
+def test_prune_removes_nothing_while_a_helper_with_an_unnamed_runtime_runs(vn, tmp_path, monkeypatch, capsys):
+    """A record written before the runtime was in it."""
+    root = tmp_path / "root"
+    _with_helper(vn, root, None)
+    _fake_commands(monkeypatch, vn, lambda pid: "pythonw.exe -m voice_mode.dictation")
+    assert vn.prune_runtimes(root, "active") == []
+    assert "kept" in capsys.readouterr().err
+
+
+def test_a_helper_on_the_active_runtime_needs_no_restart(vn, tmp_path, monkeypatch, capsys):
+    root = tmp_path / "root"
+    _with_helper(vn, root, "active")
+    _fake_commands(monkeypatch, vn, lambda pid: "pythonw.exe -m voice_mode.dictation")
+    vn.say_dictation_restart(root, root / "runtime" / "active")
+    assert capsys.readouterr().out == ""
+
+
+def test_setup_says_the_helper_must_be_restarted(vn):
+    import inspect
+    assert inspect.getsource(vn._setup_locked).count("say_dictation_restart(root, runtime)") == 2
+
+
+@pytest.mark.parametrize("psutil", [True, False])
+def test_remove_data_refuses_while_a_dictation_helper_is_recorded(vn, protected, monkeypatch, psutil):
+    root = protected / "voicemode-local-native"
+    record = _with_helper(vn, root, "active")
+    if not psutil:
+        monkeypatch.setattr(sv_procs, "require_psutil", lambda: Result("psutil_missing", "no psutil"))
+    _fake_commands(monkeypatch, vn, lambda pid: "pythonw.exe -m voice_mode.dictation" if psutil else None)
+    with pytest.raises(vn.VoiceError, match="dictation helper") as raised:
+        vn.remove_data(root)
+    assert "dictate off" in raised.value.next_step and str(record) in raised.value.next_step
+    assert _names(root) == ["active", "helper", "old"]
+
+
+def test_remove_data_goes_on_after_a_dead_helpers_record(vn, protected, monkeypatch):
+    root = protected / "voicemode-local-native"
+    _with_helper(vn, root, "active")
+    _fake_commands(monkeypatch, vn, lambda pid: None)
+    assert vn.remove_data(root) == 0 and not root.exists()
+
+
+def test_dictate_off_leaves_the_sign_in_entry_of_another_install(vn, home, tmp_path, monkeypatch, capsys):
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    assert vn.switch(d.root, "dictation", "on") == 0
+    before = d.entry.read_bytes()
+    other = d.root.with_name("voicemode-local-native-2")        # its name begins with this root's
+    assert vn.switch(other, "dictation", "off") == 0
+    assert d.entry.read_bytes() == before
+    assert "another install" in capsys.readouterr().out
+    d.entry.write_bytes(before.replace(str(d.root).encode(), str(other).encode()))
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert d.entry.exists()
+    d.entry.write_bytes(before)
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert not d.entry.exists()
+
+
+def test_dictate_off_knows_its_entry_with_a_percent_in_the_path(vn, home, tmp_path, monkeypatch):
+    d = Dictate(vn, home, tmp_path, monkeypatch, user="J\u00fcrgen 100%")
+    vn.switch(d.root, "dictation", "on")
+    assert vn.switch(d.root, "dictation", "off") == 0 and not d.entry.exists()
