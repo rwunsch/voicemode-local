@@ -1,13 +1,40 @@
 # Dictation on a Mac: the check
 
-Nothing of dictation has run on a Mac yet. This list finds out what works. Go from top to bottom.
-Write down for each number: **ok**, or what happened instead. A failed step is a useful result: note
-it and go on, unless the step says stop.
+Nothing of dictation has run on a Mac yet. This list finds out what works. It is made to be safe on a
+Mac that is in daily use: it runs from a folder of its own, and part I puts everything back.
+
+**Shared with your own voice setup. This changes during the check, and part I puts it back:**
+
+| What | Changed by |
+|---|---|
+| `~/.voicemode/voicemode.env` | `dictate on` and `off` write `VOICEMODE_DICTATE`; the check adds one test line at a time |
+| `~/.voicemode/`: `voicemode.env.lock`, `dictation.lock`, `dictation.sock`, `logs/dictation.log` | the switch and the helper make them |
+| `~/.voicemode/pill/mic-mute.json` and `listening.json` | steps 36 and 37. In step 36 your own voice is muted too, for a moment |
+| `~/Library/LaunchAgents/com.voicemode-local.dictation.plist` | `dictate on` writes it and starts the helper at every sign-in; `off` removes it |
+| `~/.voicemode-local/config` | normally not written. Only if step 3 says that a speech model is missing, you add two lines in step 4 |
+| Homebrew: `whisper-cpp`, `ffmpeg`, `portaudio`, `uv` | step 3 installs the ones that are missing. With a working voice setup that is normally none |
+| System Settings: Accessibility, Microphone, perhaps Screen Recording | you allow programs by hand, and take it back by hand |
+| The clipboard, the appearance, the keyboard layout | you, in some steps |
+
+**Only used, not changed:** your speech server on 127.0.0.1:2022.
+
+**Not touched:** your own voicemode-local folder, Claude Code's settings and permissions
+(`~/.claude/settings.json`), its MCP servers (`~/.claude.json`), GitHub Copilot, `~/.local/bin`.
+
+Rules for whoever runs this, a person or an assistant:
+- Run `install-mac.sh` only with `--separate`. Without it, the installer takes over the live setup.
+- Do not add permission entries to Claude Code and do not change its settings. No step needs that.
+- Use only the commands written here. Never run `voicemode-switch` with `start`, `stop`, `ensure`,
+  `pill on` or a mode from the check's folder: that changes your own voice setup.
+- Do not change voice settings during the check. Part I puts the old settings file back.
+- **To stop early, at any step: do part I.**
+
+Go from top to bottom. Write down for each number: **ok**, or what happened instead. A failed step is a
+useful result: note it and go on, unless the step says stop.
 
 You need:
 - An Apple silicon Mac where voicemode-local already works, with Homebrew.
-- The branch `merge/dictation-v1.4.4`. If `git fetch` does not find it, ask the person who sent you
-  this list.
+- About 2 GB of free disk space.
 - Your own login on the Mac's screen, not only ssh.
 - If you have them: a second screen, an iPhone or iPad with the same Apple account, a German keyboard
   layout. Skip those steps otherwise and write "skipped".
@@ -16,69 +43,163 @@ Good to know:
 - "Dictate" means: click into a text field, hold **Ctrl+Shift+Space**, say a sentence, let go.
 - Say only harmless sentences. The log holds no words, but the texts you dictate into may be kept.
 - The clipboard is emptied and changed in this check. Save anything you need from it first.
-- Use one Terminal window for all commands. If you open a new one, run step 1 again.
+- Use one Terminal window for all commands. In a new one, run this first:
+  `. "$HOME/dictation-check/names.sh"`
 
 ## A. Prepare
 
-1. Set the names used below. Change the first line if your folder is another one.
+1. Make the names and helper commands used below. This writes one file in a new folder.
 
 ```bash
-R="$HOME/git/voicemode-local"
+mkdir -p -m 700 "$HOME/dictation-check"
+cat > "$HOME/dictation-check/names.sh" <<'EOS'
+R="$HOME/dictation-check-repo"
 D="$HOME/dictation-check"
-L="$HOME/.voicemode/logs/dictation.log"
+V="$HOME/.voicemode"
+C="$HOME/.voicemode-local/config"
+P="$HOME/Library/LaunchAgents/com.voicemode-local.dictation.plist"
+L="$V/logs/dictation.log"
 A="gui/$(id -u)/com.voicemode-local.dictation"
-mkdir -p "$D"
-```
 
-2. Keep what is there now. Run this only once.
+# look: is this Mac ready for the check?
+look() {
+  if [ -e "$D/before" ]; then echo "STOP: $D/before is there already"; fi
+  if [ -e "$R" ]; then echo "STOP: $R is there already"; fi
+  if [ -e "$P" ]; then echo "STOP: dictation is set up already: $P"; fi
+  if launchctl print "$A" >/dev/null 2>&1; then echo "STOP: a dictation helper is loaded already"; fi
+  if [ -e "$V/.voicemode.env" ] && [ ! -e "$V/voicemode.env" ]; then echo "STOP: the settings are in the old file $V/.voicemode.env"; fi
+  if grep -Eq '^[[:space:]]*(export[[:space:]]+)?VOICEMODE_BASE_DIR=' "$V/voicemode.env" 2>/dev/null; then echo "STOP: VOICEMODE_BASE_DIR is in voicemode.env"; fi
+  echo "looked"
+}
 
-```bash
-git -C "$R" status --short
-git -C "$R" rev-parse --abbrev-ref HEAD | tee "$D/old-branch"
-git -C "$R" rev-parse HEAD | tee "$D/old-commit"
-mkdir -p "$HOME/.voicemode" && touch "$HOME/.voicemode/voicemode.env"
-cp -p "$HOME/.voicemode/voicemode.env" "$D/before.env"
-sw_vers | tee "$D/macos.txt"
-```
+# keep, putback, same: one file. A file that was not there gets a mark, and is removed again.
+keep() {
+  if [ -e "$1" ]; then cp -p "$1" "$D/before/$2"; else touch "$D/before/$2.none"; fi
+}
+putback() {
+  if [ -e "$D/before/$2.none" ]; then rm -f "$1"
+  elif [ -e "$D/before/$2" ]; then cp -p "$D/before/$2" "$1"
+  else echo "NO BACKUP, not changed: $1"; fi
+}
+same() {
+  if [ -e "$D/before/$2.none" ] && [ ! -e "$1" ]; then echo "as before (not there): $1"
+  elif [ -e "$D/before/$2" ] && cmp -s "$D/before/$2" "$1"; then echo "as before: $1"
+  else echo "DIFFERENT: $1"; fi
+}
+each() {
+  "$1" "$V/voicemode.env" voicemode.env
+  "$1" "$V/voicemode.env.lock" voicemode.env.lock
+  "$1" "$V/dictation.lock" dictation.lock
+  "$1" "$L" dictation.log
+  "$1" "$V/pill/mic-mute.json" mic-mute.json
+  "$1" "$V/pill/listening.json" listening.json
+  "$1" "$C" config
+  "$1" "$P" plist
+}
 
-Expected: the first command prints no changed files (lines with `M`). Otherwise stop and save them.
+# others: what the check must not touch. names: which files are there.
+others() {
+  cksum "$HOME/.claude/settings.json" 2>/dev/null
+  readlink "$HOME/.local/bin/voicemode-switch"
+  grep -o '"[^"]*voicemode-mcp"' "$HOME/.claude.json" 2>/dev/null
+  true
+}
+names() {
+  find "$V" "$HOME/.voicemode-local" "$HOME/Library/LaunchAgents" "$HOME/.local/bin" -maxdepth 2 2>/dev/null | sort
+}
 
-3. Get the branch and install it.
-
-```bash
-git -C "$R" fetch origin
-git -C "$R" checkout merge/dictation-v1.4.4
-git -C "$R" log -1 --oneline
-"$R/install-mac.sh" --yes
-```
-
-Expected: it ends with "Installation finished". Write down the commit. Stop if it fails.
-
-4. Keep the settings as they are after the install, and make a helper command. `again` restarts
-dictation with these settings plus one line you give it.
-
-```bash
-cp -p "$HOME/.voicemode/voicemode.env" "$D/base.env"
+# settings LINE: your settings from before the check, plus this line.
+settings() {
+  if [ -e "$D/before/voicemode.env" ]; then cat "$D/before/voicemode.env" > "$V/voicemode.env"
+  elif [ -e "$D/before/voicemode.env.none" ]; then printf '' > "$V/voicemode.env"
+  else echo "NO BACKUP, nothing changed: do step 2"; return 1; fi
+  printf '\n%s\n' "$1" >> "$V/voicemode.env"
+}
+# again LINE: restart dictation with these settings.
 again() {
   "$R/voicemode-switch" dictate off
-  cp "$D/base.env" "$HOME/.voicemode/voicemode.env"
-  printf '\n%s\n' "$1" >> "$HOME/.voicemode/voicemode.env"
+  settings "$1" || return 1
   "$R/voicemode-switch" dictate on
   sleep 3
 }
+# own: dictation's own speech server.
+own() {
+  pgrep -fl dictate_stt.py
+  lsof -nP -iTCP:22022-22041 -sTCP:LISTEN
+  grep native_stt "$L" | tail -4
+}
+EOS
+. "$HOME/dictation-check/names.sh"
+look
 ```
 
-In a new Terminal window, run step 1 and the `again() {...}` part of this step, not the `cp` before it.
+Expected: only `looked`. With a line that says `STOP`, stop and send it. Nothing has changed yet.
+
+2. Back up what is there now. Run this only once.
+
+```bash
+mkdir -m 700 "$D/before" && each keep
+names > "$D/before/names.txt"
+others > "$D/before/others.txt"
+brew list --versions | sort > "$D/before/brew.txt"
+each same
+sw_vers | tee "$D/macos.txt"
+```
+
+Expected: every line of `each same` starts with `as before`. Otherwise stop. The backup of
+`voicemode.env` may hold keys: do not send the folder `before` to anybody.
+
+Open System Settings > Privacy & Security. Write down, or photograph, the lists under Accessibility,
+Microphone and Screen Recording, with what is on and off. No command can put these back for you.
+
+3. Get the branch into its own folder and prepare it there.
+
+```bash
+brew list --versions whisper-cpp ffmpeg portaudio uv
+git clone --branch merge/dictation-v1.4.4 https://github.com/rwunsch/voicemode-local.git "$R"
+git -C "$R" log -1 --oneline
+"$R/install-mac.sh" --separate --yes
+```
+
+The first command shows which of the four Homebrew packages you have. The install adds the missing ones,
+and Homebrew may renew packages they need. If you do not want that, stop here and do part I.
+
+Expected: it ends with "Separate copy ready". It makes a venv with a Python of its own in
+`~/dictation-check-repo`. Write down the commit. If it says "Unknown option: --separate", the
+branch is too old: stop, and ask the person who sent you this list. **Do not run it without the option.**
+
+Then check that it changed nothing else:
+
+```bash
+each same
+others | diff "$D/before/others.txt" - && echo "others as before"
+brew list --versions | sort | diff "$D/before/brew.txt" - && echo "brew as before"
+```
+
+Expected: only `as before` lines. With a new Homebrew package, `diff` shows it: write it down.
+
+4. Only if step 3 said "Dictation cannot start a speech server yet": add the two lines it printed to
+the shared config. Put the path it printed after `M=`. Otherwise skip this step.
+
+```bash
+M="PUT THE PATH HERE"
+mkdir -p "$HOME/.voicemode-local"
+printf '\nSTT_ENGINE=whisper-cpp\nWHISPER_CPP_MODEL=%s\n' "$M" >> "$C"
+```
 
 5. Check the parts that dictation needs.
 
 ```bash
-"$R/voicemode-switch" ensure
+"$R/.venv/bin/python" "$R/scripts/dictate_stt.py" --check
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:2022/health
 "$R/.venv/bin/python" -c 'import AppKit, Quartz, objc; print(objc.__version__)'
 ```
 
-Expected: `200`, then a version number.
+Expected: the name of a speech program, then `200`, then a version number. `000` instead of `200` means that
+your own voice setup does not run now. Start a voice conversation as you usually do and try again. If it stays
+`000`, go on: dictation starts its own server.
+
+The command `again` restarts dictation with your settings from step 2 plus one line you give it.
 
 ## B. The Mac's functions, without the helper
 
@@ -147,7 +268,8 @@ Expected: `register: ok` and the lines above. No permission question.
 "$R/voicemode-switch" dictate status
 ```
 
-Expected: `off`, `sign-in entry: no`, `helper: not running`, `speech server: http://127.0.0.1:2022/v1`.
+Expected: `off`, `sign-in entry: no`, `helper: not running`, `speech server: http://127.0.0.1:2022/v1` (or
+`none answers` when step 5 showed `000`).
 
 9. Switch it on.
 
@@ -175,6 +297,8 @@ If words are written instead, the permission was there already: write that down.
 
 11. Allow it: System Settings > Privacy & Security > Accessibility.
 
+- The program is the one in the check's own folder, `~/dictation-check-repo/.python/`. An entry with the same
+  name can belong to your push-to-talk: leave that one alone.
 - Is the program from step 9 in the list already? If not, press **+**. In the file window press
   Cmd+Shift+G and paste the path from step 9.
 - Write down: did **+** take the file, which name does the list show, and did you have to allow
@@ -353,7 +477,7 @@ again ""
 
 Expected: running, no problem line. Dictate once.
 
-36. Microphone muted.
+36. Microphone muted. This also mutes your own voice conversations until `mute off`.
 
 ```bash
 "$R/voicemode-switch" mute on
@@ -367,21 +491,29 @@ Press the shortcut. Expected: "Microphone is paused", nothing is written. Then:
 
 Dictate. Expected: it works again.
 
-37. Voice is listening. This works without the control channel; write down whether it is on.
+37. Voice is listening. Your own voice version does not tell dictation yet that it listens. So this command
+says it, for 20 seconds, the way the new version does. Your voice setup is not involved. Press the dictation
+shortcut meanwhile.
 
 ```bash
-"$R/voicemode-switch" pill status
+mkdir -p "$V/pill"
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  printf '{"until": %s}' "$(($(date +%s) + 3))" > "$V/pill/listening.json"; sleep 1
+done
+rm -f "$V/pill/listening.json"
 ```
 
-In Claude Code reconnect voicemode with `/mcp`, and start a voice conversation. While it **listens** to you, press the dictation shortcut. Expected: "Voice is
-listening", nothing is written. While it **speaks**, dictate. Expected: dictation works. End the
-conversation.
+Expected: "Voice is listening", nothing is written. Five seconds after the command has ended, dictate. Expected: it
+works again.
+
+Then, if you like, start a voice conversation in Claude Code as you usually do. Change nothing in Claude Code for
+it. While it **speaks**, dictate. Expected: dictation works. End the conversation. Not checked here: the
+new voice version together with dictation, because that needs a change in Claude Code's MCP servers.
 
 38. Dictation's own speech server. The helper is told to use a port where nothing answers, so it must
-start its own. Make a command that shows it:
+start its own. The command `own` shows it:
 
 ```bash
-own() { pgrep -fl dictate_stt.py; lsof -nP -iTCP:22022-22041 -sTCP:LISTEN; grep native_stt "$L" | tail -4; }
 again VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
 "$R/voicemode-switch" dictate status
 own
@@ -397,15 +529,13 @@ and the words are written. `own` shows `dictate_stt.py`, a `whisper-server` on `
 `*:22022`), and the log lines `stt_starting` and `native_stt_ready`. Write down the two times: the
 difference is the start. If the box says "Speech recognition did not answer", dictate again.
 
-b. Voice mode's server starts beside it:
+b. Voice mode's server beside it. Do not start or stop anything:
 
 ```bash
-"$R/voicemode-switch" stop
-"$R/voicemode-switch" ensure
-sleep 10; lsof -nP -iTCP:2022 -sTCP:LISTEN; own
+lsof -nP -iTCP:2022 -sTCP:LISTEN; own
 ```
 
-Expected: one `whisper-server` on port 2022 and still one on 22022.
+Expected: the server on port 2022 as in step 5, and still one on 22022.
 
 c. Released. Do not dictate for 11 minutes, then run `own`. Expected: no process, no port, and the log
 ends with `native_stt_idle_release` and `native_stt: stt_released`. Dictate once more. Expected: it
@@ -419,21 +549,15 @@ d. Released with the helper:
 
 Expected: no process and no port.
 
-e. No model. This changes the config for a moment and puts it back.
+e. No model. This asks with an empty home folder, so your config is not touched.
 
 ```bash
-C="$HOME/.voicemode-local/config"; cp -p "$C" "$D/config"
-printf 'STT_ENGINE=docker\nWHISPER_CPP_MODEL=/nonexistent.bin\n' >> "$C"
-again VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
-```
-
-Expected: `again` says "dictation cannot start one" and names the missing model. Dictate. Expected:
-"No local speech recognition". Then:
-
-```bash
-cp -p "$D/config" "$C"
+HOME="$D/nohome" "$R/.venv/bin/python" "$R/scripts/dictate_stt.py" --check
 again ""
 ```
+
+Expected: `no WHISPER_CPP_MODEL in` and a path in `nohome`. Step 46d shows what the box says then. After
+`again`, dictation runs normally.
 
 ## H. Stopping, starting, signing in
 
@@ -475,8 +599,7 @@ again.
 
 ```bash
 launchctl kill TERM "$A"; sleep 2
-cp "$D/base.env" "$HOME/.voicemode/voicemode.env"
-printf '\nVOICEMODE_DICTATE=off\n' >> "$HOME/.voicemode/voicemode.env"
+settings VOICEMODE_DICTATE=off
 launchctl kickstart "$A"; sleep 3
 tail -1 "$L"
 "$R/voicemode-switch" dictate status
@@ -485,7 +608,8 @@ tail -1 "$L"
 Expected: `dictation: switched_off, exiting`, and status says `off` and `helper: not running`. Then run
 `again ""`.
 
-43. **Restart the Mac** (not only sign out) and sign in. Do not open Terminal or Claude Code first.
+43. **Restart the Mac** (not only sign out) and sign in. Save your work first: this ends all your programs. If you
+do not want that now, write "skipped". Do not open Terminal or Claude Code first.
 Dictate into TextEdit.
 
 Expected: the box comes up, with no new permission question, and the words are written: dictation has
@@ -493,9 +617,10 @@ started its own speech server. The first time after a restart it may be slow. If
 recognition did not answer", dictate again and write down how often it took. "No local speech
 recognition" is a fault.
 
-Then open Terminal, run step 1, the `again` part of step 4 and the `own() {...}` line of step 38, and:
+Then open Terminal, and:
 
 ```bash
+. "$HOME/dictation-check/names.sh"
 "$R/voicemode-switch" dictate status
 own
 ```
@@ -503,8 +628,8 @@ own
 Expected: the helper is running. If voice mode has not started, status says `none answers (dictation
 starts its own at the first press)`, and `own` shows `dictate_stt.py`, port 22022, and `stt_starting` and
 `native_stt_ready` with times after the restart. Do not dictate for 11 minutes, then run `own` again.
-Expected: no process, no port, and `native_stt: stt_released` in the log. Then run
-`"$R/voicemode-switch" ensure` for the next steps.
+Expected: no process, no port, and `native_stt: stt_released` in the log.
+The next steps work without your own speech server. Voice mode starts it when you next use it.
 
 44. Login Items. In System Settings > General > Login Items, find the background entry and write down
 its name. Switch it off. Then:
@@ -562,6 +687,18 @@ H=$!; sleep 30; kill -TERM $H; wait $H; cat "$D/carbon.log"
 
 Expected: the shortcut works and the box shows as before.
 
+d. No model. The speech program gets an empty home folder, so it finds none. Dictate meanwhile.
+
+```bash
+export VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
+export VOICEMODE_DICTATE_STT_COMMAND="[\"/usr/bin/env\",\"HOME=$D/nohome\",\"$R/.venv/bin/python\",\"$R/scripts/dictate_stt.py\"]"
+"$R/.venv/bin/python" -m voice_mode.dictation --log "$D/nomodel.log" &
+H=$!; sleep 30; kill -TERM $H; wait $H; cat "$D/nomodel.log"
+unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND
+```
+
+Expected: the box says "No local speech recognition", nothing is written, and the log has `stt_unavailable`.
+
 47. The log holds no words.
 
 ```bash
@@ -573,51 +710,68 @@ Expected: only codes, times, lengths and counts. Look for a sentence you dictate
 Not checked here: what happens to the permissions when the Python version changes. Expect to allow
 the new one again.
 
-## I. Undo everything
+## I. Put everything back
 
 48. Switch dictation off. This removes the sign-in entry and stops the helper.
 
 ```bash
+. "$HOME/dictation-check/names.sh"
 "$R/voicemode-switch" dictate off
-"$R/voicemode-switch" mute off
-ls "$HOME/Library/LaunchAgents" | grep voicemode-local.dictation
+launchctl print "$A" >/dev/null 2>&1 && echo "STILL LOADED"
 pgrep -fl voice_mode.dictation
+pgrep -fl dictate_stt.py
 ```
 
-Expected: the last two commands print nothing.
+Expected: the last three commands print nothing. If "STILL LOADED" comes, run `launchctl bootout "$A"`.
+If you stopped before step 3 was done, the `voicemode-switch` line says "no such file": that is fine.
 
-49. Put the old version back.
+49. Put your files back. Files that were not there before are removed.
 
 ```bash
-O="$(cat "$D/old-branch")"; [ "$O" != HEAD ] || O="$(cat "$D/old-commit")"
-git -C "$R" checkout "$O"
-git -C "$R" rev-parse HEAD; cat "$D/old-commit"
-"$R/install-mac.sh" --yes
+each putback
+rm -f "$V/dictation.sock"
+each same
+others | diff "$D/before/others.txt" - && echo "others as before"
 ```
 
-Expected: both commits are the same, and the install ends without an error.
+Expected: only `as before` lines. `diff` also shows a change that you made yourself meanwhile. Your own voice needs
+no restart and no `/mcp`. If you closed Claude Code for step 43, open it as usual.
 
-50. Put your settings back, after the install.
+50. Homebrew. This shows what is different from before.
 
 ```bash
-cp -p "$D/before.env" "$HOME/.voicemode/voicemode.env"
-rm -f "$HOME/.voicemode/dictation.lock" "$L"
+brew list --versions | sort | diff "$D/before/brew.txt" -
 ```
 
-In Claude Code, reconnect voicemode with `/mcp`.
+Expected: nothing, then there is nothing to do. A name only on a `>` line is new. Remove all new ones with one
+command, `brew uninstall NAME NAME`, but not what you installed yourself meanwhile. A name on a `<`
+and a `>` line was renewed: that cannot be turned back, and it stays.
 
-51. Permissions, in System Settings > Privacy & Security: remove the program from step 9 under
-Accessibility with **-**, and switch it off under Microphone. Do the same for Terminal if step 46 was
-the first time it got them, and for Screen Recording if step 20 asked. Do not use `tccutil reset`
-without a program name: it resets the permission for every program.
+51. Permissions, in System Settings > Privacy & Security. Compare with your list from step 2.
+
+- Remove only what was not there before, with **-**: under Accessibility and Microphone the program from
+  step 9, and Terminal if step 46 was the first time it got them. The same for Screen Recording if
+  step 20 asked. Where there is no **-**, switch it off.
+- Your push-to-talk may have an entry with the same name, for example python3.12. If you cannot tell the two
+  apart, leave both. The check's program is deleted in step 53, so its entry then allows nothing.
+- Do not use `tccutil reset`: it can take the permission from other programs too.
 
 52. Set the appearance and the keyboard layout back.
 
-53. Send the notes and the files in `~/dictation-check` (look at the screenshots first; leave out
-`before.env` and `base.env`, which may hold keys). Then delete the folder:
+53. Send the notes and the files in `~/dictation-check`, but **not** the folder `before`, and look at the
+screenshots first. When steps 49 and 50 were fine, delete both folders:
 
 ```bash
-rm -r "$D"
+rm -rf "$HOME/dictation-check-repo"
+names | diff "$D/before/names.txt" -
 ```
 
-The PyObjC packages from step 3, if they were missing, stay in the project's `.venv`. They do no harm.
+Expected: no line with `dictation`, `voicemode.env` or `config`. Other lines are files your own voice made
+meanwhile. If an empty folder is new (`~/.voicemode/pill` or `~/Library/LaunchAgents`), remove it with `rmdir`. Then:
+
+```bash
+rm -rf "$HOME/dictation-check"
+```
+
+What stays: packages in uv's download cache (`~/.cache/uv`), and renewed Homebrew packages if step 50 showed any.
+Neither changes how your voice setup works.

@@ -156,7 +156,8 @@ wins" note.
 ### On a Mac
 
 **Not run on a Mac yet.** This part comes from the code and from tests with stand-ins for the Mac's
-functions. The steps for a real check are in [mac-check.md](mac-check.md).
+functions. The steps for a real check are in [mac-check.md](mac-check.md). They run from a separate folder
+(`install-mac.sh --separate`) and put the shared files back.
 
 **Switch it on and off.** It needs `./install-mac.sh` of this version first.
 
