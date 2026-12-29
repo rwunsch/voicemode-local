@@ -8,7 +8,8 @@ the process. The look and the interface are dictation_box_windows':
   Box.update(view)      show, change or hide; from any thread, returns at once
   Box.step(seconds)     main thread: handle the AppKit events of up to `seconds`, then draw what
                         update() left. dictation_macos.loop() takes it as its step, so the one
-                        main thread serves both the shortcut and the box
+                        main thread serves both the shortcut and the box. If AppKit's event queue
+                        fails, dictation_macos' own step (Carbon's) takes over for good
   Box.close()           main thread: take the panel away
 
 The panel never takes the focus and lets clicks through: the program is an accessory (no Dock
@@ -43,6 +44,7 @@ BOX_W, BOX_MIN_H, BOX_MAX_H, BOX_MARGIN = 640, 40, 240, 24   # points
 PAD_X, PAD_Y, GAP = 18, 12, 2
 CORNER = 8                  # the Windows box's 16 is the corner's width, twice the radius
 TITLE_PT, TEXT_PT = 13, 15
+CLOSE_EVENTS = 20           # close() hands on at most this many waiting events
 
 # The Windows box's colours, as (red, green, blue).
 COLOURS = {
@@ -81,6 +83,14 @@ def place(area, content_h):
     return left + (width - w) / 2, bottom + BOX_MARGIN, w, h
 
 
+def _carbon_step():
+    try:
+        from . import dictation_macos
+    except ImportError:  # loaded as a plain module (tests)
+        import dictation_macos
+    return dictation_macos._api().next_event
+
+
 class Box:
     """The word box. Make, step and close it on the main thread; update it from any."""
 
@@ -98,6 +108,7 @@ class Box:
         self._pending = None
         self._closing = False
         self._visible = False
+        self._carbon = None         # Carbon's step, once AppKit's event queue has failed
         self._shown = dict(HIDDEN)
         self._area = (0, 0, 0, 0)
         self._colours = COLOURS["light"]
@@ -132,6 +143,8 @@ class Box:
         title.setFont_(kit.NSFont.boldSystemFontOfSize_(TITLE_PT))
         words = kit.NSTextField.wrappingLabelWithString_("")
         words.setFont_(kit.NSFont.systemFontOfSize_(TEXT_PT))
+        for label in (title, words):
+            label.setSelectable_(False)         # a wrapping label can be selected by default
         content = panel.contentView()
         for part in (back, title, words):
             content.addSubview_(part)
@@ -165,18 +178,34 @@ class Box:
     # -- the main thread --
 
     def step(self, seconds) -> None:
-        """Wait up to `seconds` for an AppKit event, hand it on, and draw the newest view."""
-        from Foundation import NSDate, NSDefaultRunLoopMode
-        kit = self._kit
+        """Wait up to `seconds` for an event, hand it on, and draw the newest view. OSError when
+        neither AppKit nor Carbon has events to give any more."""
         with self._pool():      # nothing else empties the main thread's pool
-            event = self._app.nextEventMatchingMask_untilDate_inMode_dequeue_(
-                kit.NSEventMaskAny, NSDate.dateWithTimeIntervalSinceNow_(seconds), NSDefaultRunLoopMode, True)
-            if event is not None:
-                try:
-                    self._app.sendEvent_(event)
-                except Exception as exc:  # noqa: BLE001 - one bad event must not end the shortcut
-                    log.warning("dictation box: event failed: %s", type(exc).__name__)
+            self._event(seconds)
             self._apply()
+
+    def _event(self, seconds) -> bool:
+        """Wait up to `seconds` for one event and hand it on; False when AppKit had none."""
+        from Foundation import NSDate, NSDefaultRunLoopMode
+        if self._carbon is None:
+            try:
+                event = self._app.nextEventMatchingMask_untilDate_inMode_dequeue_(
+                    self._kit.NSEventMaskAny, NSDate.dateWithTimeIntervalSinceNow_(seconds),
+                    NSDefaultRunLoopMode, True)
+            except Exception as exc:  # noqa: BLE001 - the shortcut goes on with Carbon's step
+                log.warning("dictation box: event queue failed: %s; using Carbon's", type(exc).__name__)
+                self._carbon = _carbon_step()
+        if self._carbon is not None:
+            if self._carbon(seconds) is False:
+                raise OSError("the event queue has failed")
+            return True
+        if event is None:
+            return False
+        try:
+            self._app.sendEvent_(event)
+        except Exception as exc:  # noqa: BLE001 - one bad event must not end the shortcut
+            log.warning("dictation box: event failed: %s", type(exc).__name__)
+        return True
 
     def close(self) -> None:
         with self._lock:
@@ -187,6 +216,9 @@ class Box:
         with self._pool():
             self._hide()
             self._panel.close()
+            for _ in range(CLOSE_EVENTS):   # no step() comes after this: the window goes now
+                if not self._event(0):
+                    break
 
     def _hide(self) -> None:
         if self._visible:

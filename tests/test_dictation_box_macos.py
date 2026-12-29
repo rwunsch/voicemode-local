@@ -390,6 +390,74 @@ def test_close_takes_the_window_away_and_later_updates_do_nothing(world):
     assert world.names().count("orderFrontRegardless") == 1
 
 
+def test_close_runs_the_waiting_events_so_the_window_goes_at_once(world):
+    """The stop can go on for long after close() (the speech server): no later step would do it."""
+    box = bm.Box()
+    shown(box, LISTENING)
+    got = []
+    world.events.put("wake")
+    world.events.put(lambda: got.append(1))
+    world.calls.clear()
+    box.close()
+    names = world.names()
+    assert names.index("close") < names.index("nextEventMatchingMask_untilDate_inMode_dequeue_")
+    assert got == [1]                       # also behind a wake event that was still waiting
+
+
+def test_the_labels_cannot_be_selected(world):
+    bm.Box()
+    for field in ("field0", "field1"):
+        assert world.args(field, "setSelectable_") == [(False,)]
+
+
+def _broken_queue(world):
+    def fail(*_args):
+        raise ValueError(MARKER)
+    world.app.answers["nextEventMatchingMask_untilDate_inMode_dequeue_"] = fail
+
+
+def test_a_failing_event_queue_is_logged_once_and_carbons_step_takes_over(world, monkeypatch, caplog):
+    mac = FakeMac()
+    monkeypatch.setattr(dm, "_mac", mac)
+    box = bm.Box()
+    _broken_queue(world)
+    box.update({"show": True, "title": "Listening", "text": MARKER})
+    assert box.step(0.2) is not False
+    assert box.step(0.1) is not False
+    assert mac.waits == [0.2, 0.1]
+    assert caplog.text.count("ValueError") == 1 and MARKER not in caplog.text
+    assert "orderFrontRegardless" in world.names()        # the box still draws
+    box.close()
+    assert world.args("panel", "close") == [()]
+
+
+def test_with_both_queues_gone_a_step_raises_instead_of_spinning(world, monkeypatch):
+    """run() then logs it and only waits for the stop."""
+    mac = FakeMac()
+    mac.script = [False]
+    monkeypatch.setattr(dm, "_mac", mac)
+    box = bm.Box()
+    _broken_queue(world)
+    with pytest.raises(OSError):
+        box.step(0.1)
+
+
+def test_the_shortcut_survives_a_failing_event_queue(world, monkeypatch):
+    dm._reset()
+    mac = FakeMac()
+    monkeypatch.setattr(dm, "_mac", mac)
+    try:
+        box = bm.Box()
+        _broken_queue(world)
+        assert dm.register(dictation.choose_key(None)[0]) == ""
+        got = []
+        mac.script = [dm.HOTKEY_PRESSED, dm.HOTKEY_RELEASED, dm.stop]
+        dm.loop(lambda: got.append("press"), lambda: got.append("release"), step=box.step)
+        assert got == ["press", "release"]
+    finally:
+        dm._reset()
+
+
 # -- how long a message stays ------------------------------------------------------------
 
 def test_a_long_message_stays_longer_and_a_short_one_as_before():
