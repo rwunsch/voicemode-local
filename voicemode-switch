@@ -1196,6 +1196,189 @@ cmd_pill() {
     esac
 }
 
+# --- Dictation: hold a shortcut, speak, let go (Mac; Windows: scripts/windows/voicemode_native.py) ---
+# A LaunchAgent starts the helper at sign-in, whether or not voice runs. VOICEMODE_DICTATE counts
+# in voicemode.env only (voice_pill_state.dictation_switched_on). The words are the Windows
+# switch's. VOICEMODE_LAUNCH_AGENTS_DIR replaces the folder (tests).
+DICTATE_LABEL="com.voicemode-local.dictation"
+DICTATE_PLIST="${VOICEMODE_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}/$DICTATE_LABEL.plist"
+
+# Python against patches/, with none of this shell's voice settings: launchd gives the helper none.
+_DICTATE_PY_HEAD='import os, sys
+for name in [n for n in os.environ if n.startswith("VOICEMODE_")]:
+    del os.environ[name]
+'
+dictate_py() {   # $1 = code, the rest = its arguments
+    local code="$1"; shift
+    PYTHONPATH="$SCRIPT_DIR/patches${PYTHONPATH:+:$PYTHONPATH}" "$VENV_PY" -c "$_DICTATE_PY_HEAD$code" "$@"
+}
+
+dictate_target() { echo "gui/$(id -u)/$DICTATE_LABEL"; }
+dictate_loaded() { launchctl print "$(dictate_target)" >/dev/null 2>&1; }
+dictate_pid() {   # empty: not loaded, or no process
+    { launchctl print "$(dictate_target)" 2>/dev/null || true; } \
+        | sed -n 's/^[[:space:]]*pid = \([0-9][0-9]*\).*/\1/p' | sed -n 1p
+}
+dictate_answers() { dictate_py 'import dictation_client
+sys.exit(0 if dictation_client.status() else 1)' 2>/dev/null; }
+
+# bootout may return before the helper has ended. Waits longer than the 20 s after which launchd
+# kills it (its documented default).
+dictate_unload() {
+    local err n=0
+    err="$(launchctl bootout "$(dictate_target)" 2>&1)" || true
+    while dictate_loaded; do
+        n=$((n + 1))
+        [ "$n" -le 125 ] || { fail "The dictation helper would not stop (${err:-launchctl bootout: still loaded})."; return 1; }
+        sleep 0.2
+    done
+}
+
+# Prints "same" when the file already holds exactly this agent, else writes it and prints "written".
+_DICTATE_PLIST_PY='import plistlib
+from pathlib import Path
+path, python, log = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+data = plistlib.dumps({
+    "Label": sys.argv[4],
+    "ProgramArguments": [python, "-m", "voice_mode.dictation", "--log", log],
+    "RunAtLoad": True,
+    "KeepAlive": False,
+})
+if path.is_file() and path.read_bytes() == data:
+    print("same")
+else:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = path.with_name(path.name + ".new")
+    new.write_bytes(data)
+    new.chmod(0o644)
+    os.replace(new, path)
+    print("written")'
+
+# The venv Python as the Mac names the running helper: the file behind the venv link.
+_DICTATE_PROGRAM_PY='path = ""
+try:
+    import dictation_macos
+    path = dictation_macos._Mac().program_path()
+except Exception:
+    pass
+path = path or os.path.realpath(sys.executable)
+try:
+    name = dictation_macos.program_name(path)
+except Exception:
+    name = os.path.basename(path)
+print(f"{name} ({path})")'
+
+_DICTATE_STATUS_PY='import dictation_client
+import voice_pill_state as st
+entry, pid = sys.argv[1], sys.argv[2]
+print("on" if st.dictation_switched_on() else "off")
+print(f"sign-in entry: yes ({entry})" if os.path.exists(entry) else "sign-in entry: no")
+answer = dictation_client.status() or {}
+if pid:
+    print(f"helper: running (process {pid})")
+else:
+    print("helper: running" if answer else "helper: not running")
+message = str(answer.get("message") or "").strip()
+if message:
+    print(f"helper problem: {message}" if answer.get("lasting") else f"helper note: {message}")
+home = None
+try:
+    import dictation_voice_home
+    home = dictation_voice_home.voice_home(st.setting)
+    import dictation
+    speech = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
+except Exception as error:
+    speech = f"unknown ({type(error).__name__})"
+print(f"speech server: {speech}" if speech else
+      "speech server: none answers (start it with: voicemode-switch ensure)")
+print("voice home: " + (str(home) if home else "none"))'
+
+dictate_set() {   # on | off
+    set_env_value VOICEMODE_DICTATE "$1" || return 1
+    echo "Dictation is $1: VOICEMODE_DICTATE=$1 in $HOME/.voicemode/voicemode.env."
+    if [ -n "${VOICEMODE_DICTATE+set}" ]; then
+        echo "Note: VOICEMODE_DICTATE is set in the environment; dictation ignores it: only voicemode.env (dictate on/off) counts."
+    fi
+}
+
+dictate_on() {
+    local python="$SCRIPT_DIR/.venv/bin/python" wrote err pid already=""
+    # Nothing is written without the setup. The module is looked for, not imported.
+    if [ ! -x "$python" ] || ! "$python" -c 'import importlib.util, os, sys
+spec = importlib.util.find_spec("voice_mode")
+folders = (spec.submodule_search_locations if spec else None) or []
+sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folders))' 2>/dev/null; then
+        fail "Dictation needs the native setup, with this version's patches. Run: $SCRIPT_DIR/install-mac.sh"
+        return 1
+    fi
+    dictate_set on || return 1
+    wrote="$(dictate_py "$_DICTATE_PLIST_PY" "$DICTATE_PLIST" "$python" "$HOME/.voicemode/logs/dictation.log" "$DICTATE_LABEL")" \
+        || { fail "The sign-in entry could not be written: $DICTATE_PLIST"; return 1; }
+    echo "Sign-in entry: $DICTATE_PLIST."
+    if dictate_loaded; then
+        if [ "$wrote" = "same" ] && [ -n "$(dictate_pid)" ]; then
+            echo "The dictation helper is already running."
+            dictate_permissions
+            return 0
+        fi
+        dictate_unload || return 1   # loaded from an older file, or its helper has ended
+    fi
+    if dictate_answers; then already=1; fi   # started by hand: ours finds it and exits
+    err="$(launchctl bootstrap "gui/$(id -u)" "$DICTATE_PLIST" 2>&1)" || {
+        fail "The dictation helper did not start (${err:-launchctl bootstrap failed}). The sign-in entry stays."
+        return 1
+    }
+    pid="$(dictate_pid)"
+    if [ -n "$already" ]; then echo "The dictation helper is already running."
+    elif [ -n "$pid" ]; then echo "The dictation helper started (process $pid)."
+    else warn "The dictation helper is not running. See $HOME/.voicemode/logs/dictation.log and: voicemode-switch dictate status"; fi
+    dictate_permissions
+}
+
+dictate_permissions() {
+    echo "Allow this program in System Settings > Privacy & Security: $(dictate_py "$_DICTATE_PROGRAM_PY")"
+    echo "  Accessibility: needed to write the words. If it is not in the list, add it there with +."
+    echo "  Microphone: needed to hear you. Allow it if the Mac asks at the first dictation."
+}
+
+dictate_off() {
+    local pid=""
+    dictate_set off || return 1
+    if [ -e "$DICTATE_PLIST" ]; then
+        rm -f "$DICTATE_PLIST" || return 1
+        echo "Removed the sign-in entry $DICTATE_PLIST."
+    else
+        echo "No sign-in entry to remove."
+    fi
+    if dictate_loaded; then
+        pid="$(dictate_pid)"
+        dictate_unload || return 1
+    fi
+    if [ -n "$pid" ]; then echo "Stopped the dictation helper (process $pid)."
+    elif dictate_answers; then echo "A dictation helper still answers that this install did not start: it ends at sign-out."
+    else echo "No dictation helper was running."; fi
+}
+
+cmd_dictate() {
+    local action="${1:-status}"
+    case "$action" in on|off|status) ;; *) echo "usage: voicemode-switch dictate [on|off|status]" >&2; return 2 ;; esac
+    if [ "$(uname -s)" != "Darwin" ]; then
+        fail "voicemode-switch dictate is for a Mac. Nothing was changed."
+        if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+            echo "  Dictation runs on Windows, not in WSL. In PowerShell, with the Python the Windows installer named:"
+            echo "    & <python> <repo>\\scripts\\windows\\voicemode_native.py dictate $action"
+        else
+            echo "  Dictation runs on Windows and on a Mac, not on Linux."
+        fi
+        return 1
+    fi
+    case "$action" in
+        on)     dictate_on ;;
+        off)    dictate_off ;;
+        status) dictate_py "$_DICTATE_STATUS_PY" "$DICTATE_PLIST" "$(dictate_pid)" ;;
+    esac
+}
+
 # Structured health probe of the configured endpoints (exit 0 iff all up).
 cmd_health() {
     local all_up=0
@@ -1792,6 +1975,7 @@ case "${1:-}" in
     barge) cmd_barge "${2:-}" ;;
     pill) cmd_pill "${2:-}" ;;
     mute) cmd_mute "${2:-}" ;;
+    dictate) cmd_dictate "${2:-}" ;;
     queue)
         # Upstream's conch queue (8.8.0 epic VM-1610) replaced our voice_queue.py.
         # `voicemode conch status` shows the floor holder + the FIFO waiter list.
@@ -1899,6 +2083,7 @@ PY
         echo "  sysaudio  Fold system output into voice input: on|off|status|setup|teardown"
         echo "  pill      Small on-screen status window: pill [on|off|status]"
         echo "  mute      VoiceMode microphone: mute [on|off|status]"
+        echo "  dictate   Dictation at sign-in (Mac only): dictate [on|off|status]"
         echo "  diagnose  Read-only stall snapshot (run during a stall, before /mcp); report in ~/.voicemode/logs"
         echo ""
         echo "After switching modes, restart Claude Code for changes to take effect."

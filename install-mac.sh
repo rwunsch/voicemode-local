@@ -232,6 +232,19 @@ else
     ok "Packages installed"
 fi
 
+# Cocoa and Quartz (the dictation helper's box and paste) normally come with pynput. Only when one is
+# missing: both from the installed pyobjc-core's release, so uv cannot move it.
+if ! "$VENV_DIR/bin/python" -c "import importlib.util as u, sys; sys.exit(any(u.find_spec(m) is None for m in ('AppKit', 'Quartz')))" 2>/dev/null; then
+    objc_version="$("$VENV_DIR/bin/python" -c "import importlib.metadata as m; print(m.version('pyobjc-core'))" 2>/dev/null || true)"
+    [ -n "$objc_version" ] || objc_version="$PYOBJC_AVFOUNDATION_VERSION"
+    if uv pip install --python "$VENV_DIR/bin/python" "pyobjc-core==$objc_version" \
+        "pyobjc-framework-Cocoa==$objc_version" "pyobjc-framework-Quartz==$objc_version"; then
+        ok "pyobjc Cocoa and Quartz $objc_version installed (for dictation)"
+    else
+        warn "pyobjc Cocoa and Quartz $objc_version did not install: dictation has no window and cannot paste (the voice itself is unaffected)."
+    fi
+fi
+
 # ─── Step 4: Patches ────────────────────────────────────────────────────────
 header "Step 4: voicemode-local patches"
 

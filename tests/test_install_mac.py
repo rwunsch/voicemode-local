@@ -68,6 +68,8 @@ case "$1 $2" in
       case "$a" in
         voice-mode==*) echo "${a#voice-mode==}" > "$venv/.stub_vm_version" ;;
         kokoro-onnx) touch "$venv/.stub_pkgs" ;;
+        pyobjc-framework-Cocoa==*)
+          [ "${STUB_FAIL:-}" = uv-cocoa ] && { echo "error: stub cocoa failed" >&2; exit 1; } ;;
         pyobjc-framework-AVFoundation==*)
           [ "${STUB_FAIL:-}" = uv-avf ] && { echo "error: stub avf failed" >&2; exit 1; }
           echo "${a#pyobjc-framework-AVFoundation==}" > "$venv/.stub_avf"
@@ -86,6 +88,7 @@ if [ "$1" = "-c" ]; then
   case "$2" in
     *pyobjc-core*) cat "$here/.stub_pyobjc_core" 2>/dev/null; [ -f "$here/.stub_pyobjc_core" ]; exit $? ;;
     *AVFoundation*) [ -f "$here/.stub_avf" ]; exit $? ;;
+    *AppKit*) [ ! -f "$here/.stub_no_appkit" ]; exit $? ;;
     *importlib.metadata*) cat "$here/.stub_vm_version" 2>/dev/null; [ -f "$here/.stub_vm_version" ]; exit $? ;;
     *find_spec*) [ -f "$here/.stub_pkgs" ]; exit $? ;;
     *mcpServers*|*permissions*) shift; exec python3 -c "$@" ;;
@@ -834,3 +837,38 @@ def test_unknown_mode_is_an_error_and_changes_nothing(tmp_path):
 
 def test_help_lists_mode(tmp_path):
     assert "--mode" in _box(tmp_path).run("--help").stdout
+
+
+# --- PyObjC Cocoa and Quartz: the dictation helper's box and paste ----------------
+
+def _cocoa_installs(b):
+    return [c for c in b.calls("uv pip install") if "pyobjc-framework-Cocoa==" in c]
+
+
+def test_cocoa_and_quartz_present_are_left_alone(tmp_path):
+    # Fails if they are installed over the ones pynput brought.
+    b = _box(tmp_path)
+    assert b.run("--yes").returncode == 0
+    assert not _cocoa_installs(b)
+
+
+def test_missing_cocoa_and_quartz_come_from_the_installed_pyobjc_release(tmp_path):
+    # Fails if a missing one is not installed, or is not pinned to the installed pyobjc-core.
+    b = _box(tmp_path)
+    assert b.run("--yes").returncode == 0
+    (b.repo / ".venv/.stub_no_appkit").touch()
+    (b.repo / ".venv/.stub_pyobjc_core").write_text("12.2.1\n")
+    assert b.run("--yes").returncode == 0
+    (call,) = _cocoa_installs(b)
+    for pkg in ("pyobjc-core", "pyobjc-framework-Cocoa", "pyobjc-framework-Quartz"):
+        assert f"{pkg}==12.2.1" in call
+    assert "AVFoundation" not in call and f"--python {b.repo}/.venv/bin/python" in call
+
+
+def test_failed_cocoa_install_only_warns(tmp_path):
+    # Fails if dictation's packages can stop the voice from being installed.
+    b = _box(tmp_path)
+    assert b.run("--yes").returncode == 0
+    (b.repo / ".venv/.stub_no_appkit").touch()
+    done = b.run("--yes", fail="uv-cocoa")
+    assert done.returncode == 0 and "voice itself is unaffected" in done.stdout
