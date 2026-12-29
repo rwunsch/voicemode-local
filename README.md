@@ -228,6 +228,7 @@ Run the installer (Apple silicon and Homebrew required; Homebrew is never instal
 ./install-mac.sh            # asks two questions: voice pill [y/N], German voice [y/N]
 ./install-mac.sh --yes      # unattended: every default (no pill, no German)
 ./install-mac.sh --help     # also: --pill, --german
+./install-mac.sh --separate # a second copy for a check: changes no settings (docs/mac-installer)
 ```
 
 It does the manual steps below, skips whatever is already present on a re-run, and ends with

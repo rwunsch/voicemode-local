@@ -23,6 +23,21 @@
 - Downloads go to `<file>.part` and are moved into place only on success.
 - Never installs Homebrew; stops with its command.
 
+## A second copy for a check: `--separate`
+
+For a Mac where voicemode-local is in use. Clone the project into another folder and run
+`./install-mac.sh --separate` there. Not run on a Mac yet.
+
+- It installs missing Homebrew packages, makes the venv in that folder and applies the patches.
+- It does not touch Claude Code (MCP server, `~/.claude/settings.json`), Copilot, `~/.voicemode`,
+  `~/.voicemode-local/config` or `~/.local/bin`, and starts no service. It does not need `claude`.
+- The copy has a Python of its own (`.python/`), because macOS permissions go by the program's path.
+- If dictation finds no speech model, it downloads one into the folder and prints the config lines.
+- It refuses the folder in use, and `--pill`, `--barge`, `--german` and `--mode`.
+- It gets no voice models: the copy is for dictation, not for a voice conversation.
+- Homebrew and uv's download cache are shared. The switch of the copy still writes the shared settings:
+  [the Mac dictation check](../dictation/mac-check.md) has the backup and restore commands.
+
 ## Test on a clean Mac user account
 
 1. Apple silicon Mac, Homebrew installed, no `~/.voicemode*`. `./install-mac.sh --yes` ends with

@@ -36,6 +36,7 @@ esac
 
 STUB_BREW = r'''#!/bin/bash
 echo "brew $*" >> "$STUB_LOG"
+echo "env-brew noupdate=${HOMEBREW_NO_AUTO_UPDATE:-} nocleanup=${HOMEBREW_NO_INSTALL_CLEANUP:-}" >> "$STUB_LOG"
 have="$STUB_STATE/brew-have"; touch "$have"
 case "$1" in
   list) grep -qx "$3" "$have" ;;
@@ -50,6 +51,7 @@ STUB_UV = r'''#!/bin/bash
 echo "uv $*" >> "$STUB_LOG"
 case "$1 $2" in
   venv*)
+    echo "env-uv python=${UV_PYTHON_INSTALL_DIR:-} bin=${UV_PYTHON_INSTALL_BIN:-}" >> "$STUB_LOG"
     # uv venv [--python 3.12] DIR  -> DIR is the last argument
     for a in "$@"; do dir="$a"; done
     mkdir -p "$dir/bin"
@@ -96,6 +98,9 @@ if [ "$1" = "-c" ]; then
   exit 0
 fi
 case "$*" in
+  *dictate_stt.py\ --check)
+    [ -e "$STUB_STATE/no-speech" ] && { echo "no WHISPER_CPP_MODEL in the config"; exit 3; }
+    echo "whisper.cpp, /stub/whisper-server" ;;
   *--download-german*)
     dir="$STUB_REPO/models/kokoro-de-martin"; mkdir -p "$dir"
     if [ "${STUB_FAIL:-}" = german ]; then
@@ -895,3 +900,121 @@ def test_a_loaded_dictation_agent_gets_the_restart_commands(tmp_path):
     assert lines[at + 1] == "voicemode-switch dictate on" and "dictation" in lines[at - 1].lower()
     assert f"launchctl print gui/{os.getuid()}/com.voicemode-local.dictation" in b.calls("launchctl")
     assert not b.calls("switch dictate")                 # named, not run
+
+
+# --- --separate: a copy for a check, beside the installation in use -----------------
+
+LIVE_FILES = {
+    ".claude.json": '{"mcpServers": {"voicemode": {"command": "/live/voicemode-mcp"}}}',
+    ".claude/settings.json": '{"permissions": {"allow": ["Bash(ls:*)"]}}',
+    ".voicemode/voicemode.env": "VOICEMODE_VOICES=am_puck\n",      # no routing keys: a plain run would switch the mode
+    ".voicemode-local/config": "MINE=1\n",
+}
+
+
+def _live(b):
+    for name, text in LIVE_FILES.items():
+        _write(b.home / name, text, 0o600)
+    (b.home / ".local/bin").mkdir(parents=True)
+    (b.home / ".local/bin/voicemode-switch").symlink_to("/live/voicemode-switch")
+
+
+def _tree(root):
+    """Every path below `root` with its content, link target, mode and time."""
+    return {str(p.relative_to(root)): (os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else "dir",
+                                       p.lstat().st_mode, p.lstat().st_mtime_ns)
+            for p in root.rglob("*")}
+
+
+def test_separate_changes_nothing_in_the_home_folder(tmp_path):
+    # Fails if --separate registers the MCP server, writes settings.json, the config, voicemode.env
+    # or the link, or starts a service: the live installation belongs to somebody.
+    for name, args in (("asked", ("--separate",)), ("yes", ("--separate", "--yes"))):
+        b = _box(tmp_path / name)
+        _write(b.bin / "copilot", STUB_COPILOT_EXISTS)
+        _live(b)
+        before = _tree(b.home)
+        done = b.run(*args)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert _tree(b.home) == before
+        assert not b.calls("claude") and not b.calls("copilot") and not b.calls("switch")
+        assert "[y/N]" not in done.stdout and "claude mcp" not in done.stdout
+
+
+def test_separate_still_makes_a_patched_venv_and_needs_no_claude(tmp_path):
+    # Fails if --separate skips what dictation runs from, or asks for the claude CLI.
+    b = _box(tmp_path, claude=False)
+    done = b.run("--separate", "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert b.calls("apply") and any("voice-mode==" in c for c in b.calls("uv pip install"))
+    assert "claude" not in (done.stdout + done.stderr).lower()
+    assert list(b.home.iterdir()) == []
+    assert not b.calls("curl")                    # the speech model in use serves; no voice models
+
+
+def test_separate_has_its_own_python_and_does_not_renew_homebrew(tmp_path):
+    # Fails if the copy shares uv's Python: macOS permissions go by the program's path, so allowing
+    # or removing it would hit the live push-to-talk listener.
+    b = _box(tmp_path)
+    assert b.run("--separate", "--yes").returncode == 0
+    (venv,) = b.calls("uv venv")
+    assert "--python-preference only-managed" in venv and venv.endswith(f"{b.repo}/.venv")
+    assert b.calls("env-uv") == [f"env-uv python={b.repo}/.python bin=0"]
+    assert set(b.calls("env-brew")) == {"env-brew noupdate=1 nocleanup=1"}
+
+
+def test_separate_without_a_usable_speech_model_keeps_one_in_the_copy_and_names_the_config_lines(tmp_path):
+    # Fails if the model or the config line is written into the home folder.
+    b = _box(tmp_path)
+    (b.state / "no-speech").touch()
+    done = b.run("--separate", "--yes")
+    assert done.returncode == 0, done.stdout + done.stderr
+    model = b.repo / "models/whisper" / WHISPER_NAME
+    assert model.exists() and len(b.calls("curl")) == 1
+    lines = [line.strip() for line in done.stdout.splitlines()]
+    assert "STT_ENGINE=whisper-cpp" in lines and f"WHISPER_CPP_MODEL={model}" in lines
+    assert list(b.home.iterdir()) == []
+
+
+def test_separate_uses_a_downloaded_model_that_the_config_does_not_name(tmp_path):
+    b = _box(tmp_path)
+    (b.state / "no-speech").touch()
+    _write(b.whisper, "mine", 0o644)
+    done = b.run("--separate", "--yes")
+    assert done.returncode == 0 and not b.calls("curl")
+    assert f"WHISPER_CPP_MODEL={b.whisper}" in done.stdout
+
+
+def test_separate_refuses_the_options_that_change_the_live_setup(tmp_path):
+    # Fails if one of them is silently ignored, or switches something of the live setup.
+    for args in (("--pill",), ("--barge",), ("--german",), ("--mode", "local")):
+        b = _box(tmp_path / args[0])
+        done = b.run("--separate", "--yes", *args)
+        assert done.returncode == 2 and args[0] in done.stderr, args
+        assert not b.calls() and list(b.home.iterdir()) == []
+
+
+def test_separate_refuses_the_checkout_in_use(tmp_path):
+    # Fails if --separate can replace the live venv because it was started in the live folder.
+    linked = _box(tmp_path / "linked")
+    (linked.home / ".local/bin").mkdir(parents=True)
+    (linked.home / ".local/bin/voicemode-switch").symlink_to(linked.repo / "voicemode-switch")
+    registered = _box(tmp_path / "registered")
+    _write(registered.home / ".claude.json", json.dumps(
+        {"mcpServers": {"voicemode": {"command": f"{registered.repo}/voicemode-mcp"}}}), 0o600)
+    for b in (linked, registered):
+        done = b.run("--separate", "--yes")
+        assert done.returncode == 1 and "in use" in done.stderr
+        assert not b.calls()
+
+
+def test_a_failed_separate_run_says_to_repeat_it_with_separate(tmp_path):
+    # Fails if the advice is the plain command, which would take over the live setup.
+    b = _box(tmp_path)
+    done = b.run("--separate", "--yes", fail="apply")
+    assert done.returncode != 0 and "./install-mac.sh --separate again" in done.stderr
+    assert list(b.home.iterdir()) == []
+
+
+def test_help_lists_separate(tmp_path):
+    assert "--separate" in _box(tmp_path).run("--help").stdout

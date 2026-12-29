@@ -11,7 +11,7 @@
 # Safe to re-run: whatever is already present is skipped. If a step fails, fix
 # the cause and run it again; it continues where it stopped.
 #
-# Usage: ./install-mac.sh [--yes] [--pill] [--barge] [--german] [--help]
+# Usage: ./install-mac.sh [--yes] [--pill] [--barge] [--german] [--separate] [--help]
 
 set -euo pipefail
 
@@ -50,6 +50,7 @@ KOKORO_VOICES_URL="https://github.com/thewh1teagle/kokoro-onnx/releases/download
 usage() {
     cat <<'EOF'
 Usage: ./install-mac.sh [--yes] [--pill] [--barge] [--german] [--mode MODE] [--help]
+       ./install-mac.sh --separate [--yes]
 
 Native macOS setup for voicemode-local (Apple silicon, Homebrew, no Docker).
 
@@ -62,6 +63,11 @@ Native macOS setup for voicemode-local (Apple silicon, Homebrew, no Docker).
   --german   Also download the German voice dm_martin (about 325 MB).
   --mode M   Set the voice mode (local, localonly, piper, hybrid, openai). Without it a
              first install uses localonly and a re-run keeps the mode you have.
+  --separate Prepare only this folder, for a check beside an installation in use:
+             Homebrew packages that are missing, the venv with a Python of its own,
+             the patches. Nothing in your home folder's settings changes: not Claude
+             Code, not Copilot, not ~/.voicemode, not ~/.voicemode-local/config, not
+             ~/.local/bin. No service is started. Asks nothing.
   --help     Show this text.
 
 Safe to re-run: what is already installed or downloaded is skipped.
@@ -72,6 +78,7 @@ ASSUME_YES=0
 WANT_PILL=0
 WANT_GERMAN=0
 WANT_BARGE=0
+SEPARATE=0
 MODE=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -79,6 +86,7 @@ while [ "$#" -gt 0 ]; do
         --pill)    WANT_PILL=1 ;;
         --barge)   WANT_BARGE=1 ;;
         --german)  WANT_GERMAN=1 ;;
+        --separate) SEPARATE=1 ;;
         --mode)    [ "$#" -ge 2 ] || { echo "--mode needs a value" >&2; usage >&2; exit 2; }
                    MODE="$2"; shift ;;
         --mode=*)  MODE="${1#--mode=}" ;;
@@ -93,6 +101,16 @@ case "$MODE" in
     *) echo "Unknown mode: $MODE (local, localonly, piper, hybrid, openai)" >&2; usage >&2; exit 2 ;;
 esac
 
+RERUN="./install-mac.sh"
+if [ "$SEPARATE" = "1" ]; then
+    # Each of these changes the settings or the services every copy on this Mac shares.
+    if [ "$WANT_PILL$WANT_BARGE$WANT_GERMAN$MODE" != "000" ]; then
+        echo "--separate cannot be combined with --pill, --barge, --german or --mode" >&2
+        exit 2
+    fi
+    RERUN="./install-mac.sh --separate"
+fi
+
 CURRENT_PART=""
 cleanup_partial() {
     [ -n "$CURRENT_PART" ] && rm -f "$CURRENT_PART"
@@ -103,7 +121,7 @@ trap 'cleanup_partial; exit 130' INT TERM
 
 die() {
     fail "$1"
-    echo "  Fix the cause above and run ./install-mac.sh again; finished steps are skipped." >&2
+    echo "  Fix the cause above and run $RERUN again; finished steps are skipped." >&2
     exit 1
 }
 
@@ -165,8 +183,24 @@ if ! command -v brew >/dev/null 2>&1; then
 fi
 ok "Homebrew found"
 
+if [ "$SEPARATE" = "1" ]; then
+    # Read only. In the folder in use this would replace the live venv.
+    if [ "$(readlink "$HOME/.local/bin/voicemode-switch" 2>/dev/null || true)" = "$SCRIPT_DIR/voicemode-switch" ] \
+        || grep -qF "\"$SCRIPT_DIR/voicemode-mcp\"" "$HOME/.claude.json" 2>/dev/null; then
+        fail "This folder is the installation in use: $SCRIPT_DIR"
+        echo "  --separate is for a second copy. Clone the project into another folder and run it there." >&2
+        echo "  Nothing has been changed." >&2
+        exit 1
+    fi
+    ok "Separate copy: only this folder and missing Homebrew packages ($SCRIPT_DIR)"
+    export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+    # A Python of its own: macOS permissions go by the program's path, and the installation in
+    # use may run on uv's shared one.
+    export UV_PYTHON_INSTALL_DIR="$SCRIPT_DIR/.python" UV_PYTHON_INSTALL_BIN=0
+fi
+
 # ─── Questions (asked once, up front) ───────────────────────────────────────
-if [ "$ASSUME_YES" = "0" ]; then
+if [ "$ASSUME_YES" = "0" ] && [ "$SEPARATE" = "0" ]; then
     if [ "$WANT_PILL" = "0" ]; then
         echo ""
         echo "  The voice pill is a small always-on-top window showing who is talking (off by default)."
@@ -177,8 +211,10 @@ if [ "$ASSUME_YES" = "0" ]; then
         if ask_yes "Download the German voice dm_martin (about 325 MB)? [y/N]"; then WANT_GERMAN=1; fi
     fi
 fi
-[ "$WANT_PILL" = "1" ] && ok "Voice pill: will install" || ok "Voice pill: not requested this run (turn it on with: voicemode-switch pill on)"
-[ "$WANT_GERMAN" = "1" ] && ok "German voice: will download" || ok "German voice: not downloaded"
+if [ "$SEPARATE" = "0" ]; then
+    [ "$WANT_PILL" = "1" ] && ok "Voice pill: will install" || ok "Voice pill: not requested this run (turn it on with: voicemode-switch pill on)"
+    [ "$WANT_GERMAN" = "1" ] && ok "German voice: will download" || ok "German voice: not downloaded"
+fi
 
 # ─── Step 1: Homebrew packages ──────────────────────────────────────────────
 header "Step 1: Homebrew packages (whisper-cpp ffmpeg portaudio)"
@@ -211,7 +247,10 @@ VENV_DIR="$SCRIPT_DIR/.venv"
 if [ -x "$VENV_DIR/bin/python" ]; then
     ok "venv already present ($VENV_DIR)"
 else
-    uv venv --python 3.12 "$VENV_DIR" || die "Creating the venv with Python 3.12 failed"
+    PYTHON_FROM=""
+    [ "$SEPARATE" = "0" ] || PYTHON_FROM="--python-preference only-managed"
+    # shellcheck disable=SC2086
+    uv venv --python 3.12 $PYTHON_FROM "$VENV_DIR" || die "Creating the venv with Python 3.12 failed"
     ok "venv created ($VENV_DIR)"
 fi
 
@@ -250,6 +289,36 @@ header "Step 4: voicemode-local patches"
 
 "$SCRIPT_DIR/patches/apply.sh" || die "Applying the patches failed (patches/apply.sh)"
 ok "Patches applied"
+
+# ─── --separate ends here ───────────────────────────────────────────────────
+# Dictation needs a speech model and nothing else of the steps below. The shared config is read,
+# never written: what it lacks is printed.
+if [ "$SEPARATE" = "1" ]; then
+    header "Speech recognition"
+    if speech="$("$VENV_DIR/bin/python" "$SCRIPT_DIR/scripts/dictate_stt.py" --check)"; then
+        ok "Dictation can start $speech"
+    else
+        WHISPER_MODEL="$HOME/.voicemode/models/whisper/$WHISPER_FILE"
+        if [ ! -s "$WHISPER_MODEL" ]; then
+            WHISPER_MODEL="$SCRIPT_DIR/models/whisper/$WHISPER_FILE"
+            if [ ! -s "$WHISPER_MODEL" ]; then
+                echo "  Downloading the Whisper model $WHISPER_FILE (about 560 MB)..."
+                download "$WHISPER_URL" "$WHISPER_MODEL" || die "Downloading the Whisper model failed (no partial file kept)"
+            fi
+        fi
+        warn "Dictation cannot start a speech server yet: ${speech:-the check failed}"
+        echo "  It needs these two lines at the end of ~/.voicemode-local/config (not written, other copies read it too):"
+        echo "    STT_ENGINE=whisper-cpp"
+        echo "    WHISPER_CPP_MODEL=$WHISPER_MODEL"
+    fi
+    header "Separate copy ready"
+    echo ""
+    echo "  Folder: $SCRIPT_DIR"
+    echo "  No settings were changed and no service was started."
+    echo "  Use this copy's own command: $SCRIPT_DIR/voicemode-switch"
+    echo ""
+    exit 0
+fi
 
 # ─── Step 5: Models ─────────────────────────────────────────────────────────
 header "Step 5: Models"
