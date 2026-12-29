@@ -759,9 +759,9 @@ the new one again.
 unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND
 "$R/voicemode-switch" dictate off
 launchctl print "$A" >/dev/null 2>&1 && echo "STILL LOADED"
-pkill -f '[v]oice_mode.dictation'
+pkill -f '[v]oice_mode(\.| import )dictation'
 sleep 12
-pgrep -fl '[v]oice_mode.dictation'
+pgrep -fl '[v]oice_mode(\.| import )dictation'
 pgrep -fl '[d]ictate_stt.py'
 ```
 

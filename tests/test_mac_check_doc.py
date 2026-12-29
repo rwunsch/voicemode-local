@@ -200,6 +200,11 @@ def test_step_48_ends_helpers_started_by_hand():
     # Fails if a helper from step 46 outlives the check, or its settings stay in the Terminal. The
     # brackets keep the pattern from matching a shell that has this very command on its command line.
     assert "unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND\n" in OFF
-    assert "pkill -f '[v]oice_mode.dictation'\n" in OFF
+    ends, looks = re.search(r"pkill -f '(.*)'\n", OFF), re.search(r"pgrep -fl '(.*voice_mode.*|\[v\].*)'\n", OFF)
+    assert ends and looks and ends.group(1) == looks.group(1)
+    started = [line for b in BLOCKS for line in b.splitlines() if "voice_mode" in line and line.endswith("&")]
+    assert len(started) == 4                      # 46a to 46d
+    for line in [*started, "python3.12 -m voice_mode.dictation --log x"]:
+        assert re.search(ends.group(1), line), line
+    assert not re.search(ends.group(1), OFF)
     assert OFF.index("dictate off") < OFF.index("pkill") < OFF.index("pgrep")
-    assert not re.search(r"p(grep|kill) .*[^\]]voice_mode", OFF)

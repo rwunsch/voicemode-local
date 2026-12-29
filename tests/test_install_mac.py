@@ -1041,3 +1041,12 @@ def test_only_separate_marks_the_folder(tmp_path):
     assert b.run("--yes").returncode == 0
     assert b.run("--separate", "--yes").returncode == 1
     assert not (b.repo / ".separate-copy").exists() and b.run("--yes").returncode == 0
+
+
+def test_separate_without_homebrew_says_to_repeat_it_with_separate(tmp_path):
+    # Fails if the advice is the plain command, which would take over the live setup.
+    b = _box(tmp_path, brew=False)
+    done = b.run("--separate", "--yes")
+    assert done.returncode == 1 and HOMEBREW_CMD in done.stderr
+    assert "run ./install-mac.sh --separate again" in done.stderr
+    assert not b.calls() and list(b.home.iterdir()) == []

@@ -187,7 +187,7 @@ if ! command -v brew >/dev/null 2>&1; then
     fail "Homebrew is not installed, and this script never installs it for you."
     echo "  Install it with:" >&2
     echo "    $HOMEBREW_INSTALL_CMD" >&2
-    echo "  then open a new terminal and run ./install-mac.sh again. Nothing has been changed." >&2
+    echo "  then open a new terminal and run $RERUN again. Nothing has been changed." >&2
     exit 1
 fi
 ok "Homebrew found"
