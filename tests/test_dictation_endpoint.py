@@ -288,6 +288,41 @@ def test_the_socket_is_removed_before_the_lock_is_let_go(base, monkeypatch):
 
 
 @posix
+def test_the_lock_is_let_go_only_after_the_key_loop_has_ended(base):
+    """Fix round 1: another helper must not register the shortcut while this one still has it."""
+    keys, seen = FakeKeys(), []
+
+    def loop(on_press, on_release):
+        keys.looping.set()
+        keys.stopped.wait(WAIT)
+        time.sleep(0.7)                                # longer than closing the endpoint takes
+        seen.append(_locked(base))
+    keys.loop = loop
+    with Helper(base, keys):
+        _wait(keys.looping.is_set, "the loop")
+    assert seen == [True]
+    assert not _locked(base)
+
+
+@posix
+def test_a_key_loop_that_does_not_end_keeps_the_lock(base, monkeypatch):
+    monkeypatch.setattr(dictation, "KEYS_END_S", 0.05)
+    keys, gate = FakeKeys(), threading.Event()
+
+    def loop(on_press, on_release):
+        keys.looping.set()
+        gate.wait(WAIT)
+    keys.loop = loop
+    try:
+        with Helper(base, keys):
+            _wait(keys.looping.is_set, "the loop")
+        assert _locked(base)                           # until the process ends
+        assert not dictation_client.socket_path(base).exists()
+    finally:
+        gate.set()
+
+
+@posix
 def test_a_file_that_is_no_socket_is_never_removed(base):
     path = dictation_client.socket_path(base)
     path.write_text("keep me")

@@ -240,7 +240,8 @@ class Endpoint:
         except Exception as exc:  # noqa: BLE001 - one client's trouble is its own
             log.debug("dictation: endpoint client: %s", type(exc).__name__)
 
-    def close(self) -> None:
+    def close(self, keep_lock=False) -> None:
+        """Stop serving and remove the socket. keep_lock: leave the lock to the process's end."""
         if self._closed.is_set():
             return
         self._closed.set()
@@ -257,4 +258,5 @@ class Endpoint:
                     self.path.unlink()
             except OSError:
                 pass
-        self._unlock()   # last: the socket is gone before another helper may look
+        if not keep_lock:
+            self._unlock()   # last: the socket is gone before another helper may look

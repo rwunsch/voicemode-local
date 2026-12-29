@@ -54,6 +54,9 @@ class FakeMac:
         self.write_fails = 0
         self.at_key = []        # the clipboard at each key press
         self.on_key = None
+        self.unreadable = False
+        self.on_read = None
+        self.on_write = None    # called once, after the clipboard is ours: another program copies
 
     def is_main_thread(self):
         return self.main
@@ -107,7 +110,9 @@ class FakeMac:
         return self.count
 
     def read_items(self):
-        return [list(item) for item in self.clip]
+        if self.on_read:
+            self.on_read()
+        return None if self.unreadable else [list(item) for item in self.clip]
 
     def write_items(self, items):
         self.count += 1
@@ -115,9 +120,13 @@ class FakeMac:
         if self.write_fails > 0:
             self.write_fails -= 1
             self.clip = []
-            return False
+            return self.count, False
         self.clip = items
-        return True
+        ours, then = self.count, self.on_write
+        if then:
+            self.on_write = None
+            then()
+        return ours, self.clip is items
 
 
 @pytest.fixture(autouse=True)
@@ -407,6 +416,7 @@ def test_a_format_that_cannot_be_read_is_counted():
     mac = FakeMac(clip=[[("public.utf8-plain-text", b"old"), ("promise", None)], [("gone", None)]])
     facts = keyboard(mac).type("a")
     assert facts["lost_formats"] == 2 and facts["saved_bytes"] == 3
+    assert facts["restored"] == "partial"       # a whole item is gone: not a plain yes
     assert len(mac.clip) == 1 and "promise" not in dict(mac.clip[0])
 
 
@@ -428,6 +438,47 @@ def test_a_paste_key_that_cannot_be_made_puts_the_clipboard_back():
     assert WORDS not in str(err.value)
     assert err.value.facts["restored"] == "yes"
     assert mac.clip[0][:2] == OLD[0]
+
+
+UNREADABLE = "VOICEMODE_DICTATE_INSERT=type"
+
+
+def test_a_clipboard_that_cannot_be_read_is_left_alone_and_nothing_is_pasted():
+    mac = FakeMac(clip=OLD)
+    mac.unreadable = True
+    with pytest.raises(dm.ClipboardUnreadable):
+        keyboard(mac).type(WORDS)
+    assert mac.writes == [] and mac.posted == [] and mac.clip is OLD
+
+
+def test_items_with_no_readable_data_at_all_count_as_unreadable():
+    mac = FakeMac(clip=[[("a", None)], [("b", None)]])
+    with pytest.raises(dm.ClipboardUnreadable):
+        keyboard(mac).type(WORDS)
+    assert mac.writes == [] and mac.posted == []
+
+
+def test_type_does_not_care_about_an_unreadable_clipboard():
+    mac = FakeMac()
+    mac.unreadable = True
+    assert keyboard(mac, insert="type").type("a") == {"insert": "type"}
+
+
+def _user_copies(mac):
+    def copy():
+        mac.clip, mac.count = [[("public.utf8-plain-text", b"new")]], mac.count + 1
+    return copy
+
+
+@pytest.mark.parametrize("when", ["on_read", "on_write"])
+def test_a_copy_made_before_the_paste_key_is_kept_and_nothing_is_pasted(when):
+    mac = FakeMac(clip=OLD)
+    setattr(mac, when, _user_copies(mac))
+    with pytest.raises(dm.ClipboardChanged) as err:
+        keyboard(mac).type(WORDS)
+    assert WORDS not in str(err.value)
+    assert mac.posted == []
+    assert mac.clip == [[("public.utf8-plain-text", b"new")]]
 
 
 def test_a_failed_restore_is_said():
@@ -500,6 +551,27 @@ def test_accessibility_taken_away_during_the_turn_is_said_and_nothing_is_typed(t
     h.d.press()
     assert h.wait_state("problem")["message"] == NOT_ALLOWED
     assert mac.posted == [] and mac.writes == []
+
+
+@pytest.mark.parametrize("trouble,code,says", [
+    ("unreadable", "clipboard_unreadable", UNREADABLE), ("changed", "clipboard_changed", "clipboard changed")])
+def test_a_turn_that_cannot_use_the_clipboard_says_why_and_logs_a_code(turn, caplog, trouble, code, says):
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    mac = FakeMac(clip=OLD)
+    if trouble == "unreadable":
+        mac.unreadable = True
+    else:
+        mac.on_write = _user_copies(mac)
+    h = turn(mac)
+    h.mic.on_block = lambda i: h.d.release() if i == 14 else None
+    h.d.press()
+    message = h.wait_state("problem")["message"]
+    assert message.startswith("Not written: ") and says in message
+    end = time.monotonic() + 5
+    while f"result={code}" not in caplog.text and time.monotonic() < end:
+        time.sleep(0.005)
+    assert f"result={code}" in caplog.text
+    assert "error=" not in caplog.text and says not in caplog.text
 
 
 def test_with_accessibility_the_words_are_pasted(turn):
@@ -643,52 +715,111 @@ def test_the_real_layer_reads_flags_trust_and_its_program(monkeypatch):
     assert keyboard(mac).blocked() == "Not written: allow Accessibility for Python"
 
 
-def test_the_real_layer_reads_and_writes_the_clipboard(monkeypatch):
-    class Item:
-        def __init__(self, data=None):
-            self.data = dict(data or {})
+class Item:
+    refuse = None       # setData_forType_ raises for this type
 
-        alloc = classmethod(lambda cls: cls())
+    def __init__(self, data=None):
+        self.data = dict(data or {})
 
-        def init(self):
-            return self
+    alloc = classmethod(lambda cls: cls())
 
-        def types(self):
-            return list(self.data)
+    def init(self):
+        return self
 
-        def dataForType_(self, name):
-            return self.data[name]
+    def types(self):
+        return list(self.data)
 
-        def setData_forType_(self, data, name):
-            self.data[name] = data
-            return True
+    def dataForType_(self, name):
+        return self.data[name]
 
-    class Pasteboard:
-        items, options = [Item({"a": b"1", "promise": None})], []
+    def setData_forType_(self, data, name):
+        if name == Item.refuse:
+            raise RuntimeError(WORDS)
+        self.data[name] = data
+        return True
 
-        def pasteboardItems(self):
-            return self.items
 
-        def changeCount(self):
-            return 5
+class Pasteboard:
+    def __init__(self, items):
+        self.items, self.options, self.count, self.write_errors = items, [], 5, 0
 
-        def prepareForNewContentsWithOptions_(self, options):
-            self.items = []
-            self.options.append(options)
+    def pasteboardItems(self):
+        return self.items
 
-        def writeObjects_(self, items):
-            self.items = items
-            return True
-    board = Pasteboard()
+    def types(self):
+        return [name for item in self.items or () for name in item.types()]
+
+    def changeCount(self):
+        return self.count
+
+    def prepareForNewContentsWithOptions_(self, options):
+        self.items = []
+        self.options.append(options)
+        self.count += 1
+        return self.count
+
+    def writeObjects_(self, items):
+        if self.write_errors:
+            self.write_errors -= 1
+            raise RuntimeError(WORDS)
+        self.items = items
+        return True
+
+
+@pytest.fixture
+def board(monkeypatch):
+    board = Pasteboard([Item({"a": b"1", "promise": None})])
+    monkeypatch.setattr(Item, "refuse", None)
     monkeypatch.setitem(sys.modules, "objc", types.SimpleNamespace(autorelease_pool=contextlib.nullcontext))
     monkeypatch.setitem(sys.modules, "AppKit", types.SimpleNamespace(
         NSPasteboard=types.SimpleNamespace(generalPasteboard=lambda: board), NSPasteboardItem=Item))
     monkeypatch.setitem(sys.modules, "Foundation", types.SimpleNamespace(
         NSData=types.SimpleNamespace(dataWithBytes_length_=lambda data, n: data[:n])))
+    return board
+
+
+def test_the_real_layer_reads_and_writes_the_clipboard(monkeypatch, board):
     mac, _libs = real_layer(monkeypatch)
     assert mac.read_items() == [[("a", b"1"), ("promise", None)]]
     assert mac.change_count() == 5
-    assert mac.write_items([[("a", b"2"), ("b", b"")], [("c", b"3")]]) is True
+    assert mac.write_items([[("a", b"2"), ("b", b"")], [("c", b"3")]]) == (6, True)
     assert [i.data for i in board.items] == [{"a": b"2", "b": b""}, {"c": b"3"}]
-    assert mac.write_items([]) is True and board.items == []
+    assert mac.write_items([]) == (7, True) and board.items == []
     assert board.options == [1, 1]              # on this Mac only
+
+
+def test_the_real_layer_tells_an_empty_clipboard_from_one_it_cannot_read(monkeypatch, board):
+    mac, _libs = real_layer(monkeypatch)
+    board.items = []
+    assert mac.read_items() == []
+    board.types = lambda: ["public.utf8-plain-text"]     # something is there, but no items
+    assert mac.read_items() is None
+    board.items = None
+    assert mac.read_items() is None
+
+
+@pytest.mark.parametrize("behavior,readable", [(0, True), (1, True), (2, True), (3, False)])
+def test_the_real_layer_does_not_read_when_the_mac_always_denies_it(monkeypatch, board, behavior, readable):
+    mac, _libs = real_layer(monkeypatch)
+    board.accessBehavior = lambda: behavior
+    assert (mac.read_items() is not None) is readable
+
+
+def test_an_error_while_writing_the_text_gives_the_clipboard_back(monkeypatch, board):
+    mac, libs = real_layer(monkeypatch, CGEventCreateKeyboardEvent=0x77)
+    board.write_errors = 1
+    with pytest.raises(dm.ClipboardFailed) as err:
+        keyboard(mac).type(WORDS)
+    assert WORDS not in str(err.value) and err.value.facts["restored"] == "yes"
+    assert board.items[0].data["a"] == b"1"
+    assert libs.named("CGEventPost") == []
+
+
+def test_an_error_while_making_the_text_item_gives_the_clipboard_back(monkeypatch, board):
+    mac, libs = real_layer(monkeypatch, CGEventCreateKeyboardEvent=0x77)
+    Item.refuse = dm.TEXT_TYPE
+    with pytest.raises(dm.ClipboardFailed) as err:
+        keyboard(mac).type(WORDS)
+    assert WORDS not in str(err.value)
+    assert board.items[0].data["a"] == b"1"
+    assert libs.named("CGEventPost") == []

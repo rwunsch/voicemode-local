@@ -7,7 +7,8 @@ same class serves Windows now and the Mac later, and the tests drive it with fak
   least every 0.1 s while open (an empty block is fine), so a release is seen at once.
 - ``recognise(audio) -> str``: the local speech server, or None when there is none.
 - ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)`` (writes the text:
-  pastes or types; may return a dict of facts for the log, no words), optionally
+  pastes or types; may return a dict of facts for the log, no words; an error it raises may
+  carry ``problem``, a (log code, message) pair to show instead of "Not written"), optionally
   ``keyboard.cancel()`` (called at close: a paced typing stops at its next character) and
   ``keyboard.blocked() -> str`` (why nothing can be written, as a message, or ""; asked at the
   press and again before writing: on a Mac the missing Accessibility permission).
@@ -377,8 +378,11 @@ class Dictation:
         try:
             outcome = self._keyboard.type(out)
         except Exception as exc:
-            facts["error"] = type(exc).__name__
             _insert_facts(facts, getattr(exc, "facts", None))
+            problem = getattr(exc, "problem", None)
+            if problem is not None:
+                return self._problem(turn, facts, *problem)
+            facts["error"] = type(exc).__name__
             return self._problem(turn, facts, "type_failed", NOT_WRITTEN)
         _insert_facts(facts, outcome)
         if isinstance(outcome, dict) and outcome.get("stopped"):  # a close cut the typing short
@@ -996,6 +1000,7 @@ _OFF_WORDS = ("false", "0", "no", "off")
 KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
 TALK_RECHECK_S = 15.0      # a voice home's talk key missed at start (too slow) is read again this often
+KEYS_END_S = 2.0           # a stop waits this long for the key loop to let go of the shortcut
 MIC_OPEN_TIMEOUT_S = 3.0
 MIC_BLOCK_S = 0.05
 MIC_POLL_S = 0.1
@@ -1457,7 +1462,10 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
             keys.stop()
         except Exception as exc:  # noqa: BLE001 - shutting down
             log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
-        endpoint.close()
+        # The key loop first: another helper may start once the endpoint's lock is free, and must
+        # then find the shortcut free too. A loop that does not end keeps the lock.
+        thread.join(KEYS_END_S)
+        endpoint.close(keep_lock=thread.is_alive())
         if box is not None:
             try:
                 box.close()
@@ -1471,7 +1479,6 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 close_speech()
             except Exception as exc:  # noqa: BLE001 - shutting down
                 log.warning("dictation: speech_close_failed %s", type(exc).__name__)
-        thread.join(2.0)
         log.info("dictation: stopped")
     return 0
 

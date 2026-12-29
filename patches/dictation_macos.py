@@ -32,8 +32,10 @@ events instead, on the main thread, which hands the shortcut to the same handler
 Writing (ruling R-PASTE): save the clipboard, put the text on it, press Cmd+V, and after
 RESTORE_WAIT_S put the old clipboard back unless something new was copied. The text carries the
 markers of nspasteboard.org, which clipboard managers leave out of their history, and is kept off
-the user's other devices (Universal Clipboard). The Mac has no lock on the clipboard: a copy made
-in the moment between the look and the write is lost. VOICEMODE_DICTATE_INSERT=type posts the text
+the user's other devices (Universal Clipboard). A clipboard that cannot be read could not be put
+back, so then nothing is pasted and the clipboard is left alone; the same when the user copies
+something before Cmd+V. The Mac has no lock on the clipboard: a copy made in the instant between
+the last look at the change count and our write is lost. VOICEMODE_DICTATE_INSERT=type posts the text
 itself, at most PIECE_UNITS UTF-16 units per event, TYPE_PAUSE_S after each.
 
 Both post events with CGEventPost. The Mac drops those without a word when the program is not
@@ -89,6 +91,17 @@ ACCESSIBILITY = "Accessibility"
 
 class ClipboardFailed(OSError):
     """The Mac did not take the text on the clipboard."""
+
+
+class ClipboardUnreadable(ClipboardFailed):
+    """The clipboard could not be saved, so it was not touched. problem: (log code, message)."""
+    problem = ("clipboard_unreadable", "Not written: the Mac did not let the clipboard be read. "
+                                       "Set VOICEMODE_DICTATE_INSERT=type")
+
+
+class ClipboardChanged(ClipboardFailed):
+    """Something new was copied before Cmd+V: it stays, nothing was pasted."""
+    problem = ("clipboard_changed", "Not written: the clipboard changed meanwhile")
 
 
 # -- pure parts ---------------------------------------------------------------
@@ -153,6 +166,7 @@ _TIMED_OUT = -9875            # eventLoopTimedOutErr
 _HID_STATE = 1                # kCGEventSourceStateHIDSystemState: the keys really down
 _HID_TAP = 0                  # kCGHIDEventTap, where CGEventPost puts an event in
 _THIS_MAC_ONLY = 1            # NSPasteboardContentsCurrentHostOnly
+_ALWAYS_DENY = 3              # NSPasteboardAccessBehaviorAlwaysDeny
 _PATH_MAX = 4096              # PROC_PIDPATHINFO_MAXSIZE
 
 
@@ -291,12 +305,20 @@ class _Mac:
         with objc.autorelease_pool():
             return int(self._pasteboard().changeCount())
 
-    def read_items(self) -> list:
-        """Every item with every type's bytes; None for data that cannot be had."""
+    def read_items(self):
+        """Every item with every type's bytes (None for data that cannot be had); [] for an empty
+        clipboard, None for one that cannot be read."""
         import objc
         with objc.autorelease_pool():      # the turn's thread has no pool of its own
+            pasteboard = self._pasteboard()
+            behavior = getattr(pasteboard, "accessBehavior", None)   # newer macOS only
+            if behavior is not None and behavior() == _ALWAYS_DENY:
+                return None
+            items = pasteboard.pasteboardItems()
+            if items is None or (not items and pasteboard.types()):
+                return None
             found = []
-            for item in self._pasteboard().pasteboardItems() or ():
+            for item in items:
                 formats = []
                 for name in item.types():
                     data = item.dataForType_(name)
@@ -304,8 +326,11 @@ class _Mac:
                 found.append(formats)
             return found
 
-    def write_items(self, items) -> bool:
-        """Replace the clipboard with items, on this Mac only; False when it was not taken."""
+    def write_items(self, items) -> tuple:
+        """Replace the clipboard with items, on this Mac only: (change count, taken). The count is
+        the one that emptying it gave: any other means that another program wrote after us. Once
+        the clipboard is emptied no error leaves here (its words could be in the message, and the
+        caller must put the old clipboard back): taken is False."""
         import objc
         from AppKit import NSPasteboardItem
         from Foundation import NSData
@@ -314,11 +339,18 @@ class _Mac:
             for formats in items:
                 item = NSPasteboardItem.alloc().init()
                 for name, data in formats:
-                    ok = bool(item.setData_forType_(NSData.dataWithBytes_length_(data, len(data)), name)) and ok
+                    try:
+                        ok = bool(item.setData_forType_(NSData.dataWithBytes_length_(data, len(data)), name)) and ok
+                    except Exception:  # noqa: BLE001 - the other formats still go
+                        ok = False
                 made.append(item)
             pasteboard = self._pasteboard()
-            pasteboard.prepareForNewContentsWithOptions_(_THIS_MAC_ONLY)   # empties it too
-            return (bool(pasteboard.writeObjects_(made)) if made else True) and ok
+            count = int(pasteboard.prepareForNewContentsWithOptions_(_THIS_MAC_ONLY))   # empties it too
+            try:
+                ok = (bool(pasteboard.writeObjects_(made)) if made else True) and ok
+            except Exception:  # noqa: BLE001
+                ok = False
+            return count, ok
 
 
 _mac = None
@@ -472,10 +504,10 @@ class Keyboard:
 
     def type(self, text: str) -> dict:
         """Write text at the cursor by this keyboard's method. Returns facts for the log (no
-        words): insert, and for a paste restored (yes / changed / failed), lost_formats,
-        saved_bytes and save_s. OSError when the events cannot be made, ClipboardFailed when the
-        clipboard does not take the text; neither holds the text. The Mac does not say whether a
-        program took the events."""
+        words): insert, and for a paste restored (yes / partial / changed / failed), lost_formats,
+        saved_bytes and save_s. OSError when the events cannot be made; ClipboardUnreadable,
+        ClipboardChanged or ClipboardFailed when the clipboard cannot be used; none holds the
+        text. The Mac does not say whether a program took the events."""
         if self.insert == "type":
             return self._type(text)
         return self._paste(text)
@@ -497,34 +529,50 @@ class Keyboard:
         present = {name for name, _ in items[0]}
         return [items[0] + [(name, b"1") for name in MARKERS if name not in present]] + items[1:]
 
-    def _give_back(self, saved, ours) -> str:
-        """The old clipboard back, only while the change count is still `ours`: "yes", "changed"
-        (something new was copied: left alone) or "failed"."""
+    def _give_back(self, saved, ours, whole) -> str:
+        """The old clipboard back, only while the change count is still `ours`: "yes", "partial"
+        (not `whole`: an item had no readable data), "changed" (something new was copied: left
+        alone) or "failed"."""
         if self._a.change_count() != ours:
             return "changed"
-        return "yes" if self._a.write_items(self._marked(saved)) else "failed"
+        _count, taken = self._a.write_items(self._marked(saved))
+        if not taken:
+            return "failed"
+        return "yes" if whole else "partial"
 
     def _paste(self, text: str) -> dict:
         api = self._a
         began = self._clock()
+        before = api.change_count()
+        items = api.read_items()
+        if items is None:
+            raise ClipboardUnreadable("the clipboard could not be read")
         saved, lost = [], 0
-        for item in api.read_items():
+        for item in items:
             kept = [(name, data) for name, data in item if data is not None]
             lost += len(item) - len(kept)
             if kept:
                 saved.append(kept)
-        if not api.write_items(self._marked([[(TEXT_TYPE, text.encode("utf-8"))]])):
-            api.write_items(self._marked(saved))
-            raise ClipboardFailed("the Mac did not take the text on the clipboard")
-        ours = api.change_count()
+        if items and not saved:
+            raise ClipboardUnreadable("nothing on the clipboard could be read")
+        whole = len(saved) == len(items)
+        if api.change_count() != before:       # copied while the old one was being read
+            raise ClipboardChanged("the clipboard changed before the text was put on it")
+        ours, taken = api.write_items(self._marked([[(TEXT_TYPE, text.encode("utf-8"))]]))
         facts = {"insert": "paste", "restored": "", "lost_formats": lost,
                  "saved_bytes": sum(len(data) for item in saved for _, data in item),
                  "save_s": self._clock() - began}
-        if not api.post_key(KEYCODES["v"], FLAG_COMMAND):
-            facts["restored"] = self._give_back(saved, ours)
+        error = None
+        if api.change_count() != ours:         # Cmd+V would paste what the user copied
+            error = ClipboardChanged("the clipboard changed before the paste")
+        elif not taken:
+            error = ClipboardFailed("the Mac did not take the text on the clipboard")
+        elif not api.post_key(KEYCODES["v"], FLAG_COMMAND):
             error = OSError("the Mac did not make the key events")
+        if error is not None:
+            facts["restored"] = self._give_back(saved, ours, whole)
             error.facts = facts
             raise error
         self._sleep(RESTORE_WAIT_S)
-        facts["restored"] = self._give_back(saved, ours)
+        facts["restored"] = self._give_back(saved, ours, whole)
         return facts
