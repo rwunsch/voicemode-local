@@ -872,3 +872,26 @@ def test_failed_cocoa_install_only_warns(tmp_path):
     (b.repo / ".venv/.stub_no_appkit").touch()
     done = b.run("--yes", fail="uv-cocoa")
     assert done.returncode == 0 and "voice itself is unaffected" in done.stdout
+
+
+# --- a dictation helper that runs keeps the old code until it is restarted ----------
+
+STUB_LAUNCHCTL = '''#!/bin/bash
+echo "launchctl $*" >> "$STUB_LOG"
+[ "$1" = print ] && [ -e "$STUB_STATE/dictation-loaded" ]
+'''
+
+
+def test_a_loaded_dictation_agent_gets_the_restart_commands(tmp_path):
+    b = _box(tmp_path)
+    _write(b.bin / "launchctl", STUB_LAUNCHCTL)
+    done = b.run("--yes")
+    assert done.returncode == 0 and "dictate off" not in done.stdout
+    (b.state / "dictation-loaded").touch()
+    done = b.run("--yes")
+    assert done.returncode == 0
+    lines = [line.strip() for line in done.stdout.splitlines()]
+    at = lines.index("voicemode-switch dictate off")
+    assert lines[at + 1] == "voicemode-switch dictate on" and "dictation" in lines[at - 1].lower()
+    assert f"launchctl print gui/{os.getuid()}/com.voicemode-local.dictation" in b.calls("launchctl")
+    assert not b.calls("switch dictate")                 # named, not run

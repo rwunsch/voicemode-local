@@ -496,6 +496,11 @@ fi
 if [ "$WANT_PILL" = "0" ]; then
     echo "    -  Voice pill, whenever you want it: voicemode-switch pill on"
 fi
+if launchctl print "gui/$(id -u)/com.voicemode-local.dictation" >/dev/null 2>&1; then
+    echo "    -  Dictation is loaded and runs the old version until you restart it:"
+    echo "         voicemode-switch dictate off"
+    echo "         voicemode-switch dictate on"
+fi
 echo ""
 echo "  Check services any time:  voicemode-switch health"
 echo ""

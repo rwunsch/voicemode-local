@@ -1293,6 +1293,39 @@ print(f"speech server: {speech}" if speech else
       "speech server: none answers (start it with: voicemode-switch ensure)")
 print("voice home: " + (str(home) if home else "none"))'
 
+# Exit 3: no local speech server answers. A check that fails counts as an answer: nothing is claimed.
+_DICTATE_SPEECH_PY='import dictation, dictation_voice_home
+import voice_pill_state as st
+home = dictation_voice_home.voice_home(st.setting)
+url = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
+sys.exit(3 if url is None else 0)'
+
+dictate_speech_note() {
+    local rc=0
+    dictate_py "$_DICTATE_SPEECH_PY" 2>/dev/null || rc=$?
+    [ "$rc" -eq 3 ] || return 0
+    warn "No speech server answers now. Start it with: voicemode-switch ensure"
+    echo "  After a restart of the Mac there is no speech recognition until voice mode or 'voicemode-switch ensure' has run."
+}
+
+# After launchd named process $1: 0 once the helper answers, 1 when the process is gone, 2 when it
+# runs but does not answer. About 6 s of waiting at most, plus the questions themselves.
+dictate_wait() {
+    local n=0
+    while [ "$n" -lt 20 ]; do
+        ! dictate_answers || return 0
+        [ "$(dictate_pid)" = "$1" ] || return 1
+        sleep 0.3
+        n=$((n + 1))
+    done
+    return 2
+}
+
+dictate_by_hand() {   # $1 = the venv Python: with no --log the helper writes its error to the Terminal
+    echo "  See $HOME/.voicemode/logs/dictation.log. To see the error, run it by hand:"
+    echo "    \"$1\" -m voice_mode.dictation"
+}
+
 dictate_set() {   # on | off
     set_env_value VOICEMODE_DICTATE "$1" || return 1
     echo "Dictation is $1: VOICEMODE_DICTATE=$1 in $HOME/.voicemode/voicemode.env."
@@ -1302,7 +1335,7 @@ dictate_set() {   # on | off
 }
 
 dictate_on() {
-    local python="$SCRIPT_DIR/.venv/bin/python" wrote err n pid="" already=""
+    local python="$SCRIPT_DIR/.venv/bin/python" wrote err n pid="" already="" state=0
     # Nothing is written without the setup. The module is looked for, not imported.
     if [ ! -x "$python" ] || ! "$python" -c 'import importlib.util, os, sys
 spec = importlib.util.find_spec("voice_mode")
@@ -1320,6 +1353,7 @@ sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folder
             echo "The dictation helper is already running."
             echo "To restart it: voicemode-switch dictate off, then voicemode-switch dictate on"
             dictate_permissions
+            dictate_speech_note
             return 0
         fi
         dictate_unload || return 1   # loaded from an older file, or its helper has ended
@@ -1338,9 +1372,21 @@ sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folder
         done
     fi
     if [ -n "$already" ]; then echo "The dictation helper is already running."
-    elif [ -n "$pid" ]; then echo "The dictation helper started (process $pid)."
-    else warn "The dictation helper is not running. See $HOME/.voicemode/logs/dictation.log and: voicemode-switch dictate status"; fi
+    elif [ -z "$pid" ]; then
+        warn "The dictation helper is not running."
+        dictate_by_hand "$python"
+    else   # a process number is not yet a helper that works: it must answer
+        dictate_wait "$pid" || state=$?
+        case "$state" in
+            0) echo "The dictation helper started (process $pid)." ;;
+            1) warn "The dictation helper ended right after its start."
+               dictate_by_hand "$python" ;;
+            *) warn "The dictation helper runs (process $pid) but does not answer."
+               dictate_by_hand "$python" ;;
+        esac
+    fi
     dictate_permissions
+    dictate_speech_note
 }
 
 dictate_permissions() {

@@ -27,6 +27,7 @@ UNAME = '#!/bin/bash\necho "$STUB_UNAME"\n'
 
 # Loaded = the file $STUB_STATE/loaded, holding the pid (empty: loaded, no process).
 # $STUB_STATE/slow = how many prints of a loaded agent come before launchd names its pid.
+# $STUB_STATE/dies = how many prints name the pid before the process is gone.
 LAUNCHCTL = r'''#!/bin/bash
 echo "$*" >> "$STUB_STATE/calls"
 loaded="$STUB_STATE/loaded"
@@ -36,7 +37,13 @@ case "$1" in
     echo "$2 = {"; echo "	state = running"
     slow="$(cat "$STUB_STATE/slow" 2>/dev/null || echo 0)"
     if [ "$slow" -gt 0 ]; then echo $((slow - 1)) > "$STUB_STATE/slow"
-    elif [ -s "$loaded" ]; then echo "	pid = $(cat "$loaded")"; fi
+    elif [ -s "$loaded" ]; then
+      echo "	pid = $(cat "$loaded")"
+      if [ -e "$STUB_STATE/dies" ]; then
+        left=$(($(cat "$STUB_STATE/dies") - 1)); echo "$left" > "$STUB_STATE/dies"
+        [ "$left" -gt 0 ] || : > "$loaded"
+      fi
+    fi
     echo "	last exit code = 0"; echo "}" ;;
   bootstrap)
     [ -e "$STUB_STATE/refuse" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
@@ -52,6 +59,22 @@ esac
 '''
 
 
+# The venv's Python. The switch's question whether a helper answers is counted; a loaded process
+# answers it unless $STUB_STATE/silent is there ($STUB_STATE/late = how many questions go unanswered
+# first). Without one the real check looks at the fake home.
+PYTHON = r'''#!/bin/bash
+case "$2" in *"sys.exit(0 if dictation_client.status() else 1)"*)
+  echo asked >> "$STUB_STATE/asked"
+  if [ -s "$STUB_STATE/loaded" ] && [ ! -e "$STUB_STATE/silent" ]; then
+    late="$(cat "$STUB_STATE/late" 2>/dev/null || echo 0)"
+    [ "$late" -gt 0 ] || exit 0
+    echo $((late - 1)) > "$STUB_STATE/late"
+  fi ;;
+esac
+exec "@PYTHON@" "$@"
+'''
+
+
 class Mac:
     def __init__(self, tmp: Path):
         self.repo, self.home, self.bin, self.state = (tmp / n for n in ("repo", "h", "bin", "state"))
@@ -62,7 +85,7 @@ class Mac:
         for name in ("patches", "lib"):
             (self.repo / name).symlink_to(REPO / name)
         self.python = self.repo / ".venv/bin/python"
-        self._program(self.python, f'#!/bin/bash\nexec "{sys.executable}" "$@"\n')
+        self._program(self.python, PYTHON.replace("@PYTHON@", sys.executable))
         self._program(self.bin / "uname", UNAME)
         self._program(self.bin / "launchctl", LAUNCHCTL)
         self._program(self.bin / "sleep", "#!/bin/bash\n")
@@ -116,6 +139,25 @@ def helper(mac):
     endpoint.start()
     yield answer
     endpoint.close()
+
+
+@pytest.fixture
+def speech_server():
+    import http.server
+    import threading
+
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/v1"
+    server.shutdown()
+    server.server_close()
 
 
 def ok(done):
@@ -185,6 +227,51 @@ def test_on_says_when_no_process_comes_up(mac):
     out = ok(mac.run("on"))
     assert "The dictation helper is not running" in out and "dictation.log" in out
     assert len(mac.calls("print")) < 20                         # the wait is bounded
+    assert _by_hand(mac) in out
+
+
+def _by_hand(mac):
+    return f'"{mac.python}" -m voice_mode.dictation'
+
+
+def test_on_waits_until_the_helper_answers(mac):
+    (mac.state / "late").write_text("4")
+    out = ok(mac.run("on"))
+    assert "The dictation helper started (process 4242)." in out
+    assert _by_hand(mac) not in out
+
+
+def test_on_does_not_say_started_when_the_helper_ends_at_once(mac):
+    """Final review B-I2: launchd names a process that then crashes."""
+    (mac.state / "silent").touch()
+    (mac.state / "dies").write_text("3")
+    out = ok(mac.run("on"))
+    assert "started (process" not in out
+    assert "The dictation helper ended right after its start." in out
+    assert "dictation.log" in out and _by_hand(mac) in out
+
+
+def test_on_does_not_say_started_when_the_helper_never_answers(mac):
+    (mac.state / "silent").touch()
+    out = ok(mac.run("on"))
+    assert "started (process" not in out
+    assert "runs (process 4242) but does not answer" in out and _by_hand(mac) in out
+    assert len((mac.state / "asked").read_text().splitlines()) < 30     # the wait is bounded
+
+
+NO_SPEECH = "After a restart of the Mac there is no speech recognition"
+
+
+def test_on_says_when_no_speech_server_answers(mac):
+    out = ok(mac.run("on"))
+    assert NO_SPEECH in out and "voicemode-switch ensure" in out
+    assert NO_SPEECH in ok(mac.run("on"))                       # already running: the same
+
+
+def test_on_says_nothing_of_speech_when_a_server_answers(mac, speech_server):
+    mac.env_file.parent.mkdir()
+    mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={speech_server}\n")
+    assert NO_SPEECH not in ok(mac.run("on"))
 
 
 def test_on_reloads_an_agent_that_named_another_install(mac):
@@ -290,29 +377,12 @@ def test_status_shows_the_helpers_problem_and_note(mac, helper):
     assert "helper note: Ctrl+Shift+Space is taken\n" in ok(mac.run("status"))
 
 
-def test_status_names_the_speech_server_and_the_voice_home_from_the_file_only(mac):
-    import http.server
-    import threading
-
-    class Health(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            self.send_response(200)
-            self.end_headers()
-
-        def log_message(self, *args):
-            pass
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        url = f"http://127.0.0.1:{server.server_port}/v1"
-        mac.env_file.parent.mkdir()
-        mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={url}\nVOICEMODE_DICTATE_VOICE_HOME={mac.home}/v\n")
-        # launchd gives the helper none of this shell's settings, so status leaves them out too.
-        out = ok(mac.run("status", VOICEMODE_DICTATE_STT_URLS="http://127.0.0.1:1/v1"))
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert f"speech server: {url}\n" in out and f"voice home: {mac.home}/v\n" in out
+def test_status_names_the_speech_server_and_the_voice_home_from_the_file_only(mac, speech_server):
+    mac.env_file.parent.mkdir()
+    mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={speech_server}\nVOICEMODE_DICTATE_VOICE_HOME={mac.home}/v\n")
+    # launchd gives the helper none of this shell's settings, so status leaves them out too.
+    out = ok(mac.run("status", VOICEMODE_DICTATE_STT_URLS="http://127.0.0.1:1/v1"))
+    assert f"speech server: {speech_server}\n" in out and f"voice home: {mac.home}/v\n" in out
 
 
 # -- not a Mac, wrong words, help ---------------------------------------------------------------
