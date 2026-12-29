@@ -455,7 +455,17 @@ class PiperProxyHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, format, *args):
-        print(f"[piper-proxy] {args[0]}", flush=True)
+        # The whole line (request, status, size), control characters replaced.
+        line = "".join(c if c.isprintable() else "?" for c in format % args)
+        print(f"[piper-proxy] {line}", flush=True)
+
+    def log_error(self, format, *args):
+        # send_error's message can quote an exception or a tool's output, which may hold the
+        # words spoken or heard: log its code only.
+        if args and isinstance(args[0], int):
+            self.log_message("code %d", args[0])
+        else:
+            self.log_message(format, *args)
 
 
 def main():
