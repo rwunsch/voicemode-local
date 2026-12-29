@@ -122,10 +122,10 @@ When the user says voice mode ends the turn too late or too early, or background
 
 **Conversation text** (`patches/patch_conversation_text.py`): default unchanged; `VOICEMODE_SAVE_CONVERSATION_TEXT=false` stops storing conversation text (no exchanges log, TTS_START / STT_COMPLETE events carry only `"chars"`, no transcription files even with SAVE_TRANSCRIPTIONS / SAVE_ALL / DEBUG). Log lines and SAVE_AUDIO are not covered; see `docs/conversation-text/README.md`.
 
-## Dictation (Windows, branch feat/dictation)
+## Dictation (Windows and Mac)
 
-Hold `VOICEMODE_DICTATE_KEY` (default Ctrl+Alt+Space), speak, let go: the words are pasted at the
-cursor in any app, through a local speech server. Windows only. Off by default.
+Hold `VOICEMODE_DICTATE_KEY` (Windows default Ctrl+Alt+Space), speak, let go: the words are pasted at the
+cursor in any app, through a local speech server. Off by default. The details below are Windows.
 **Paste (ruling R-PASTE, 2026-12-15):** `VOICEMODE_DICTATE_INSERT=paste` (default) saves the
 clipboard, puts the words on it kept out of clipboard history and the cloud clipboard, presses
 Ctrl+V, and puts the old clipboard back after 0.3 s unless something new was copied; `type` types
@@ -143,7 +143,13 @@ show in the helper's own box (Win32, never takes the focus); the pill no longer 
 (`VOICEMODE_PILL_DICTATION=true` = old behaviour). Helper problems show in `dictate status`.
 Nothing is stored: no audio or words on disk, in logs or in command lines. Push-to-talk's key is
 `VOICEMODE_PTT_KEY` (default Ctrl+Space), matched with exactly its modifiers; the same keys for
-both = dictation registers nothing. Not yet run on real Windows. See `docs/dictation/README.md`.
+both = dictation registers nothing. The helper restarts after an abnormal exit (Windows, at most 3 times
+in 10 minutes). Not released; full checks on real Windows are still open. See `docs/dictation/README.md`.
+
+**Mac** (2026-12-29, never run on a Mac): `voicemode-switch dictate on|off|status` (LaunchAgent),
+default Ctrl+Shift+Space, needs Microphone and Accessibility. It uses the speech server voice mode
+started; after a restart there is none until voice mode or `voicemode-switch ensure` has run. Check
+list: `docs/dictation/mac-check.md`.
 
 ## Never End a Voice Conversation on Your Own Initiative
 
