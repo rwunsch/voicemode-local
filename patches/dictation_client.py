@@ -17,6 +17,7 @@ log, here as in the helper. Standard library only; no import of voice_mode.
 """
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import logging
@@ -113,7 +114,9 @@ class Endpoint:
     """The status endpoint: one JSON line in ({"cmd": "status"}), one JSON line out (answer()),
     per connection. Windows: control_transport's named pipe for `path`, owned by and open to
     this user only, refused when the name is taken. Elsewhere: an AF_UNIX socket file with mode
-    0600, refused while another server answers there; a dead one's file is replaced.
+    0600. A file already there is replaced only when connecting to it is refused (ECONNREFUSED:
+    its server is dead); when a server answers, or the connect fails in any other way (EACCES,
+    a timeout), it is kept and start() raises PermissionError.
     Nothing it is sent is logged."""
 
     ACCEPT_S = 0.2
@@ -144,9 +147,13 @@ class Endpoint:
                     raise PermissionError(f"{path} is served by another process")
             except PermissionError:
                 raise
-            except OSError:
+            except FileNotFoundError:
+                pass                              # gone meanwhile: nothing to replace
+            except OSError as exc:
                 if not stat.S_ISSOCK(os.lstat(path).st_mode):
                     raise FileExistsError(f"{path} is not a socket")
+                if exc.errno != errno.ECONNREFUSED:   # slow is not dead
+                    raise PermissionError(f"{path} did not refuse the connection; kept") from None
                 path.unlink()                     # a dead server's file
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         old = os.umask(0o177)

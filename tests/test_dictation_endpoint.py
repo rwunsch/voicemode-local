@@ -6,6 +6,7 @@ microphone is a fake sounddevice module. The base folder is a fresh temp folder 
 because an AF_UNIX path may hold about 100 bytes), never ~/.voicemode.
 The real named pipe and the real RegisterHotKey are in tests/test_dictation_endpoint_windows.py.
 """
+import errno
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 from pathlib import Path
 
 import numpy as np
@@ -136,6 +138,82 @@ def test_a_stale_socket_file_is_replaced(base):
         assert dictation_client.status(base) == {"state": "idle"}
     finally:
         ep.close()
+
+
+def _dead_socket(path):
+    dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    dead.bind(str(path))
+    dead.close()
+    return os.stat(path).st_ino
+
+
+# Task 9: only a refused connection proves nobody serves the old file. A helper that is slow,
+# or one that may not be reached, keeps it. The failures are injected at connect().
+NOT_REFUSED = [PermissionError(errno.EACCES, "denied"), socket.timeout("timed out"),
+               BlockingIOError(errno.EAGAIN, "try again"), OSError(errno.EPROTOTYPE, "wrong type")]
+
+
+def _connect_fails(monkeypatch, error):
+    def connect(path, timeout):
+        raise error
+    monkeypatch.setattr(dictation_client, "connect", connect)
+
+
+@posix
+@pytest.mark.parametrize("error", NOT_REFUSED, ids=lambda e: type(e).__name__)
+def test_a_socket_that_did_not_refuse_is_kept(base, monkeypatch, error):
+    path = dictation_client.socket_path(base)
+    ino = _dead_socket(path)
+    _connect_fails(monkeypatch, error)
+    ep = dictation.Endpoint(path, dict)
+    try:
+        with pytest.raises(PermissionError):
+            ep.start()
+    finally:
+        ep.close()
+    assert os.stat(path).st_ino == ino
+
+
+@posix
+@pytest.mark.parametrize("error", NOT_REFUSED, ids=lambda e: type(e).__name__)
+def test_the_new_helper_exits_when_the_old_socket_did_not_refuse(base, monkeypatch, caplog, error):
+    path = dictation_client.socket_path(base)
+    ino = _dead_socket(path)
+    _connect_fails(monkeypatch, error)
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    keys = FakeKeys()
+    stop = threading.Event()
+    stop.set()                                         # a helper that wrongly starts still ends
+    assert dictation.run(keys, base=base, mic=_no_mic, recognise=None,
+                         voice_state=lambda: "free", stop=stop) == 0
+    assert keys.registered == []
+    assert "already_running" in caplog.text
+    assert os.stat(path).st_ino == ino
+
+
+@posix
+def test_a_file_that_is_no_socket_is_never_removed(base):
+    path = dictation_client.socket_path(base)
+    path.write_text("keep me")
+    ep = dictation.Endpoint(path, dict)
+    with pytest.raises(FileExistsError):
+        ep.start()
+    ep.close()
+    assert path.read_text() == "keep me"
+
+
+@posix
+def test_a_socket_that_vanishes_before_the_connect_is_no_obstacle(base, monkeypatch):
+    path = dictation_client.socket_path(base)
+    _dead_socket(path)
+
+    def gone(p, timeout):
+        os.unlink(p)
+        raise FileNotFoundError(errno.ENOENT, "gone")
+    monkeypatch.setattr(dictation_client, "connect", gone)
+    ep = dictation.Endpoint(path, dict)
+    ep.start()
+    ep.close()
 
 
 @posix
@@ -451,6 +529,18 @@ def test_main_picks_the_keys_module_of_the_platform():
     """Dictation standalone Task 6: main loads the platform's keys module by name; none here."""
     assert dictation.platform_keys("win32") is dw
     assert dictation.platform_keys("linux") is None
+
+
+def test_main_on_a_mac_loads_dictation_macos(monkeypatch):
+    """Task 9: the Mac keys module (Task 10) is faked; main must import it and hand it to run."""
+    fake = types.ModuleType("dictation_macos")
+    monkeypatch.setitem(sys.modules, "dictation_macos", fake)
+    monkeypatch.setattr(dictation.sys, "platform", "darwin")
+    monkeypatch.setattr(dictation, "install_stop_handlers", lambda stop: None)
+    given = []
+    monkeypatch.setattr(dictation, "run", lambda keys, **kw: given.append(keys) or 0)
+    assert dictation.main([]) == 0
+    assert given == [fake]
 
 
 class _MainWorld:

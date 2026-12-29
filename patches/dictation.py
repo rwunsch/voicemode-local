@@ -21,7 +21,7 @@ Nothing dictated is stored or logged: the log holds times, lengths, counts and r
 The helper: ``python -m voice_mode.dictation [--log FILE]``, on its own (dictation standalone
 Task 6): on Windows ``voicemode_native.py dictate run`` starts it (the runtime's pythonw.exe, its
 log in <root>\\run\\dictation.log), never the voice host, and it takes no lease itself.
-``main()`` loads the platform's keys module (PLATFORM_KEYS; Windows only for now) and, with
+``main()`` loads the platform's keys module (PLATFORM_KEYS: Windows and Mac) and, with
 --log, writes the helper's log lines (no words) to that file. ``run()`` serves the status at
 <base>/dictation.sock (``Endpoint``; read it with dictation_client.status), registers
 VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid one falls back to the default and
@@ -1470,7 +1470,7 @@ def install_stop_handlers(stop: threading.Event) -> None:
 
 
 # The keys module of each platform: register, loop, stop, Keyboard (dictation_windows' interface).
-PLATFORM_KEYS = {"win32": "dictation_windows"}
+PLATFORM_KEYS = {"win32": "dictation_windows", "darwin": "dictation_macos"}
 LOG_FORMAT = "%(asctime)s %(name)s %(levelname)s %(message)s"
 
 
@@ -1518,7 +1518,7 @@ def main(argv=None) -> int:
     try:
         keys = platform_keys()
         if keys is None:
-            print("dictation: not supported here (Windows only for now)", file=sys.stderr)
+            print("dictation: not supported here (Windows and Mac only)", file=sys.stderr)
             log.info("dictation: not_supported platform=%s", sys.platform)
             return 0
         log.info("dictation: starting pid=%d", os.getpid())
