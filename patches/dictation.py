@@ -1591,7 +1591,8 @@ def _file_log(path):
 
 def main(argv=None) -> int:
     """`python -m voice_mode.dictation [--log FILE]`. With --log (dictate run gives
-    <root>\\run\\dictation.log; pythonw has no stderr) the lines go to that file, else to stderr."""
+    <root>\\run\\dictation.log; pythonw has no stderr) the lines go to that file, else to stderr.
+    On a Mac it exits 0 at once unless voicemode.env switches dictation on (VOICEMODE_DICTATE)."""
     parser = argparse.ArgumentParser(prog="python -m voice_mode.dictation",
                                      description="The dictation helper: hold the shortcut, speak, let go.")
     parser.add_argument("--log", help="write the helper's log lines (no words) to this file")
@@ -1610,6 +1611,10 @@ def main(argv=None) -> int:
         log.error("dictation: thread_crashed %s", getattr(hook_args.exc_type, "__name__", "unknown"))
     threading.excepthook = thread_crashed
     try:
+        # A Mac's LaunchAgent starts this module itself; on Windows `dictate run` looks first.
+        if sys.platform == "darwin" and not _st().dictation_switched_on():
+            log.info("dictation: switched_off, exiting")
+            return 0
         keys = platform_keys()
         if keys is None:
             print("dictation: not supported here (Windows and Mac only)", file=sys.stderr)

@@ -662,16 +662,51 @@ def test_main_picks_the_keys_module_of_the_platform():
     assert dictation.platform_keys("linux") is None
 
 
-def test_main_on_a_mac_loads_dictation_macos(monkeypatch):
+def _mac_setting(monkeypatch, home, text):
+    """A pretend Mac's home whose voicemode.env holds `text` (None: no file)."""
+    (home / ".voicemode").mkdir(parents=True)
+    if text is not None:
+        (home / ".voicemode" / "voicemode.env").write_text(text)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(dictation.sys, "platform", "darwin")
+
+
+def test_main_on_a_mac_loads_dictation_macos(monkeypatch, tmp_path):
     """Task 9: the Mac keys module (Task 10) is faked; main must import it and hand it to run."""
+    _mac_setting(monkeypatch, tmp_path / "home", "VOICEMODE_DICTATE=on\n")
     fake = types.ModuleType("dictation_macos")
     monkeypatch.setitem(sys.modules, "dictation_macos", fake)
-    monkeypatch.setattr(dictation.sys, "platform", "darwin")
     monkeypatch.setattr(dictation, "install_stop_handlers", lambda stop: None)
     given = []
     monkeypatch.setattr(dictation, "run", lambda keys, **kw: given.append(keys) or 0)
     assert dictation.main([]) == 0
     assert given == [fake]
+
+
+@posix
+@pytest.mark.parametrize("text", [None, "", "VOICEMODE_DICTATE=off\n", "VOICEMODE_DICTATE=\n"])
+def test_main_on_a_mac_starts_nothing_while_dictation_is_off(monkeypatch, tmp_path, text):
+    """Task 12 ruling: the LaunchAgent starts main() whatever the setting says, so main() looks, as
+    `dictate run` does on Windows: voicemode.env only, exit 0, no shortcut, no endpoint, one code."""
+    home = tmp_path / "home"
+    _mac_setting(monkeypatch, home, text)
+    monkeypatch.setenv("VOICEMODE_DICTATE", "on")               # the environment does not count
+    monkeypatch.setattr(dictation, "platform_keys", lambda platform=None: pytest.fail("keys loaded"))
+    monkeypatch.setattr(dictation, "run", lambda *a, **k: pytest.fail("the helper ran"))
+    log_file = tmp_path / "dictation.log"
+    assert dictation.main(["--log", str(log_file)]) == 0
+    lines = log_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and "dictation: switched_off" in lines[0]
+    assert not (home / ".voicemode" / "dictation.sock").exists()
+
+
+def test_main_on_windows_leaves_the_setting_to_dictate_run(monkeypatch, tmp_path):
+    """Windows looks in `dictate run`, before the helper starts: main() itself is as before."""
+    _mac_setting(monkeypatch, tmp_path / "home", "VOICEMODE_DICTATE=off\n")
+    _MainWorld(monkeypatch)
+    ran = []
+    monkeypatch.setattr(dictation, "run", lambda *a, **k: ran.append(1) or 0)
+    assert dictation.main([]) == 0 and ran == [1]
 
 
 class _MainWorld:
