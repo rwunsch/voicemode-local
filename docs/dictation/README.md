@@ -4,14 +4,13 @@
 > where the cursor is, in any app. For Windows and Mac. **Nothing has run on a Mac yet.** It runs on
 > its own from sign-in, with or without voice. Speech recognition is local. Off by default:
 > `voicemode_native.py dictate on`, on a Mac `voicemode-switch dictate on`. Nothing is stored.
-> **On a Mac, after a restart, dictation has no speech recognition** until voice mode or
-> `voicemode-switch ensure` has run.
+> When no local speech server runs, for example after a restart, dictation starts its own.
 
 | Field        | Value |
 |--------------|-------|
 | Status       | In Progress: built and tested by the Linux suites. On the owner's Windows laptop the helper was started on 2026-12-15 and the typing was checked (see "Paste, not typing"); the full check there and the Windows test runner are open. Nothing has run on a Mac. Real checks pending (Mac: [mac-check.md](mac-check.md)) |
 | Created      | 2026-12-15 |
-| Last Updated | 2026-12-29 (fixes of the final review) |
+| Last Updated | 2026-12-29 (the Mac starts its own speech server) |
 | Project      | voicemode-local, branch merge/dictation-v1.4.4 (not in any release) |
 
 Design: `docs/superpowers/specs/2026-12-03-dictation-design.md`, then
@@ -26,8 +25,8 @@ Voice chat only talks to the assistant. Dictation puts speech into any text fiel
 a document, the FELIX prompt. It should work whenever you are signed in, also with no voice chat
 open. On Robert's laptop voice runs in WSL and dictation runs natively on Windows, side by side.
 
-Unless a part says otherwise, this page describes both systems. "Start at sign-in", "Voice home" and
-"Native fallback" are about Windows; the Mac's differences are under "On a Mac".
+Unless a part says otherwise, this page describes both systems. "Start at sign-in (Windows)" and "Voice home"
+are about Windows; the Mac's differences are under "On a Mac".
 
 ## What Was Done
 
@@ -82,6 +81,7 @@ and exits at once.
   "listening" heartbeat file while it records.
 - `scripts/windows/voicemode_native.py`: `dictate on|off|status` and `dictate run`.
 - `voicemode-switch`: `dictate on|off|status` on a Mac.
+- `scripts/dictate_stt.py`: the Mac helper's own speech server, when none answers.
 
 ### Start at sign-in (Windows)
 
@@ -172,14 +172,15 @@ voicemode-switch dictate off
   `install-mac.sh`.
 - `dictate on` says "started" only when the helper answers. If its process ends at once or does not
   answer within several seconds, it warns and prints the command to run by hand, which shows the error.
-- **Speech after a restart.** Nothing starts the Mac's speech server at sign-in. After a restart
-  dictation says "Speech recognition did not answer" until voice mode or `voicemode-switch ensure`
-  has run. `dictate on` says so when no speech server answers.
+- **Speech after a restart.** Nothing starts voice mode's speech server at sign-in. The first press
+  starts dictation's own (see "Native fallback"). `dictate on` says so when no speech server answers.
+  If dictation cannot start one, it says what is missing.
 - After an update `install-mac.sh` prints the two restart commands when the helper is loaded.
 - `dictate off` writes `off`, removes the sign-in entry and stops the helper. It waits until the
   helper has ended, 25 s or a little more at most.
 - `dictate status` prints the same lines as on Windows. With no speech server it says
-  `none answers (start it with: voicemode-switch ensure)`.
+  `none answers (dictation starts its own at the first press)`, also while its own runs, or
+  `none answers, and dictation cannot start one: <what is missing>`.
 - **Restart it** after changing a setting: `dictate off`, then `dictate on`. A second `dictate on`
   alone does not restart it. It says "already running" and shows these two commands.
 - Setting `VOICEMODE_DICTATE=off` by hand: the helper ends at once at the next sign-in. A running
@@ -238,7 +239,8 @@ most 8 s, and wraps in the box.
 so the control channel is not needed. The voice server must be of this version too: reconnect it after
 the update. Pause and mute block dictation as well.
 
-**Speech.** A Mac has no native fallback: `voicemode-switch ensure` starts whisper.cpp on port 2022.
+**Speech.** The server voice mode or `voicemode-switch ensure` started on port 2022, else dictation's
+own (see "Native fallback").
 
 ### Voice home (voice in WSL, dictation on Windows)
 
@@ -292,9 +294,9 @@ or any remote server. Remote entries are dropped from every list.
    probes again.
 4. None answers: the native one (below).
 
-### Native fallback (Windows)
+### Native fallback
 
-When no loopback server answers, the helper starts the install's own whisper.cpp, for speech
+**On Windows.** When no loopback server answers, the helper starts the install's own whisper.cpp, for speech
 recognition only. It runs `voicemode_native.py serve --stt-only` as a child; that child holds a
 lease for STT alone, so no Kokoro, no Piper, no barge trigger and no push-to-talk listener start
 for it. If that server dies, the request fails, the old child is released, and the next press
@@ -302,6 +304,25 @@ starts it again. Recording starts at once; the start runs on its own thread. A r
 for the server; the final words wait within the 60 s limit. After 10 minutes with no dictation
 the lease is released and the server stops. The next press starts it again. A lease of a voice
 chat on the same install is never released by dictation.
+
+**On a Mac.** The same rules: started at the first press that finds no server, recording does not
+wait, released after 10 minutes with no dictation and when the helper ends. Not run on a Mac yet.
+- The child is `scripts/dictate_stt.py`. It starts what `voicemode-switch ensure` would, from
+  `~/.voicemode-local/config`: faster-whisper with `STT_ENGINE=faster-whisper`, else whisper.cpp with
+  `WHISPER_CPP_MODEL`. Never Docker, no speech output, and nothing is downloaded: a faster-whisper
+  model that is not on the Mac yet is a failed start.
+- It listens on `127.0.0.1`, on the first free port of 22022 to 22041, whatever `FASTER_WHISPER_HOST`
+  says. Port 2022 stays free for voice mode. When voice mode's server comes up later, dictation uses
+  that one within 30 s, and its own stops after 10 minutes without use. Until then two models are in
+  memory.
+- The sign-in entry holds the command, as `VOICEMODE_DICTATE_STT_COMMAND` under
+  `EnvironmentVariables`. It names two files, no setting and no words. A helper started by hand does
+  not have it.
+- At sign-in the Mac's PATH has no Homebrew, so the script also looks in `/opt/homebrew/bin` and
+  `/usr/local/bin` for `whisper-server`. Another place is not found; `dictate on` then says so.
+- The log has `native_stt: stt_starting` and `native_stt_ready` when it starts, and
+  `native_stt_idle_release` and `native_stt: stt_released` when it is let go. The server's own output
+  is dropped.
 
 A failed start says "No local speech recognition", and the next press tries again. A start still
 running after 20 s says "Speech recognition did not answer"; the next press finds it ready.
@@ -364,7 +385,7 @@ counts only in `voicemode.env`.
 | `VOICEMODE_LAUNCH_AGENTS_DIR` | `~/Library/LaunchAgents` | Mac, environment only: another folder for the sign-in entry (tests) |
 
 `VOICEMODE_DICTATE_STT_COMMAND` (the native fallback's command) is set by `dictate run` in the
-helper's environment. It is read from the environment only, never from a file, because a file
+helper's environment, on a Mac by the sign-in entry. It is read from the environment only, never from a file, because a file
 must not name a program to run.
 
 **Shortcut text.** Modifiers `ctrl`, `alt`, `shift`, `cmd` (also written `win`, `super` or
@@ -418,8 +439,8 @@ Nothing. No audio and no words go to disk, to logs or to command lines.
   by their type name only. Nothing of the clipboard's contents is logged. When the helper ends,
   `dictate run` adds one line with its exit code; an error that escapes the helper is logged by
   its type name ("dictation: crashed <type>") and the helper exits 1. The box logs "dictation box: shown" or "hidden", never words.
-- The command lines (`dictate run`, the helper, `serve --stt-only`) hold no setting values and no
-  words.
+- The command lines (`dictate run`, the helper, `serve --stt-only`, `dictate_stt.py`) hold no setting
+  values and no words. The speech server's own names its port and model.
 - The WSL heartbeat file holds only `until`.
 
 Checked by reading the code and by tests that look for dictated words in logs and files
@@ -475,6 +496,9 @@ voice host's arguments) wrote none of the recognised words to its output in one 
 - **Custom `VOICEMODE_BASE_DIR` in WSL** is not covered: `VOICEMODE_DICTATE_VOICE_HOME` must be
   the WSL voice's base folder, and `dictate on` only finds `~/.voicemode`. Set the value by hand
   otherwise.
+- **A Mac's speech server on port 2022 may use a temporary file.** `ensure` starts whisper.cpp with
+  `--convert`. From memory of its source, not checked: it then writes each request's audio to a
+  temporary file and removes it afterwards. Dictation's own server runs without `--convert`.
 - **The native fallback's start time** is not measured. Budget: speaking time plus 20 s. On a
   CPU build the first press after a long pause may say "Speech recognition did not answer".
 - **An older voice host** (started before this change) ignores the "STT only" lease and starts
@@ -522,6 +546,9 @@ the earlier branch state (the 2026-12-03 plan, helper started by the voice host)
   warns instead of saying "started". Old behaviour: none.
 
 **Dictation on a Mac (2026-12-29):**
+- behaviour change: when no local speech server answers, dictation on a Mac starts its own and stops it
+  after 10 minutes without dictation. Before: "Speech recognition did not answer". Old behaviour: none.
+  A sign-in entry written before this gets the command at the next `dictate on`.
 - behaviour change: dictation also runs on a Mac, off by default, with Ctrl+Shift+Space;
   `voicemode-switch dictate on` writes a LaunchAgent and starts the helper. Old behaviour via
   `voicemode-switch dictate off`.

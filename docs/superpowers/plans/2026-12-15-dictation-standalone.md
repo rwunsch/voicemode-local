@@ -195,6 +195,8 @@
 
 **Interfaces — Produces:** `~/Library/LaunchAgents/com.voicemode-local.dictation.plist` (`ProgramArguments`: the venv Python, `-m voice_mode.dictation --log ~/.voicemode/logs/dictation.log`; `RunAtLoad` true; `KeepAlive` false); `launchctl bootstrap gui/<uid>` on on, `bootout` on off. Status as on Windows. The LaunchAgents folder can be replaced in tests.
 
+**Changed 2026-12-29 (owner):** the plist also has `EnvironmentVariables` with exactly one name, `VOICEMODE_DICTATE_STT_COMMAND`: the helper starts its own speech server (`scripts/dictate_stt.py`) when none answers.
+
 - [ ] Failing tests: the plist's exact keys; no setting values in `ProgramArguments`; on twice keeps one agent; off removes the file and calls bootout; `launchctl` is a fake on Linux.
 - [ ] Fail, implement, pass, commit.
 

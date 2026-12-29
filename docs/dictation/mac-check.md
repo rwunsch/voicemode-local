@@ -377,16 +377,63 @@ In Claude Code reconnect voicemode with `/mcp`, and start a voice conversation. 
 listening", nothing is written. While it **speaks**, dictate. Expected: dictation works. End the
 conversation.
 
-38. No speech server. This helper is told to use a port where nothing answers.
+38. Dictation's own speech server. The helper is told to use a port where nothing answers, so it must
+start its own. Make a command that shows it:
 
 ```bash
+own() { pgrep -fl dictate_stt.py; lsof -nP -iTCP:22022-22041 -sTCP:LISTEN; grep native_stt "$L" | tail -4; }
 again VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
 "$R/voicemode-switch" dictate status
+own
 ```
 
-Expected: `again` says "No speech server answers now" and what that means after a restart. Status says
-`speech server: none answers (start it with: voicemode-switch ensure)`. Dictate. Expected:
-"Speech recognition did not answer". Then run `again ""`.
+Expected: `again` says "No speech server answers now. Dictation starts its own at the first press" and
+names whisper.cpp with its path. Status says
+`speech server: none answers (dictation starts its own at the first press)`. `own` shows no process
+and no port.
+
+a. Dictate a sentence of about 5 seconds, then run `own`. Expected: the box says "Listening" at once,
+and the words are written. `own` shows `dictate_stt.py`, a `whisper-server` on `127.0.0.1:22022` (not
+`*:22022`), and the log lines `stt_starting` and `native_stt_ready`. Write down the two times: the
+difference is the start. If the box says "Speech recognition did not answer", dictate again.
+
+b. Voice mode's server starts beside it:
+
+```bash
+"$R/voicemode-switch" stop
+"$R/voicemode-switch" ensure
+sleep 10; lsof -nP -iTCP:2022 -sTCP:LISTEN; own
+```
+
+Expected: one `whisper-server` on port 2022 and still one on 22022.
+
+c. Released. Do not dictate for 11 minutes, then run `own`. Expected: no process, no port, and the log
+ends with `native_stt_idle_release` and `native_stt: stt_released`. Dictate once more. Expected: it
+starts again and the words are written.
+
+d. Released with the helper:
+
+```bash
+"$R/voicemode-switch" dictate off; own
+```
+
+Expected: no process and no port.
+
+e. No model. This changes the config for a moment and puts it back.
+
+```bash
+C="$HOME/.voicemode-local/config"; cp -p "$C" "$D/config"
+printf 'STT_ENGINE=docker\nWHISPER_CPP_MODEL=/nonexistent.bin\n' >> "$C"
+again VOICEMODE_DICTATE_STT_URLS=http://127.0.0.1:9/v1
+```
+
+Expected: `again` says "dictation cannot start one" and names the missing model. Dictate. Expected:
+"No local speech recognition". Then:
+
+```bash
+cp -p "$D/config" "$C"
+again ""
+```
 
 ## H. Stopping, starting, signing in
 
@@ -441,19 +488,23 @@ Expected: `dictation: switched_off, exiting`, and status says `off` and `helper:
 43. **Restart the Mac** (not only sign out) and sign in. Do not open Terminal or Claude Code first.
 Dictate into TextEdit.
 
-Expected: the box comes up, with no new permission question, and then says "Speech recognition did not
-answer": after a restart nothing has started the speech server yet. That is known. If the words are
-written, write that down.
+Expected: the box comes up, with no new permission question, and the words are written: dictation has
+started its own speech server. The first time after a restart it may be slow. If the box says "Speech
+recognition did not answer", dictate again and write down how often it took. "No local speech
+recognition" is a fault.
 
-Then open Terminal, run step 1 and the `again` part of step 4, and:
+Then open Terminal, run step 1, the `again` part of step 4 and the `own() {...}` line of step 38, and:
 
 ```bash
 "$R/voicemode-switch" dictate status
-"$R/voicemode-switch" ensure
+own
 ```
 
-Expected: the helper is running and `speech server: none answers`. After `ensure`, dictate. Expected: it
-works.
+Expected: the helper is running. If voice mode has not started, status says `none answers (dictation
+starts its own at the first press)`, and `own` shows `dictate_stt.py`, port 22022, and `stt_starting` and
+`native_stt_ready` with times after the restart. Do not dictate for 11 minutes, then run `own` again.
+Expected: no process, no port, and `native_stt: stt_released` in the log. Then run
+`"$R/voicemode-switch" ensure` for the next steps.
 
 44. Login Items. In System Settings > General > Login Items, find the background entry and write down
 its name. Switch it off. Then:
@@ -490,8 +541,8 @@ unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND
 ```
 
 Expected: the box is gone at the first time shown. The second time is about 10 seconds later. Between
-them there is no box left on the screen. `"$D/slow.log"` has `native_stt_ready`. This speech server
-exists only on Windows; the step checks the box, not the Mac's speech.
+them there is no box left on the screen. `"$D/slow.log"` has `native_stt_ready`. This checks the
+box, not the Mac's speech.
 
 b. Without the PyObjC parts. It ends after 30 seconds. Dictate into TextEdit meanwhile.
 

@@ -148,8 +148,11 @@ in 10 minutes). Not released; full checks on real Windows are still open. See `d
 
 **Mac** (2026-12-29, never run on a Mac): `voicemode-switch dictate on|off|status` (LaunchAgent),
 default Ctrl+Shift+Space, needs Microphone and Accessibility. It uses the speech server voice mode
-started; after a restart there is none until voice mode or `voicemode-switch ensure` has run. Check
-list: `docs/dictation/mac-check.md`.
+started; when none answers (after a restart) the first press starts its own: `scripts/dictate_stt.py`,
+the engine `ensure` would start (whisper.cpp or faster-whisper), speech recognition only, loopback
+port 22022-22041, never 2022, stopped after 10 min idle and when the helper ends. Its command is
+`VOICEMODE_DICTATE_STT_COMMAND` in the LaunchAgent's `EnvironmentVariables`, never in a settings
+file. Check list: `docs/dictation/mac-check.md`.
 
 ## Never End a Voice Conversation on Your Own Initiative
 
