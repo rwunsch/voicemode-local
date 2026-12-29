@@ -232,7 +232,7 @@ counts only in `voicemode.env`.
 | Setting | Default | What it does |
 |---|---|---|
 | `VOICEMODE_DICTATE` | `off` | Written by `dictate on|off`. `dictate run` (the sign-in entry) starts nothing unless it is `on` (`true` counts as `on`). Read from `voicemode.env` only; the environment is ignored |
-| `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space` | The dictation shortcut |
+| `VOICEMODE_DICTATE_KEY` | `ctrl+alt+space`, on a Mac `ctrl+shift+space` | The dictation shortcut |
 | `VOICEMODE_DICTATE_INSERT` | `paste` | `paste`: through the clipboard, put back after (see above). `type`: typed, 40 ms per character. Anything else is `paste`, and `dictate status` says why |
 | `VOICEMODE_DICTATE_VOICE_HOME` | unset | The voice's base folder (the one holding `pill\`), for example `\\wsl.localhost\<distro>\home\<you>\.voicemode`. Filled once by `dictate on`. Unset: the local voice state only |
 | `VOICEMODE_DICTATE_STT_URLS` | unset | Speech servers for dictation only, comma separated, loopback only. Set: replaces the `VOICEMODE_STT_BASE_URLS` lists |

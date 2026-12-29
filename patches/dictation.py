@@ -8,7 +8,9 @@ same class serves Windows now and the Mac later, and the tests drive it with fak
 - ``recognise(audio) -> str``: the local speech server, or None when there is none.
 - ``keyboard.held() -> bool`` (any modifier down) and ``keyboard.type(text)`` (writes the text:
   pastes or types; may return a dict of facts for the log, no words), optionally
-  ``keyboard.cancel()`` (called at close: a paced typing stops at its next character).
+  ``keyboard.cancel()`` (called at close: a paced typing stops at its next character) and
+  ``keyboard.blocked() -> str`` (why nothing can be written, as a message, or ""; asked at the
+  press and again before writing: on a Mac the missing Accessibility permission).
 - ``voice_state() -> "free" | "listening" | "muted"``.
 - ``show()``: called at each press, before anything else. Its errors are logged by name only.
 - ``clock()``: monotonic seconds; ``sleep(s)``: the wait between polls.
@@ -24,8 +26,8 @@ log in <root>\\run\\dictation.log), never the voice host, and it takes no lease 
 ``main()`` loads the platform's keys module (PLATFORM_KEYS: Windows and Mac) and, with
 --log, writes the helper's log lines (no words) to that file. ``run()`` serves the status at
 <base>/dictation.sock (``Endpoint``; read it with dictation_client.status), registers
-VOICEMODE_DICTATE_KEY (default ctrl+alt+space; an invalid one falls back to the default and
-says why in the status message), writes by VOICEMODE_DICTATE_INSERT (paste, the default, or
+VOICEMODE_DICTATE_KEY (default ctrl+alt+space, on a Mac ctrl+shift+space; an invalid one falls
+back to the default and says why in the status message), writes by VOICEMODE_DICTATE_INSERT (paste, the default, or
 type; ruling R-PASTE, Task 8b; an invalid one is paste and says why the same way) and runs the
 shortcut loop until stopped. A shortcut Windows refuses leaves the helper up with status "problem", so the
 Pill can say why; so does a shortcut that is also the push-to-talk key (VOICEMODE_PTT_KEY,
@@ -258,6 +260,14 @@ class Dictation:
         facts["result"] = code
         self._finish(turn, "problem", message=message)
 
+    def _write_blocked(self, turn, facts) -> bool:
+        """True, with the turn ended as a problem, when the keyboard says it cannot write."""
+        blocked = getattr(self._keyboard, "blocked", None)
+        message = blocked() if blocked is not None else ""
+        if message:
+            self._problem(turn, facts, "not_allowed", message)
+        return bool(message)
+
     def _closed_end(self, turn, facts) -> None:
         """Shutting down: never type, no problem message."""
         facts["result"] = "closed"
@@ -281,6 +291,8 @@ class Dictation:
             return self._problem(turn, facts, "voice_listening", VOICE_LISTENING)
         if voice == "muted":
             return self._problem(turn, facts, "mic_paused", MIC_PAUSED)
+        if self._write_blocked(turn, facts):   # said before anything is spoken in vain
+            return None
         prepare = getattr(self._recognise, "prepare", None)
         if prepare is not None:   # returns at once: the speech server is looked for on its own thread
             try:
@@ -360,6 +372,8 @@ class Dictation:
             self._sleep(POLL_S)
         if self._closed.is_set():  # shutdown landed after recognition: never type
             return self._closed_end(turn, facts)
+        if self._write_blocked(turn, facts):
+            return None
         try:
             outcome = self._keyboard.type(out)
         except Exception as exc:
@@ -973,6 +987,7 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
 # -- the helper's parts (Task 5) ------------------------------------------------------------
 
 DEFAULT_KEY = "ctrl+alt+space"
+MAC_DEFAULT_KEY = "ctrl+shift+space"   # Ctrl+Option+Space is the Mac's push-to-talk key
 KEY_SETTING = "VOICEMODE_DICTATE_KEY"
 TALK_KEY_SETTING = "VOICEMODE_PTT_KEY"
 TALK_MAC_SETTING = "VOICEMODE_PTT_MACOS_MODIFIERS"
@@ -1006,9 +1021,14 @@ def choose_insert(text):
 
 
 def choose_key(text):
-    """(Hotkey, problem). An unset or empty setting is the default with no problem; an invalid
-    one is the default, and problem names the reason and the default (ruling R3)."""
-    return choose(text, DEFAULT_KEY)
+    """(Hotkey, problem). An unset or empty setting is this platform's default with no problem; an
+    invalid one is the default, and problem names the reason and the default (ruling R3)."""
+    return choose(text, MAC_DEFAULT_KEY if sys.platform == "darwin" else DEFAULT_KEY)
+
+
+def _keys_text(hk) -> str:
+    """The shortcut as this platform names its keys: Ctrl+Alt+Space, on a Mac Ctrl+Option+Space."""
+    return "+".join(shown(hk, mac=sys.platform == "darwin"))
 
 
 def same_as_talk(hk, setting=None, homes=None, missed=None) -> str:
@@ -1038,7 +1058,7 @@ def same_as_talk(hk, setting=None, homes=None, missed=None) -> str:
             talks.append(talk_key(word, None, mac=mac)[0])
     for talk in talks:
         if talk == hk:
-            return (f"Dictation and push-to-talk both use {'+'.join(shown(talk))}: "
+            return (f"Dictation and push-to-talk both use {_keys_text(talk)}: "
                     f"set {KEY_SETTING} to other keys")
     return ""
 
@@ -1314,7 +1334,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         log.info("dictation: already_running, exiting")
         return 0
     hk, key_problem = choose_key(st.setting(KEY_SETTING, None))
-    label = "+".join(shown(hk))
+    label = _keys_text(hk)
     if key_problem:
         log.warning("dictation: key_invalid, using %s", label)
     insert, insert_problem = choose_insert(st.setting(INSERT_SETTING, None))

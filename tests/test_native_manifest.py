@@ -38,6 +38,8 @@ FELIX_OURS = ["patch_no_ffmpeg_gate.py", "patch_no_ffmpeg_warning.py"]
 NATIVE_OURS = ["patch_native_client_folder.py"]
 # Modules copied on native Windows only ("to" names): nothing else may differ between the lists.
 NATIVE_ONLY_COPIES = ["dictation_windows.py", "dictation_box_windows.py"]
+# Modules in the default list only: the Mac installs from it, native Windows never needs them.
+DEFAULT_ONLY_COPIES = ["dictation_macos.py"]
 SOURCES = {
     "control_channel.py": "control_channel.py", "control_socket.py": "control_socket.py",
     "core.py": "core.py", "simple_failover.py": "simple_failover.py", "streaming.py": "streaming.py",
@@ -199,12 +201,17 @@ WINDOWS_DICTATION_LINES = [
     # Dictation standalone (2026-12-15, Task 5): the helper's own word box, right after it.
     b'    {"copy": "dictation_box_windows.py", "to": "dictation_box_windows.py", "why": "the dictation helper\'s own word box on Windows: a plain Win32 window drawn with GDI, never activated, click-through, bottom centre of the active monitor; shows Listening, Writing or the problem, the words never leave the process; native Windows only"},\n',
 ]
+# Dictation standalone (2026-12-29, Task 10): Mac keys and writing, default list only, right after
+# dictation_voice_home.py.
+MAC_DICTATION_LINES = [
+    b'''    {"copy": "dictation_macos.py", "to": "dictation_macos.py", "why": "dictation on a Mac: the shortcut through Carbon RegisterEventHotKey (no event tap), pasting with Cmd+V or typing through CGEventPost, the Accessibility check; imports nothing of the Mac until used"},\n''',
+]
 ORB_EDITS = [(b'    "streaming.py",\n    "audio_player.py",\n', b'    "streaming.py",\n')]
 INTENDED = {
     # patches in the order the manifests apply them
-    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + ROUTE_LINES,
+    "manifest.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + MAC_DICTATION_LINES + ROUTE_LINES,
                       "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES + ROUTE_PATCHES,
-                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py"], "edits": ORB_EDITS},
+                      "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py", "dictation_macos.py"], "edits": ORB_EDITS},
     "manifest.windows.json": {"step_lines": ORB_STEP_LINES + PER_CHAT_LINES + ECHO_LINES + BEAT_LINES + HEARD_LINES + ENV_ENCODING_LINES + SILENCE_LINES + HOTKEYS_LINES + WINDOWS_DICTATION_LINES + ROUTE_LINES,
                               "patches": ENV_ENCODING_PATCHES + SILENCE_PATCHES + HEARD_PATCHES + ORB_PATCHES + PER_CHAT_PATCHES + ECHO_PATCHES + BEAT_PATCHES + ROUTE_PATCHES,
                               "copies": ORB_COPIES + ["hotkeys.py", "dictation_core.py", "dictation.py", "dictation_client.py", "dictation_voice_home.py", "dictation_windows.py", "dictation_box_windows.py"], "edits": ORB_EDITS},
@@ -260,7 +267,8 @@ def test_native_list_is_the_default_plus_felix_three_in_felixs_place():
     only = [s for s in native if s.get("copy") in NATIVE_ONLY_COPIES]
     assert [s["to"] for s in only] == NATIVE_ONLY_COPIES
     assert [s for s in native if s not in added and s not in ours and s not in only] == \
-        [s for s in default if s.get("patch") != "patch_env_provider_keys.py"]
+        [s for s in default if s.get("patch") != "patch_env_provider_keys.py"
+         and s.get("copy") not in DEFAULT_ONLY_COPIES]
     # FELIX's order: listen_overrun, simple_failover, then its three (turns_playback_stop
     # stood between the first two until it was retired for 9.2.0).
     names = [s.get("patch") or s.get("copy") for s in native]
@@ -296,8 +304,8 @@ def test_native_output_differs_from_default_only_by_felixs_patches_and_the_clien
     _apply(PATCHES / "apply.py", default)
     _apply(PATCHES / "apply.py", native, "--native-windows")
     d, n = _files(default), _files(native)
-    assert set(n) == set(d) | set(NATIVE_ONLY_COPIES)
-    assert {rel for rel in d if d[rel] != n[rel]} == {"tools/converse.py", "server.py",
+    assert set(n) == set(d) - set(DEFAULT_ONLY_COPIES) | set(NATIVE_ONLY_COPIES)
+    assert {rel for rel in set(d) & set(n) if d[rel] != n[rel]} == {"tools/converse.py", "server.py",
                                                      "config.py", "tools/configuration_management.py"}
     assert "VML: ENV PROVIDER KEYS" in d["config.py"].decode("utf-8")
     assert "VML: ENV PROVIDER KEYS" not in n["config.py"].decode("utf-8")

@@ -163,6 +163,8 @@ INTENDED_COPIES_SINCE_BASELINE: list = [
     "dictation_client.py",
     # dictation standalone (2026-12-15): voice state from another voice home, read only
     "dictation_voice_home.py",
+    # dictation standalone (2026-12-29): the Mac's keys and writing
+    "dictation_macos.py",
 ]
 
 
