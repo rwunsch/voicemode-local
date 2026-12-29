@@ -33,6 +33,8 @@ For a Mac where voicemode-local is in use. Clone the project into another folder
   `~/.voicemode-local/config` or `~/.local/bin`, and starts no service. It does not need `claude`.
 - The copy has a Python of its own (`.python/`), because macOS permissions go by the program's path.
 - If dictation finds no speech model, it downloads one into the folder and prints the config lines.
+- It marks the folder (`.separate-copy`) before the first change. In a marked folder `install-mac.sh` runs only
+  with `--separate`.
 - It refuses the folder in use, and `--pill`, `--barge`, `--german` and `--mode`.
 - It gets no voice models: the copy is for dictation, not for a voice conversation.
 - Homebrew and uv's download cache are shared. The switch of the copy still writes the shared settings:

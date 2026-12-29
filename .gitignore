@@ -8,6 +8,7 @@ skills/
 voicetest_*.log
 .worktrees/
 .superpowers/
+.separate-copy
 
 # Local-only notes and correspondence; never committed (the repo is public)
 docs-local/

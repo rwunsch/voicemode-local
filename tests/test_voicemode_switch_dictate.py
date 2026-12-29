@@ -305,6 +305,17 @@ def test_on_says_when_no_speech_server_answers_and_none_can_be_started(mac):
         assert OWN_SPEECH not in out
 
 
+def test_a_separate_copy_names_the_installer_with_separate(mac):
+    """Without the option the installer would take over the live setup."""
+    command = f"{mac.repo}/install-mac.sh"
+    assert command in ok(mac.run("on")) and "--separate" not in ok(mac.run("on"))
+    (mac.repo / ".separate-copy").touch()
+    assert f"{command} --separate" in ok(mac.run("on"))
+    mac.python.unlink()
+    done = mac.run("on")
+    assert done.returncode == 1 and f"{command} --separate" in done.stdout + done.stderr
+
+
 def test_the_speech_check_uses_the_path_launchd_gives(mac):
     """whisper-server only on the Terminal's PATH is not there for the helper."""
     model = mac.home / "m.bin"

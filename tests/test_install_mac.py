@@ -1018,3 +1018,26 @@ def test_a_failed_separate_run_says_to_repeat_it_with_separate(tmp_path):
 
 def test_help_lists_separate(tmp_path):
     assert "--separate" in _box(tmp_path).run("--help").stdout
+
+
+def test_a_separate_copy_is_marked_before_homebrew_and_refuses_a_plain_run(tmp_path):
+    # Fails if a copy whose first run broke off, or a later run without the option, can take over
+    # the live setup.
+    b = _box(tmp_path)
+    assert b.run("--separate", "--yes", fail="brew-install").returncode != 0
+    assert (b.repo / ".separate-copy").is_file()
+    calls = b.calls()
+    for args in (("--yes",), (), ("--yes", "--pill")):
+        done = b.run(*args)
+        assert done.returncode == 1 and "--separate" in done.stderr, args
+        assert b.calls() == calls and list(b.home.iterdir()) == []
+    assert b.run("--help").returncode == 0
+    assert b.run("--separate", "--yes").returncode == 0
+
+
+def test_only_separate_marks_the_folder(tmp_path):
+    # Fails if a normal install, or a refused --separate in the folder in use, blocks the next run.
+    b = _box(tmp_path)
+    assert b.run("--yes").returncode == 0
+    assert b.run("--separate", "--yes").returncode == 1
+    assert not (b.repo / ".separate-copy").exists() and b.run("--yes").returncode == 0

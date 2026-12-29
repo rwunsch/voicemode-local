@@ -101,6 +101,15 @@ case "$MODE" in
     *) echo "Unknown mode: $MODE (local, localonly, piper, hybrid, openai)" >&2; usage >&2; exit 2 ;;
 esac
 
+# A folder --separate has prepared stays a copy for checks: a plain run here would take over the
+# Mac's live setup (MCP server, settings, services).
+SEPARATE_MARK="$SCRIPT_DIR/.separate-copy"
+if [ "$SEPARATE" = "0" ] && [ -e "$SEPARATE_MARK" ]; then
+    fail "This folder is a separate copy for a check. Run it with: $SCRIPT_DIR/install-mac.sh --separate"
+    echo "  For an installation to use, clone the project into another folder. Nothing has been changed." >&2
+    exit 1
+fi
+
 RERUN="./install-mac.sh"
 if [ "$SEPARATE" = "1" ]; then
     # Each of these changes the settings or the services every copy on this Mac shares.
@@ -192,6 +201,8 @@ if [ "$SEPARATE" = "1" ]; then
         echo "  Nothing has been changed." >&2
         exit 1
     fi
+    echo "Made by install-mac.sh --separate: install-mac.sh runs here only with --separate." > "$SEPARATE_MARK" \
+        || die "Could not write $SEPARATE_MARK"
     ok "Separate copy: only this folder and missing Homebrew packages ($SCRIPT_DIR)"
     export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
     # A Python of its own: macOS permissions go by the program's path, and the installation in

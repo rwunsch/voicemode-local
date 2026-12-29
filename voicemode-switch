@@ -1214,6 +1214,12 @@ dictate_py() {   # $1 = code, the rest = its arguments
     PYTHONPATH="$SCRIPT_DIR/patches${PYTHONPATH:+:$PYTHONPATH}" "$VENV_PY" -c "$_DICTATE_PY_HEAD$code" "$@"
 }
 
+# The installer to name: a copy made with --separate must not be told to take over the live setup.
+dictate_installer() {
+    if [ -e "$SCRIPT_DIR/.separate-copy" ]; then echo "$SCRIPT_DIR/install-mac.sh --separate"
+    else echo "$SCRIPT_DIR/install-mac.sh"; fi
+}
+
 dictate_target() { echo "gui/$(id -u)/$DICTATE_LABEL"; }
 dictate_loaded() { launchctl print "$(dictate_target)" >/dev/null 2>&1; }
 dictate_pid() {   # empty: not loaded, or no process
@@ -1345,7 +1351,7 @@ dictate_speech_note() {
         echo "  and stops it after 10 minutes without dictation."
     else
         warn "$why And dictation cannot start one: ${own:-the check failed}."
-        echo "  Set it up with $SCRIPT_DIR/install-mac.sh. Until then dictation has no speech recognition."
+        echo "  Set it up with: $(dictate_installer). Until then dictation has no speech recognition."
     fi
 }
 
@@ -1382,7 +1388,7 @@ dictate_on() {
 spec = importlib.util.find_spec("voice_mode")
 folders = (spec.submodule_search_locations if spec else None) or []
 sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folders))' 2>/dev/null; then
-        fail "Dictation needs the native setup, with this version's patches. Run: $SCRIPT_DIR/install-mac.sh"
+        fail "Dictation needs the native setup, with this version's patches. Run: $(dictate_installer)"
         return 1
     fi
     dictate_set on || return 1
