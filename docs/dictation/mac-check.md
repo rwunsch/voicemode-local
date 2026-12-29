@@ -102,8 +102,11 @@ each() {
 others() {
   cksum "$HOME/.claude/settings.json" 2>/dev/null
   readlink "$HOME/.local/bin/voicemode-switch"
-  grep -o '"[^"]*voicemode-mcp"' "$HOME/.claude.json" 2>/dev/null
-  true
+  python3 -c 'import json, os, sys
+path = sys.argv[1]
+servers = json.load(open(path)).get("mcpServers", {}) if os.path.exists(path) else {}
+entry = servers.get("voicemode", {})
+print("voicemode MCP:", entry.get("command"), entry.get("args"))' "$HOME/.claude.json" 2>/dev/null || echo "STOP: the voicemode entry in ~/.claude.json could not be read"
 }
 names() {
   find "$V" "$HOME/.voicemode-local" "$HOME/Library/LaunchAgents" "$HOME/.local/bin" -maxdepth 2 2>/dev/null | sort
@@ -139,15 +142,21 @@ Expected: only `looked`. With a line that says `STOP`, stop and send it. Nothing
 2. Back up what is there now. Run this only once.
 
 ```bash
-mkdir -m 700 "$D/before" && each keep
-names > "$D/before/names.txt"
-others > "$D/before/others.txt"
-brew list --versions | sort > "$D/before/brew.txt"
+if mkdir -m 700 "$D/before"; then
+  each keep
+  names > "$D/before/names.txt"
+  others > "$D/before/others.txt"
+  brew list --versions | sort > "$D/before/brew.txt"
+  sw_vers > "$D/macos.txt"
+else
+  echo "STOP: step 2 was done before. The first backup is kept."
+fi
 each same
-sw_vers | tee "$D/macos.txt"
+cat "$D/before/others.txt" "$D/macos.txt"
 ```
 
-Expected: every line of `each same` starts with `as before`. Otherwise stop. The backup of
+Expected: eight lines that start with `as before`, then the `voicemode MCP:` line (its command, no keys) and
+the macOS version, and no `STOP`. Otherwise stop. The backup of
 `voicemode.env` may hold keys: do not send the folder `before` to anybody.
 
 Open System Settings > Privacy & Security. Write down, or photograph, the lists under Accessibility,
@@ -184,9 +193,15 @@ the shared config. Put the path it printed after `M=`. Otherwise skip this step.
 
 ```bash
 M="PUT THE PATH HERE"
-mkdir -p "$HOME/.voicemode-local"
-printf '\nSTT_ENGINE=whisper-cpp\nWHISPER_CPP_MODEL=%s\n' "$M" >> "$C"
+if [ -s "$M" ]; then
+  mkdir -p "$HOME/.voicemode-local"
+  printf '\nSTT_ENGINE=whisper-cpp\nWHISPER_CPP_MODEL=%s\n' "$M" >> "$C"
+else
+  echo "STOP: no file at $M. Nothing was written."
+fi
 ```
+
+Expected: no output. With `STOP`, correct the path and run it again.
 
 5. Check the parts that dictation needs.
 
@@ -737,17 +752,20 @@ the new one again.
 
 ## I. Put everything back
 
-48. Switch dictation off. This removes the sign-in entry and stops the helper.
+48. Switch dictation off. This removes the sign-in entry and stops the helper, also one that step 46 started.
 
 ```bash
 . "$HOME/dictation-check/names.sh"
+unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND
 "$R/voicemode-switch" dictate off
 launchctl print "$A" >/dev/null 2>&1 && echo "STILL LOADED"
-pgrep -fl voice_mode.dictation
-pgrep -fl dictate_stt.py
+pkill -f '[v]oice_mode.dictation'
+sleep 12
+pgrep -fl '[v]oice_mode.dictation'
+pgrep -fl '[d]ictate_stt.py'
 ```
 
-Expected: the last three commands print nothing. If "STILL LOADED" comes, run `launchctl bootout "$A"`.
+Expected: after the lines of `dictate off`, nothing more is printed. If "STILL LOADED" comes, run `launchctl bootout "$A"`.
 If you stopped before step 3 was done, the `voicemode-switch` line says "no such file": that is fine.
 
 49. Put your files back. Files that were not there before are removed.
@@ -769,7 +787,12 @@ brew list --versions | sort | diff "$D/before/brew.txt" -
 ```
 
 Expected: nothing, then there is nothing to do. A name only on a `>` line is new. Remove all new ones with one
-command, `brew uninstall NAME NAME`, but not what you installed yourself meanwhile. A name on a `<`
+command, with their names in place of `NAME`:
+
+`HOMEBREW_NO_AUTOREMOVE=1 brew uninstall NAME`
+
+Keep the first word: without it Homebrew may also remove other packages that it thinks nobody needs. Do not
+remove what you installed yourself meanwhile. A name on a `<`
 and a `>` line was renewed: that cannot be turned back, and it stays.
 
 51. Permissions, in System Settings > Privacy & Security. Compare with your list from step 2.

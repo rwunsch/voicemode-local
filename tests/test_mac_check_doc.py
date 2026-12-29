@@ -29,8 +29,9 @@ def block(having):
     return found
 
 
-SETUP, KEEP = block("look\n"), block("&& each keep")
+SETUP, KEEP = block("look\n"), block("each keep\n")
 OFF, BACK = block("STILL LOADED"), block("each putback")
+MODEL = block("STT_ENGINE=whisper-cpp")
 
 
 # --- what the commands may not do ---------------------------------------------------------
@@ -45,7 +46,7 @@ def test_no_command_changes_claude_or_the_live_services():
     for line in (line for b in BLOCKS for line in b.splitlines()):
         assert not re.search(r"\bclaude\s+(mcp|config)\b|\bcd\s", line), line
         if "/.claude" in line:
-            assert re.match(r"\s*(cksum|grep -o) ", line), line           # read only
+            assert re.match(r'\s*(cksum |print\("voicemode MCP:)', line), line           # read only
         used = re.search(r'voicemode-switch"\s+(\S+)(?:\s+(\w+))?', line)
         if used:
             assert used.group(1) == "dictate" or used.group(1) == "mute" or \
@@ -65,7 +66,7 @@ def test_every_command_parses_and_uses_nothing_a_mac_lacks():
 def mac():
     with tempfile.TemporaryDirectory(prefix="vmc", dir="/tmp") as folder:   # short: the socket path
         m = Mac(Path(folder).resolve())
-        for name in ("brew", "sw_vers", "pgrep", "lsof"):
+        for name in ("brew", "sw_vers", "pgrep", "pkill", "lsof"):   # pkill: never the real one
             m._program(m.bin / name, "#!/bin/bash\n")
         yield m
 
@@ -113,7 +114,7 @@ def test_the_check_puts_every_file_back(mac, live):
 
     (mac.home / "dictation-check-repo").symlink_to(mac.repo)
     during = bash(mac, '. "$HOME/dictation-check/names.sh"\n' + "\n".join([
-        block('printf \'\\nSTT_ENGINE'), 'again VOICEMODE_DICTATE_INSERT=type; cat "$V/voicemode.env"; each same',
+        MODEL.replace("PUT THE PATH HERE", "$R/voicemode-switch"), 'again VOICEMODE_DICTATE_INSERT=type; cat "$V/voicemode.env"; each same',
         'mkdir -p "$V/logs"; echo new >> "$L"; touch "$V/dictation.lock" "$V/dictation.sock"',
         '"$R/voicemode-switch" mute on; "$R/voicemode-switch" mute off', block('{"until"').replace("sleep 1", ":"),
         'printf x > "$V/pill/listening.json"']))
@@ -145,3 +146,60 @@ def test_look_stops_on_a_mac_where_the_check_would_not_be_clean(mac):
     (mac.state / "loaded").write_text("1")
     out = bash(mac, SETUP).stdout
     assert out.count("STOP") == 3 and "VOICEMODE_BASE_DIR" in out and "set up already" in out
+
+
+def test_step_2_twice_keeps_the_first_backup(mac):
+    # Fails if a second run, in the middle of the check, replaces what was there before it.
+    mac.env_file.parent.mkdir()
+    mac.env_file.write_text("MINE=1\n")
+    mac._program(mac.bin / "brew", '#!/bin/bash\ncat "$STUB_STATE/brew"\n')
+    (mac.state / "brew").write_text("ffmpeg 7\n")
+    names = '. "$HOME/dictation-check/names.sh"\n'
+    bash(mac, SETUP)
+    assert "STOP" not in bash(mac, names + KEEP).stdout
+    folder = mac.home / "dictation-check/before"
+    first = {p.name: p.read_bytes() for p in folder.iterdir()}
+    assert {"names.txt", "others.txt", "brew.txt", "voicemode.env"} <= set(first) and first["brew.txt"] == b"ffmpeg 7\n"
+    mac.env_file.write_text("CHANGED=1\n")
+    (mac.home / ".voicemode/new").touch()
+    (mac.home / ".claude.json").write_text('{"mcpServers": {"voicemode": {"command": "/x"}}}')
+    (mac.state / "brew").write_text("whisper-cpp 1\n")
+    assert "STOP" in bash(mac, names + KEEP).stdout
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == first
+
+
+def test_step_4_writes_only_a_model_that_is_there(mac):
+    # Fails if the unfilled placeholder, or a mistyped path, goes into the shared config.
+    bash(mac, SETUP)
+    done = bash(mac, '. "$HOME/dictation-check/names.sh"\n' + MODEL)
+    assert "STOP" in done.stdout and not (mac.home / ".voicemode-local").exists()
+
+
+def test_others_names_the_mcp_command_without_its_env(mac):
+    # Fails if another launcher than voicemode-mcp goes unseen, or a key reaches the output.
+    bash(mac, SETUP)
+    config = mac.home / ".claude.json"
+    seen = []
+    for text in ('{"mcpServers": {"voicemode": {"command": "uvx", "args": ["voice-mode"], "env": {"OPENAI_API_KEY": "sk-1"}}}}',
+                 '{"mcpServers": {"voicemode": {"command": "/a/voicemode-mcp"}}}', '{"mcpServers": {}}', "{broken sk-1"):
+        config.write_text(text)
+        done = bash(mac, '. "$HOME/dictation-check/names.sh"\nothers')
+        assert "sk-1" not in done.stdout + done.stderr
+        seen.append(done.stdout)
+    assert "uvx" in seen[0] and "voice-mode" in seen[0] and "/a/voicemode-mcp" in seen[1]
+    assert len(set(seen)) == 4 and "STOP" in seen[3] and "STOP" not in "".join(seen[:3])
+
+
+def test_brew_removes_only_the_named_packages():
+    # Fails if the advice lets Homebrew's autoremove take packages of the owner with it.
+    lines = [line for line in TEXT.splitlines() if "brew uninstall" in line]
+    assert lines and all("HOMEBREW_NO_AUTOREMOVE=1 brew uninstall NAME" in line for line in lines), lines
+
+
+def test_step_48_ends_helpers_started_by_hand():
+    # Fails if a helper from step 46 outlives the check, or its settings stay in the Terminal. The
+    # brackets keep the pattern from matching a shell that has this very command on its command line.
+    assert "unset VOICEMODE_DICTATE_STT_URLS VOICEMODE_DICTATE_STT_COMMAND\n" in OFF
+    assert "pkill -f '[v]oice_mode.dictation'\n" in OFF
+    assert OFF.index("dictate off") < OFF.index("pkill") < OFF.index("pgrep")
+    assert not re.search(r"p(grep|kill) .*[^\]]voice_mode", OFF)

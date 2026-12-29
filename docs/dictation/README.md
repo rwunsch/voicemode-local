@@ -497,6 +497,10 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   block select or quoted insert), some terminals and remote sessions. Set
   `VOICEMODE_DICTATE_INSERT=type` there (40 ms per character), then `dictate off` and
   `dictate on`.
+- **The chosen speech server is kept for 30 s without asking again.** If another program takes over its
+  port in that time, the next dictation goes to that program. On a Mac this can be voice mode's whisper.cpp in
+  place of faster-whisper, and that one can write the audio into a file (see "On a Mac" above). A failed
+  transcription ends the 30 s.
 - **Clipboard owner.** The helper has no window, so the clipboard is opened with no owner.
   Microsoft's `OpenClipboard` page says `SetClipboardData` then fails; Robert's spike with no owner
   worked (n=1), and a failure is "Not written", not lost text. The Windows clipboard test checks it.
