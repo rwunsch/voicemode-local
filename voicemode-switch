@@ -1302,7 +1302,7 @@ dictate_set() {   # on | off
 }
 
 dictate_on() {
-    local python="$SCRIPT_DIR/.venv/bin/python" wrote err pid already=""
+    local python="$SCRIPT_DIR/.venv/bin/python" wrote err n pid="" already=""
     # Nothing is written without the setup. The module is looked for, not imported.
     if [ ! -x "$python" ] || ! "$python" -c 'import importlib.util, os, sys
 spec = importlib.util.find_spec("voice_mode")
@@ -1318,6 +1318,7 @@ sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folder
     if dictate_loaded; then
         if [ "$wrote" = "same" ] && [ -n "$(dictate_pid)" ]; then
             echo "The dictation helper is already running."
+            echo "To restart it: voicemode-switch dictate off, then voicemode-switch dictate on"
             dictate_permissions
             return 0
         fi
@@ -1326,9 +1327,16 @@ sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folder
     if dictate_answers; then already=1; fi   # started by hand: ours finds it and exits
     err="$(launchctl bootstrap "gui/$(id -u)" "$DICTATE_PLIST" 2>&1)" || {
         fail "The dictation helper did not start (${err:-launchctl bootstrap failed}). The sign-in entry stays."
+        echo "  If the Mac has it switched off, allow it in System Settings > General > Login Items, then run this again."
         return 1
     }
-    pid="$(dictate_pid)"
+    if [ -z "$already" ]; then   # launchd may name the process a moment later: at most about 2 s
+        for n in 1 2 3 4 5 6 7 8 9 10; do
+            pid="$(dictate_pid)"
+            [ -z "$pid" ] || break
+            sleep 0.2
+        done
+    fi
     if [ -n "$already" ]; then echo "The dictation helper is already running."
     elif [ -n "$pid" ]; then echo "The dictation helper started (process $pid)."
     else warn "The dictation helper is not running. See $HOME/.voicemode/logs/dictation.log and: voicemode-switch dictate status"; fi

@@ -668,6 +668,7 @@ def _mac_setting(monkeypatch, home, text):
     if text is not None:
         (home / ".voicemode" / "voicemode.env").write_text(text)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))                # Path.home() on Windows
     monkeypatch.setattr(dictation.sys, "platform", "darwin")
 
 

@@ -11,9 +11,13 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
+
+if os.name == "nt":
+    pytest.skip("voicemode-switch is a bash script: Mac, Linux and WSL only", allow_module_level=True)
 
 REPO = Path(__file__).resolve().parent.parent
 LABEL = "com.voicemode-local.dictation"
@@ -22,6 +26,7 @@ TARGET = f"gui/{os.getuid()}/{LABEL}"
 UNAME = '#!/bin/bash\necho "$STUB_UNAME"\n'
 
 # Loaded = the file $STUB_STATE/loaded, holding the pid (empty: loaded, no process).
+# $STUB_STATE/slow = how many prints of a loaded agent come before launchd names its pid.
 LAUNCHCTL = r'''#!/bin/bash
 echo "$*" >> "$STUB_STATE/calls"
 loaded="$STUB_STATE/loaded"
@@ -29,7 +34,9 @@ case "$1" in
   print)
     [ -e "$loaded" ] || { echo "Could not find service" >&2; exit 113; }
     echo "$2 = {"; echo "	state = running"
-    [ -s "$loaded" ] && echo "	pid = $(cat "$loaded")"
+    slow="$(cat "$STUB_STATE/slow" 2>/dev/null || echo 0)"
+    if [ "$slow" -gt 0 ]; then echo $((slow - 1)) > "$STUB_STATE/slow"
+    elif [ -s "$loaded" ]; then echo "	pid = $(cat "$loaded")"; fi
     echo "	last exit code = 0"; echo "}" ;;
   bootstrap)
     [ -e "$STUB_STATE/refuse" ] && { echo "Bootstrap failed: 5: Input/output error" >&2; exit 5; }
@@ -88,8 +95,11 @@ class Mac:
 
 
 @pytest.fixture
-def mac(tmp_path):
-    return Mac(tmp_path)
+def mac():
+    """In a short folder: the helper's socket path must fit macOS's 104 bytes (sun_path), which
+    pytest's tmp_path under /private/var/folders does not."""
+    with tempfile.TemporaryDirectory(prefix="vmd", dir="/tmp") as folder:
+        yield Mac(Path(folder).resolve())   # as the script resolves its own folder
 
 
 @pytest.fixture
@@ -100,7 +110,9 @@ def helper(mac):
     spec.loader.exec_module(client)
     (mac.home / ".voicemode").mkdir()
     answer = {"state": "idle", "message": ""}
-    endpoint = client.Endpoint(mac.home / ".voicemode/dictation.sock", lambda: answer)
+    path = mac.home / ".voicemode/dictation.sock"
+    assert len(os.fsencode(path)) < 104 - len("/private")       # /tmp is /private/tmp on a Mac
+    endpoint = client.Endpoint(path, lambda: answer)
     endpoint.start()
     yield answer
     endpoint.close()
@@ -151,6 +163,7 @@ def test_on_twice_keeps_one_agent_and_one_helper(mac):
     assert [p.name for p in mac.agents.iterdir()] == [f"{LABEL}.plist"]
     assert len(mac.calls("bootstrap")) == 1 and not mac.calls("bootout")
     assert "The dictation helper is already running." in out
+    assert "To restart it: voicemode-switch dictate off, then voicemode-switch dictate on" in out
     assert mac.env_file.read_text() == "VOICEMODE_DICTATE=on\n"
 
 
@@ -159,6 +172,19 @@ def test_on_starts_a_loaded_agent_whose_helper_has_ended(mac):
     (mac.state / "loaded").write_text("")
     assert "started (process 4242)" in ok(mac.run("on"))
     assert mac.calls("bootout") == [f"bootout {TARGET}"] and len(mac.calls("bootstrap")) == 2
+
+
+def test_on_waits_a_little_for_the_process_number(mac):
+    (mac.state / "slow").write_text("3")
+    out = ok(mac.run("on"))
+    assert "The dictation helper started (process 4242)." in out and "is not running" not in out
+
+
+def test_on_says_when_no_process_comes_up(mac):
+    (mac.state / "slow").write_text("9999")
+    out = ok(mac.run("on"))
+    assert "The dictation helper is not running" in out and "dictation.log" in out
+    assert len(mac.calls("print")) < 20                         # the wait is bounded
 
 
 def test_on_reloads_an_agent_that_named_another_install(mac):
@@ -172,6 +198,7 @@ def test_on_reloads_an_agent_that_named_another_install(mac):
 def test_on_beside_a_helper_started_by_hand_says_it_runs(mac, helper):
     out = ok(mac.run("on"))
     assert "The dictation helper is already running." in out and "started (process" not in out
+    assert "To restart it" not in out                           # dictate off cannot stop that one
     assert mac.calls("bootstrap")
 
 
@@ -188,6 +215,7 @@ def test_on_says_when_launchctl_refuses(mac):
     done = mac.run("on")
     assert done.returncode == 1
     assert "The dictation helper did not start" in done.stdout and "Input/output error" in done.stdout
+    assert "System Settings > General > Login Items" in done.stdout
     assert "started (process" not in done.stdout
 
 
