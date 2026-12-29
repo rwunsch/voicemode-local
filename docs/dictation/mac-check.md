@@ -16,7 +16,8 @@ Mac that is in daily use: it runs from a folder of its own, and part I puts ever
 | System Settings: Accessibility, Microphone, perhaps Screen Recording | you allow programs by hand, and take it back by hand |
 | The clipboard, the appearance, the keyboard layout | you, in some steps |
 
-**Only used, not changed:** your speech server on 127.0.0.1:2022.
+**Only looked at, not changed:** your speech server on 127.0.0.1:2022. Dictation asks it what it is. It
+sends it speech only if it is faster-whisper.
 
 **Not touched:** your own voicemode-local folder, Claude Code's settings and permissions
 (`~/.claude/settings.json`), its MCP servers (`~/.claude.json`), GitHub Copilot, `~/.local/bin`.
@@ -191,13 +192,15 @@ printf '\nSTT_ENGINE=whisper-cpp\nWHISPER_CPP_MODEL=%s\n' "$M" >> "$C"
 
 ```bash
 "$R/.venv/bin/python" "$R/scripts/dictate_stt.py" --check
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:2022/health
+curl -s -w ' %{http_code}\n' http://127.0.0.1:2022/health
 "$R/.venv/bin/python" -c 'import AppKit, Quartz, objc; print(objc.__version__)'
 ```
 
-Expected: the name of a speech program, then `200`, then a version number. `000` instead of `200` means that
-your own voice setup does not run now. Start a voice conversation as you usually do and try again. If it stays
-`000`, go on: dictation starts its own server.
+Expected: the name of a speech program, then a line that ends with `200`, then a version number. Write down
+whether the second line has `faster-whisper` in it. If not, it is whisper.cpp, and dictation must not use it: with
+voice mode's settings it writes speech into a file. Dictation then starts its own server. `000` instead of
+`200` means that your own voice setup does not run now. Start a voice conversation as you usually do and try
+again, because step 38 needs it. If it stays `000`, go on.
 
 The command `again` restarts dictation with your settings from step 2 plus one line you give it.
 
@@ -268,8 +271,11 @@ Expected: `register: ok` and the lines above. No permission question.
 "$R/voicemode-switch" dictate status
 ```
 
-Expected: `off`, `sign-in entry: no`, `helper: not running`, `speech server: http://127.0.0.1:2022/v1` (or
-`none answers` when step 5 showed `000`).
+Expected: `off`, `sign-in entry: no`, `helper: not running`, and by step 5's second line:
+- whisper.cpp: `speech server: http://127.0.0.1:2022/v1 is not used: it can write your speech to a file
+  (dictation can start its own after: voicemode-switch dictate on)`.
+- `faster-whisper`: `speech server: http://127.0.0.1:2022/v1`.
+- `000`: `speech server: none answers (dictation can start its own after: voicemode-switch dictate on)`.
 
 9. Switch it on.
 
@@ -285,7 +291,8 @@ tail -5 "$L"
 Expected: "The dictation helper started (process N)" within a few seconds (write down how long), and
 the program to allow with its path. If it warns that the helper ended or does not answer, run the
 command it prints and copy the output into your notes. Status says `on`, `sign-in entry: yes`, `helper: running (process N)` with the
-same N as `pid = N`. The log ends with `ready key=Ctrl+Shift+Space insert=paste`. Your front window
+same N as `pid = N`. Unless step 5 showed `faster-whisper`, `on` also says "Dictation starts its own at the
+first press" with the name of the speech program, and status says the same. The log ends with `ready key=Ctrl+Shift+Space insert=paste`. Your front window
 stayed in front. macOS may tell you about a new background item: that is normal.
 
 10. Without the permission. Open TextEdit with an empty document and dictate.
@@ -309,6 +316,8 @@ If words are written instead, the permission was there already: write that down.
 - Write down whether macOS asked for the microphone, and for which program.
 - Allow it and dictate again.
 - Did it work without a restart? If not: `dictate off`, `dictate on`, and try again.
+
+If the box says "Speech recognition did not answer", dictation's own server was still starting: dictate again.
 
 Expected: the words are in TextEdit with one space after them. The log line has `result=typed
 insert=paste restored=yes`.
@@ -371,7 +380,8 @@ Terminal; take a photo of the screen instead.
 
 21. Idle. Leave the Mac alone for 10 minutes, with nothing dictated. Then dictate.
 
-Expected: the box is there as fast as before and the first word is not lost. Note any delay.
+Expected: the box is there as fast as before and the first word is not lost. Note any delay. The words may come
+later than usual: dictation's own speech server has stopped and starts again.
 
 ## E. The clipboard
 
@@ -510,7 +520,7 @@ Then, if you like, start a voice conversation in Claude Code as you usually do. 
 it. While it **speaks**, dictate. Expected: dictation works. End the conversation. Not checked here: the
 new voice version together with dictation, because that needs a change in Claude Code's MCP servers.
 
-38. Dictation's own speech server. The helper is told to use a port where nothing answers, so it must
+38. Dictation's own speech server. First the helper is told to use a port where nothing answers, so it must
 start its own. The command `own` shows it:
 
 ```bash
@@ -520,8 +530,8 @@ own
 ```
 
 Expected: `again` says "No speech server answers now. Dictation starts its own at the first press" and
-names whisper.cpp with its path. Status says
-`speech server: none answers (dictation starts its own at the first press)`. `own` shows no process
+names whisper.cpp with its path. Status says `speech server: none answers (dictation starts its own at the
+first press: whisper.cpp, ...)`. `own` shows no process
 and no port.
 
 a. Dictate a sentence of about 5 seconds, then run `own`. Expected: the box says "Listening" at once,
@@ -529,15 +539,27 @@ and the words are written. `own` shows `dictate_stt.py`, a `whisper-server` on `
 `*:22022`), and the log lines `stt_starting` and `native_stt_ready`. Write down the two times: the
 difference is the start. If the box says "Speech recognition did not answer", dictate again.
 
-b. Voice mode's server beside it. Do not start or stop anything:
+b. Voice mode's server beside it, with your normal settings. Do not start or stop voice mode's:
 
 ```bash
+again ""
+"$R/voicemode-switch" dictate status
+```
+
+Dictate once. Then:
+
+```bash
+curl -s -w ' %{http_code}\n' http://127.0.0.1:2022/health
 lsof -nP -iTCP:2022 -sTCP:LISTEN; own
 ```
 
-Expected: the server on port 2022 as in step 5, and still one on 22022.
+Expected with whisper.cpp on port 2022: `again` and status say that `http://127.0.0.1:2022/v1` is not used because
+it can write your speech to a file. The words are written. Both servers are there: voice mode's on 2022, dictation's
+on 22022. **No new server on 22022 is an important fault:** then the speech went to voice mode's.
+Expected with `faster-whisper` there: status names it, and nothing is on 22022. With `000`: as in a.
 
-c. Released. Do not dictate for 11 minutes, then run `own`. Expected: no process, no port, and the log
+c. Released. Only if b showed dictation's own server; otherwise first run the `again` line from the start of this
+step and dictate once. Do not dictate for 11 minutes, then run `own`. Expected: no process, no port, and the log
 ends with `native_stt_idle_release` and `native_stt: stt_released`. Dictate once more. Expected: it
 starts again and the words are written.
 
@@ -626,7 +648,7 @@ own
 ```
 
 Expected: the helper is running. If voice mode has not started, status says `none answers (dictation
-starts its own at the first press)`, and `own` shows `dictate_stt.py`, port 22022, and `stt_starting` and
+starts its own at the first press: ...)`, and `own` shows `dictate_stt.py`, port 22022, and `stt_starting` and
 `native_stt_ready` with times after the restart. Do not dictate for 11 minutes, then run `own` again.
 Expected: no process, no port, and `native_stt: stt_released` in the log.
 The next steps work without your own speech server. Voice mode starts it when you next use it.
@@ -669,9 +691,11 @@ Expected: the box is gone at the first time shown. The second time is about 10 s
 them there is no box left on the screen. `"$D/slow.log"` has `native_stt_ready`. This checks the
 box, not the Mac's speech.
 
-b. Without the PyObjC parts. It ends after 30 seconds. Dictate into TextEdit meanwhile.
+b. Without the PyObjC parts. It ends after 30 seconds. Dictate into TextEdit meanwhile. The first line gives this
+helper its own speech server, as the sign-in entry does. It is for c too.
 
 ```bash
+export VOICEMODE_DICTATE_STT_COMMAND="[\"$R/.venv/bin/python\",\"$R/scripts/dictate_stt.py\"]"
 VOICEMODE_DICTATE_INSERT=type "$R/.venv/bin/python" -c 'import sys; from voice_mode import dictation; sys.modules["AppKit"] = None; sys.modules["Foundation"] = None; dictation.main(["--log", sys.argv[1]])' "$D/nobox.log" &
 H=$!; sleep 30; kill -TERM $H; wait $H; cat "$D/nobox.log"
 ```
@@ -683,6 +707,7 @@ c. The box with the other event loop, which takes over if the Mac's own one fail
 ```bash
 "$R/.venv/bin/python" -c 'import sys; from voice_mode import dictation, dictation_box_macos as b; make = b.Box.__init__; b.Box.__init__ = lambda s: (make(s), setattr(s, "_carbon", b._carbon_step()))[0]; dictation.main(["--log", sys.argv[1]])' "$D/carbon.log" &
 H=$!; sleep 30; kill -TERM $H; wait $H; cat "$D/carbon.log"
+unset VOICEMODE_DICTATE_STT_COMMAND
 ```
 
 Expected: the shortcut works and the box shows as before.
