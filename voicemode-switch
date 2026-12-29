@@ -1201,6 +1201,7 @@ cmd_pill() {
 # in voicemode.env only (voice_pill_state.dictation_switched_on). The words are the Windows
 # switch's. VOICEMODE_LAUNCH_AGENTS_DIR replaces the folder (tests).
 DICTATE_LABEL="com.voicemode-local.dictation"
+DICTATE_STT="$SCRIPT_DIR/scripts/dictate_stt.py"   # the helper's own speech recognition server
 DICTATE_PLIST="${VOICEMODE_LAUNCH_AGENTS_DIR:-$HOME/Library/LaunchAgents}/$DICTATE_LABEL.plist"
 
 # Python against patches/, with none of this shell's voice settings: launchd gives the helper none.
@@ -1235,7 +1236,9 @@ dictate_unload() {
 }
 
 # Prints "same" when the file already holds exactly this agent, else writes it and prints "written".
-_DICTATE_PLIST_PY='import plistlib
+# The speech server's command goes in as an environment variable: the helper takes it from there
+# only, and launchd gives it nothing of this shell. A program and a path, no setting and no word.
+_DICTATE_PLIST_PY='import json, plistlib
 from pathlib import Path
 path, python, log = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 data = plistlib.dumps({
@@ -1243,6 +1246,7 @@ data = plistlib.dumps({
     "ProgramArguments": [python, "-m", "voice_mode.dictation", "--log", log],
     "RunAtLoad": True,
     "KeepAlive": False,
+    "EnvironmentVariables": {"VOICEMODE_DICTATE_STT_COMMAND": json.dumps([python, sys.argv[5]])},
 })
 if path.is_file() and path.read_bytes() == data:
     print("same")
@@ -1289,8 +1293,10 @@ try:
     speech = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
 except Exception as error:
     speech = f"unknown ({type(error).__name__})"
+own, why = sys.argv[3], sys.argv[4]
 print(f"speech server: {speech}" if speech else
-      "speech server: none answers (start it with: voicemode-switch ensure)")
+      "speech server: none answers (dictation starts its own at the first press)" if own == "0" else
+      f"speech server: none answers, and dictation cannot start one: {why}")
 print("voice home: " + (str(home) if home else "none"))'
 
 # Exit 3: no local speech server answers. A check that fails counts as an answer: nothing is claimed.
@@ -1300,12 +1306,22 @@ home = dictation_voice_home.voice_home(st.setting)
 url = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
 sys.exit(3 if url is None else 0)'
 
+# What the helper would start itself, or why it cannot (exit not 0). With the PATH launchd gives it.
+dictate_own_speech() {
+    PATH=/usr/bin:/bin:/usr/sbin:/sbin "$VENV_PY" "$DICTATE_STT" --check 2>/dev/null
+}
+
 dictate_speech_note() {
-    local rc=0
+    local rc=0 own
     dictate_py "$_DICTATE_SPEECH_PY" 2>/dev/null || rc=$?
     [ "$rc" -eq 3 ] || return 0
-    warn "No speech server answers now. Start it with: voicemode-switch ensure"
-    echo "  After a restart of the Mac there is no speech recognition until voice mode or 'voicemode-switch ensure' has run."
+    if own="$(dictate_own_speech)"; then
+        echo "No speech server answers now. Dictation starts its own at the first press ($own)"
+        echo "  and stops it after 10 minutes without dictation."
+    else
+        warn "No speech server answers now, and dictation cannot start one: ${own:-the check failed}."
+        echo "  Set it up with $SCRIPT_DIR/install-mac.sh. Until then dictation needs a server started by voice mode."
+    fi
 }
 
 # After launchd named process $1: 0 once the helper answers, 1 when the process is gone, 2 when it
@@ -1345,7 +1361,7 @@ sys.exit(not any(os.path.isfile(os.path.join(f, "dictation.py")) for f in folder
         return 1
     fi
     dictate_set on || return 1
-    wrote="$(dictate_py "$_DICTATE_PLIST_PY" "$DICTATE_PLIST" "$python" "$HOME/.voicemode/logs/dictation.log" "$DICTATE_LABEL")" \
+    wrote="$(dictate_py "$_DICTATE_PLIST_PY" "$DICTATE_PLIST" "$python" "$HOME/.voicemode/logs/dictation.log" "$DICTATE_LABEL" "$DICTATE_STT")" \
         || { fail "The sign-in entry could not be written: $DICTATE_PLIST"; return 1; }
     echo "Sign-in entry: $DICTATE_PLIST."
     if dictate_loaded; then
@@ -1429,7 +1445,10 @@ cmd_dictate() {
     case "$action" in
         on)     dictate_on ;;
         off)    dictate_off ;;
-        status) dictate_py "$_DICTATE_STATUS_PY" "$DICTATE_PLIST" "$(dictate_pid)" ;;
+        status)
+            local own own_rc=0
+            own="$(dictate_own_speech)" || own_rc=$?
+            dictate_py "$_DICTATE_STATUS_PY" "$DICTATE_PLIST" "$(dictate_pid)" "$own_rc" "${own:-the check failed}" ;;
     esac
 }
 

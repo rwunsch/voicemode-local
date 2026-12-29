@@ -53,7 +53,8 @@ request waits up to NATIVE_WAIT_S for it. It is released (stdin closed: serve dr
 after NATIVE_IDLE_S with no turn and when the helper stops; a helper that dies leaves serve's
 stdin closed too, and a dead serve's lease is reaped by the supervisor. A start that fails is
 "No local speech recognition", tried again at the next press. The command is read from the
-environment only, never from a settings file.
+environment only, never from a settings file. On a Mac the sign-in entry holds the command:
+scripts/dictate_stt.py, which starts the engine `voicemode-switch ensure` would, for itself alone.
 """
 from __future__ import annotations
 

@@ -6,6 +6,7 @@ is loaded in a folder and logs every call. What this cannot prove: that the real
 launchd and the Mac's permission lists behave as assumed here.
 """
 import importlib.util
+import json
 import os
 import plistlib
 import shutil
@@ -82,7 +83,7 @@ class Mac:
         for d in (self.repo / ".venv/bin", self.home, self.bin, self.state, self.site / "voice_mode"):
             d.mkdir(parents=True)
         shutil.copy(REPO / "voicemode-switch", self.repo / "voicemode-switch")
-        for name in ("patches", "lib"):
+        for name in ("patches", "lib", "scripts"):
             (self.repo / name).symlink_to(REPO / name)
         self.python = self.repo / ".venv/bin/python"
         self._program(self.python, PYTHON.replace("@PYTHON@", sys.executable))
@@ -175,6 +176,8 @@ def test_on_writes_the_agent_the_setting_and_loads_it(mac):
                              "--log", str(mac.home / ".voicemode/logs/dictation.log")],
         "RunAtLoad": True,
         "KeepAlive": False,
+        "EnvironmentVariables": {"VOICEMODE_DICTATE_STT_COMMAND":
+                                 json.dumps([str(mac.python), str(mac.repo / "scripts/dictate_stt.py")])},
     }
     assert mac.plist.stat().st_mode & 0o777 == 0o644     # launchd refuses one others can write
     assert mac.env_file.read_text() == "VOICEMODE_DICTATE=on\n"
@@ -188,8 +191,20 @@ def test_no_setting_value_reaches_the_command_line(mac):
     mac.env_file.parent.mkdir()
     mac.env_file.write_text("VOICEMODE_DICTATE_KEY=ctrl+shift+f9\nOPENAI_API_KEY=sk-secret\n")
     ok(mac.run("on", VOICEMODE_DICTATE_INSERT="type"))
-    text = mac.plist.read_text()
+    text = mac.plist.read_text().replace("VOICEMODE_DICTATE_STT_COMMAND", "")   # a program, no setting
     assert not [w for w in ("f9", "sk-secret", "type", "VOICEMODE_") if w in text]
+
+
+def test_the_helper_finds_the_plists_speech_command(mac):
+    """What the plist says is what dictation.native_from_env takes, and it names a program that is there."""
+    ok(mac.run("on"))
+    env = plistlib.loads(mac.plist.read_bytes())["EnvironmentVariables"]
+    assert list(env) == ["VOICEMODE_DICTATE_STT_COMMAND"]
+    code = "import dictation, os; assert dictation.native_from_env() is not None"
+    subprocess.run([sys.executable, "-c", code], env={**env, "PYTHONPATH": str(REPO / "patches"),
+                                                      "HOME": str(mac.home)}, check=True)
+    command = json.loads(env["VOICEMODE_DICTATE_STT_COMMAND"])
+    assert all(os.path.isfile(word) for word in command)
 
 
 def test_on_names_the_program_and_both_permissions(mac):
@@ -259,19 +274,51 @@ def test_on_does_not_say_started_when_the_helper_never_answers(mac):
     assert len((mac.state / "asked").read_text().splitlines()) < 30     # the wait is bounded
 
 
-NO_SPEECH = "After a restart of the Mac there is no speech recognition"
+NO_SPEECH = "dictation cannot start one"
+OWN_SPEECH = "Dictation starts its own at the first press"
 
 
-def test_on_says_when_no_speech_server_answers(mac):
+def own_speech(mac):
+    """faster-whisper set up in the fake home (whisper-server would have to be in Homebrew's folder)."""
+    python = mac.home / ".voicemode-local/faster-whisper-venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    (mac.home / ".voicemode-local/config").write_text("STT_ENGINE=faster-whisper\n")
+
+
+def test_on_says_when_dictation_will_start_its_own_speech_server(mac):
+    own_speech(mac)
+    for _ in range(2):                                          # already running: the same
+        out = ok(mac.run("on"))
+        assert OWN_SPEECH in out and "faster-whisper" in out
+        assert NO_SPEECH not in out and "ensure" not in out
+
+
+def test_on_says_when_no_speech_server_answers_and_none_can_be_started(mac):
+    for _ in range(2):
+        out = ok(mac.run("on"))
+        assert NO_SPEECH in out and "WHISPER_CPP_MODEL" in out and "install-mac.sh" in out
+        assert OWN_SPEECH not in out
+
+
+def test_the_speech_check_uses_the_path_launchd_gives(mac):
+    """whisper-server only on the Terminal's PATH is not there for the helper."""
+    model = mac.home / "m.bin"
+    model.write_bytes(b"m")
+    (mac.home / ".voicemode-local").mkdir()
+    (mac.home / ".voicemode-local/config").write_text(f"WHISPER_CPP_MODEL={model}\n")
+    mac._program(mac.bin / "whisper-server", "#!/bin/bash\n")
     out = ok(mac.run("on"))
-    assert NO_SPEECH in out and "voicemode-switch ensure" in out
-    assert NO_SPEECH in ok(mac.run("on"))                       # already running: the same
+    assert str(mac.bin / "whisper-server") not in out
+    if not any(os.path.exists(f"{d}/whisper-server") for d in ("/opt/homebrew/bin", "/usr/local/bin")):
+        assert NO_SPEECH in out and "whisper-server" in out
 
 
 def test_on_says_nothing_of_speech_when_a_server_answers(mac, speech_server):
     mac.env_file.parent.mkdir()
     mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={speech_server}\n")
-    assert NO_SPEECH not in ok(mac.run("on"))
+    out = ok(mac.run("on"))
+    assert NO_SPEECH not in out and OWN_SPEECH not in out
 
 
 def test_on_reloads_an_agent_that_named_another_install(mac):
@@ -355,8 +402,15 @@ def test_off_names_a_helper_it_did_not_start(mac, helper):
 def test_status_when_off(mac):
     assert ok(mac.run("status")).splitlines() == [
         "off", "sign-in entry: no", "helper: not running",
-        "speech server: none answers (start it with: voicemode-switch ensure)", "voice home: none"]
+        "speech server: none answers, and dictation cannot start one: no WHISPER_CPP_MODEL in "
+        f"{mac.home}/.voicemode-local/config", "voice home: none"]
     assert not mac.env_file.exists() and not mac.agents.exists()
+
+
+def test_status_says_when_dictation_starts_its_own_speech_server(mac):
+    own_speech(mac)
+    assert "speech server: none answers (dictation starts its own at the first press)" in \
+        ok(mac.run("status")).splitlines()
 
 
 def test_status_without_a_word_is_the_same(mac):

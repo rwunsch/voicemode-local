@@ -192,3 +192,26 @@ def test_start_with_whisper_cpp_starts_whisper_cpp_and_only_kokoro(tmp_path):
     assert docker.splitlines()[0] == f"compose -f {b.root}/docker-compose.yml up -d kokoro"
     assert "Starting Whisper proxy..." not in done.stdout
     assert "-m /m/ggml.bin" in b.wait_for(b.scratch / "wcpp.log")
+
+
+# --- dictation's own server (scripts/dictate_stt.py) beside voice mode's ----------------------
+
+def test_dictation_chooses_the_server_ensure_starts(tmp_path, monkeypatch):
+    """The same program and model; only the port and --convert differ. `ensure` starts its own on
+    2022 whether or not dictation's runs: it looks at port 2022 and at pid files of its own."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("vml_dictate_stt", REPO / "scripts/dictate_stt.py")
+    stt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(stt)
+    model = tmp_path / "m.bin"
+    model.write_bytes(b"m")
+    b = Box(tmp_path, f"WHISPER_CPP_MODEL={model}\n")
+    log = b.scratch / "wcpp.log"
+    _stub(b.bin / "whisper-server", f'echo "$*" >> "{log}"')
+    assert b.run("ensure").returncode == 0
+    started = b.wait_for(log).split()
+    monkeypatch.setenv("PATH", f"{b.bin}:/usr/bin:/bin")
+    command, _ = stt.engine(b.home)
+    assert [w for w in started if w != "--convert"] == command(2022)[1:]
+    assert command(2022)[0] == str(b.bin / "whisper-server")
+    assert "dictate_stt" not in SWITCH.read_text().split("cmd_stop() {")[1].split("\n}")[0]
