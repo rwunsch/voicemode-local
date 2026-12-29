@@ -493,6 +493,10 @@ class Keyboard:
             return ""
         return f"Not written: allow {' and '.join(missing)} for {program_name(self._a.program_path())}"
 
+    def mic_silent(self) -> str:
+        """The message for a recording of zeros only: the Microphone permission and this program."""
+        return f"Nothing heard: allow Microphone for {program_name(self._a.program_path())}"
+
     def cancel(self) -> None:
         """Stop a typing in progress at its next piece; final (the helper is closing). A paste is
         not cut short: its clipboard is still put back."""

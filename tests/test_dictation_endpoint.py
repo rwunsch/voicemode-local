@@ -1380,3 +1380,59 @@ def test_a_turn_and_an_idle_helper_are_not_lasting(base):
     with Helper(base) as h:
         _wait(h.keys.looping.is_set, "the loop")
         assert dictation_client.status(base).get("lasting", False) is False
+
+
+# -- a stop within the paste's wait (final review B-M1) -------------------------------------------
+
+@posix
+def test_a_stop_waits_for_the_turn_so_a_paste_puts_the_clipboard_back(base):
+    order = []
+
+    class Turn(SpyDictation):
+        def close(self):
+            order.append("close")
+            super().close()
+
+        def join(self, timeout):
+            order.append(("join", timeout))
+            return True
+    with Helper(base, dictation_obj=Turn()):
+        pass
+    assert order[0] == "close" and order[-1] == ("join", dictation.TURN_END_S)
+    assert 0.5 <= dictation.TURN_END_S <= 1.0
+
+
+# -- a Mac: voice is listening without the control channel (final fix wave) -----------------------
+
+def _heartbeat(base, monkeypatch, until, platform="darwin"):
+    import voice_pill_state as st
+    monkeypatch.setattr(dictation.sys, "platform", platform)
+    monkeypatch.setattr(st, "_status", lambda path: {})
+    monkeypatch.setattr(st, "is_paused", lambda base=None: False)
+    monkeypatch.setattr(st, "mic_muted", lambda base=None: False)
+    (base / "pill").mkdir(parents=True, exist_ok=True)
+    (base / "pill" / "listening.json").write_text(json.dumps({"until": until}))
+    return dictation.voice_state_reader(homes=[], now=lambda: 5000.0)
+
+
+@pytest.mark.parametrize("until,want", [(5001.0, "listening"), (4999.0, "free"), (5011.0, "free")])
+def test_on_a_mac_the_own_homes_heartbeat_blocks_dictation(base, monkeypatch, until, want):
+    assert _heartbeat(base, monkeypatch, until)() == want
+
+
+def test_on_a_mac_the_heartbeat_counts_when_the_control_channel_fails(base, monkeypatch):
+    import voice_pill_state as st
+    read = _heartbeat(base, monkeypatch, 5001.0)
+    monkeypatch.setattr(st, "_status", lambda path: (_ for _ in ()).throw(OSError("broken")))
+    assert read() == "listening"
+
+
+def test_on_a_mac_a_stale_paused_file_of_the_own_home_is_left_to_is_paused(base, monkeypatch):
+    """Not remote_state: that takes any paused.json as muted, also one whose owner is gone."""
+    read = _heartbeat(base, monkeypatch, 4999.0)
+    (base / "pill" / "paused.json").write_text(json.dumps({"owner": 1}))
+    assert read() == "free"
+
+
+def test_elsewhere_the_own_homes_heartbeat_is_not_read(base, monkeypatch):
+    assert _heartbeat(base, monkeypatch, 5001.0, platform="win32")() == "free"

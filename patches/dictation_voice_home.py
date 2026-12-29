@@ -50,6 +50,13 @@ def voice_home(setting=None):
     return Path(raw) if raw else None
 
 
+def heartbeat(pill, now) -> bool:
+    """Whether <pill>/listening.json says the voice server records now (at `now`, epoch seconds),
+    at most SKEW_S ahead. Read only."""
+    until = _st.listening_until(pill)
+    return until is not None and now < until <= now + SKEW_S
+
+
 def remote_state(home, now=None) -> str:
     """"listening", "muted" or "free" for the voice home `home`, read only. `now`: epoch seconds
     (default: the clock)."""
@@ -59,8 +66,7 @@ def remote_state(home, now=None) -> str:
         os.stat(pill)
     except OSError:          # missing, stopped WSL, no access: free (R8)
         return "free"
-    until = _st.listening_until(pill)
-    if until is not None and now < until <= now + SKEW_S:
+    if heartbeat(pill, now):
         return "listening"
     if _st.mic_mute_at(pill)[0]:
         return "muted"

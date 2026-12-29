@@ -837,3 +837,7 @@ def test_an_error_while_making_the_text_item_gives_the_clipboard_back(monkeypatc
     assert WORDS not in str(err.value)
     assert board.items[0].data["a"] == b"1"
     assert libs.named("CGEventPost") == []
+
+
+def test_mic_silent_names_the_microphone_permission_and_the_program():
+    assert keyboard(FakeMac()).mic_silent() == "Nothing heard: allow Microphone for python3.12"

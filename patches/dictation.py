@@ -81,12 +81,12 @@ from pathlib import Path
 import numpy as np
 
 try:
-    from .dictation_core import MAX_S, RATE, Preview, heard, typed
+    from .dictation_core import MAX_S, MIN_S, RATE, Preview, heard, typed
     from . import dictation_client
     from . import dictation_voice_home
     from .hotkeys import _q as quoted, choose, shown, talk_key
 except ImportError:  # loaded on its own (tests, a script): the modules are beside this file
-    from dictation_core import MAX_S, RATE, Preview, heard, typed
+    from dictation_core import MAX_S, MIN_S, RATE, Preview, heard, typed
     import dictation_client
     import dictation_voice_home
     from hotkeys import _q as quoted, choose, shown, talk_key
@@ -121,6 +121,7 @@ NATIVE_WAIT_S = 20.0      # a request waits this long for the native speech serv
 NATIVE_IDLE_S = 600.0     # the native speech server is released after this long with no turn
 NATIVE_START_LIMIT_S = 90.0   # serve_starter: no port line in this long = the start failed
 NATIVE_STOP_WAIT_S = 15.0     # serve_starter: after stdin closes, serve gets this long to release
+TURN_END_S = 1.0          # run(): a stop waits this long for a turn, so a paste restores the clipboard
 IDLE_LOOK_S = 5.0         # run(): how often the native server's idle time is looked at
 NATIVE_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
 
@@ -183,6 +184,7 @@ class Dictation:
         self._lock = threading.Lock()
         self._status = {"state": "idle", "text": "", "message": "", "seq": 0}
         self._turn = 0
+        self._thread = None          # the last turn's
         self._active = False
         self._released = threading.Event()
         self._closed = threading.Event()
@@ -198,8 +200,9 @@ class Dictation:
             self._turn += 1
             turn = self._turn
             self._released = released = threading.Event()
-        threading.Thread(target=self._run, args=(turn, released), name="dictation-turn",
-                         daemon=True).start()
+            self._thread = threading.Thread(target=self._run, args=(turn, released),
+                                            name="dictation-turn", daemon=True)
+            self._thread.start()
 
     def release(self) -> None:
         with self._lock:
@@ -222,6 +225,16 @@ class Dictation:
                 cancel()
             except Exception as exc:  # noqa: BLE001 - closing anyway
                 log.warning("dictation: cancel_failed %s", type(exc).__name__)
+
+    def join(self, timeout) -> bool:
+        """After close(): wait up to `timeout` s for the last turn's thread; False when it still
+        runs. A paste in progress puts the old clipboard back on that thread."""
+        with self._lock:
+            thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
 
     # -- status ------------------------------------------------------------------------------
 
@@ -353,6 +366,10 @@ class Dictation:
         if previews["took"]:
             facts["preview_median_s"] = sorted(previews["took"])[len(previews["took"]) // 2]
         if not heard(audio):
+            # Not one sample above zero: a Mac gives that when the microphone is not allowed.
+            silent = getattr(self._keyboard, "mic_silent", None)
+            if silent is not None and len(audio) >= int(MIN_S * RATE) and not audio.any():
+                return self._problem(turn, facts, "mic_silent", silent())
             return self._problem(turn, facts, "nothing_heard", NOTHING_HEARD)
 
         ok, text = self._ask(audio, FINAL_TIMEOUT_S)
@@ -718,6 +735,7 @@ class NativeSpeech:
     ``press()`` marks a new press: a start that failed is tried again only then, not by every
     live-words request of the same press. ``url()`` starts it once if needed and waits up to
     ``wait_s``: the url, NoLocalSpeech when the start failed, TimeoutError while it still starts.
+    ``lost(url)`` says a request could not reach it: released, failed, started again by the next press.
     ``idle_check()`` releases it after ``idle_s`` (by ``clock``) with no press or request.
     ``close()`` releases it for good (the helper ends); a start still running is released when
     it returns."""
@@ -798,6 +816,18 @@ class NativeSpeech:
             if self._state == "failed":
                 raise NoLocalSpeech("the native speech server could not be started")
         raise NativeStarting("the native speech server is still starting")
+
+    def lost(self, url) -> bool:
+        """A request to `url` could not connect. When that is the current server: it failed, the
+        next press starts it again, and the old child is released on a thread of its own (a start
+        waits for that). False, and nothing changes, for any other url."""
+        with self._lock:
+            if self._state != "ready" or url != self._url:
+                return False
+            self._state, self._url = "failed", None
+        log.warning("dictation: native_stt_lost")
+        threading.Thread(target=self._release, name="dictation-native-stop", daemon=True).start()
+        return True
 
     def idle_check(self) -> bool:
         """Release it when nothing used it for idle_s; True when it was released now."""
@@ -911,6 +941,11 @@ def native_from_env(environ=None):
     return NativeSpeech(start, stop)
 
 
+def _unreachable(exc) -> bool:
+    """The server is gone: the connection was refused or broke. Not a timeout or an HTTP error."""
+    return isinstance(getattr(exc, "reason", exc), ConnectionError)
+
+
 _NATIVE_FROM_ENV = object()
 
 
@@ -923,7 +958,8 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
     local settings, and the voice home's voicemode.env through its bounded reader, so a home
     that was unreachable at start is found later) and probes (see pick). None answering: the
     native server (NativeSpeech.url: NoLocalSpeech when it cannot be started), then used without
-    probing for PICK_KEEP_S. A failed request forgets the pick and the native choice. No server
+    probing for PICK_KEEP_S. A failed request forgets the pick and the native choice; one that
+    cannot connect to the native server also ends that server (NativeSpeech.lost). No server
     answering and no native one raises ConnectionError: the turn says so.
 
     The callable also has prepare() (the press: probe and, if none answers, start the native
@@ -969,9 +1005,11 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
             made[url] = http_recogniser(url)
         try:
             return made[url](audio)
-        except Exception:
+        except Exception as exc:
             forget(cache)
             look["native_until"] = None
+            if native is not None and _unreachable(exc):
+                native.lost(url)
             raise
 
     def recognise(audio) -> str:
@@ -1084,11 +1122,15 @@ def same_as_talk(hk, setting=None, homes=None, missed=None) -> str:
 
 
 def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, muted=None,
-                       homes=None, now=time.time):
+                       homes=None, now=time.time, heartbeat=None):
     """voice_state() for Dictation (ruling R1): "listening" while the voice server records (its
     control status says listening, or holding: the push-to-talk key is down), "muted" while the
     Pill's microphone is paused (Pause) or muted (Mute mic), else "free". A spoken reply does
     not block (spec).
+
+    On a Mac also "listening" while this home's own pill/listening.json says so (`heartbeat`, by
+    default dictation_voice_home.heartbeat on it): the voice there needs no control channel. Only
+    that file: pause and mute are read as above.
 
     Bounded: a read that takes longer than `timeout` raises TimeoutError, which Dictation takes
     as free (ruling R8).
@@ -1107,7 +1149,13 @@ def voice_state_reader(status=None, paused=None, timeout=VOICE_STATE_TIMEOUT_S, 
     if muted is None:
         muted = lambda: _st().mic_muted()  # noqa: E731
 
+    if heartbeat is None:
+        mac = sys.platform == "darwin"
+        heartbeat = lambda: mac and dictation_voice_home.heartbeat(_st().default_base(), now())  # noqa: E731
+
     def work():
+        if heartbeat():
+            return "listening"
         s = status()
         s = s if isinstance(s, dict) else {}
         if s.get("listening") or s.get("holding"):
@@ -1501,6 +1549,10 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 box.close()
             except Exception as exc:  # noqa: BLE001 - shutting down
                 log.warning("dictation: box_close_failed %s", type(exc).__name__)
+        # A paste waits 0.3 s before it puts the old clipboard back: let that turn end.
+        join = getattr(dictation, "join", None)
+        if join is not None and not join(TURN_END_S):
+            log.warning("dictation: turn_still_running")
         # Last: the release can wait NATIVE_STOP_WAIT_S twice; the shortcut and the endpoint
         # are free by then.
         close_speech = getattr(recognise, "close", None)

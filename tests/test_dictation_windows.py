@@ -678,3 +678,17 @@ def test_the_real_clipboard_tests_sentinels_carry_the_markers():
     tree = ast.parse(path.read_text(encoding="utf-8"))
     put = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_put_text")
     assert "dw.MARKERS" in ast.unparse(put)
+
+
+@pytest.mark.parametrize("clip,unreadable", [({CF_BITMAP: b"handle"}, ()), ({0xC200: b"x"}, (0xC200,))])
+def test_a_clipboard_of_which_nothing_can_be_saved_is_left_alone(clip, unreadable):
+    """Final review A-M4, as on a Mac: no paste, the clipboard untouched, the box says why."""
+    api = FakeApi(clip=clip)
+    api.unreadable |= set(unreadable)
+    with pytest.raises(dw.ClipboardFailed) as raised:
+        paster(api).type("secret words")
+    assert api.clip == clip and api.batches == [] and not api.is_open
+    code, message = raised.value.problem
+    assert code == "clipboard_unreadable"
+    assert message == "Not written: the clipboard cannot be saved"
+    assert "secret" not in str(raised.value)

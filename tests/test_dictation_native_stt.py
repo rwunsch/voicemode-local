@@ -14,6 +14,7 @@ import logging
 import sys
 import threading
 import time
+import urllib.error
 from pathlib import Path
 
 import numpy as np
@@ -462,3 +463,81 @@ def test_live_words_use_the_recognisers_preview_and_a_starting_server_is_skipped
     _wait(lambda: any("dictation turn:" in r.getMessage() for r in caplog.records), "the turn line")
     line = [r.getMessage() for r in caplog.records if "dictation turn:" in r.getMessage()][-1]
     assert "previews=0" in line                     # a skipped preview is not counted
+
+
+# -- the native speech server dies after it was ready (final review A-I1) ------------------------
+
+def _refused():
+    return urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+
+def _dying(env, monkeypatch, tmp_path, error):
+    """A recogniser on a native server whose requests raise error() while dead[0] is set."""
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", A)
+    dead = [False]
+
+    def http(url, *a, **k):
+        def ask(audio):
+            if dead[0]:
+                raise error()
+            return f"text from {url}"
+        return ask
+    monkeypatch.setattr(dictation, "http_recogniser", http)
+    fake = FakeStart()
+    rec = recogniser(tmp_path, probe=Spy(), cache={}, native=NativeSpeech(fake.start, fake.stop, Clock()))
+    rec.prepare()
+    assert rec(AUDIO) == f"text from {NATIVE}"
+    return rec, fake, dead
+
+
+@pytest.mark.parametrize("error", [_refused, lambda: ConnectionResetError(104, "reset")])
+def test_a_native_server_that_died_is_released_and_the_next_press_starts_it_again(env, monkeypatch, tmp_path,
+                                                                                 error):
+    rec, fake, dead = _dying(env, monkeypatch, tmp_path, error)
+    dead[0] = True
+    with pytest.raises((urllib.error.URLError, ConnectionError)):
+        rec(AUDIO)
+    _wait(lambda: fake.stops == 1, "the old child's release")
+    assert fake.calls == 1                          # not started again by the same press
+    with pytest.raises(dictation.NoLocalSpeech):
+        rec(AUDIO)
+    assert fake.calls == 1
+    dead[0] = False
+    rec.prepare()                                   # the next press
+    _wait(lambda: fake.calls == 2, "the second start")
+    assert rec(AUDIO) == f"text from {NATIVE}"
+    assert (fake.calls, fake.stops) == (2, 1)
+
+
+@pytest.mark.parametrize("error", [lambda: urllib.error.HTTPError(NATIVE, 500, "busy", {}, None),
+                                   lambda: TimeoutError("slow"),
+                                   lambda: urllib.error.URLError(TimeoutError("slow")),
+                                   lambda: ValueError("no JSON")])
+def test_a_native_server_that_answers_badly_or_slowly_is_kept(env, monkeypatch, tmp_path, error):
+    rec, fake, dead = _dying(env, monkeypatch, tmp_path, error)
+    dead[0] = True
+    with pytest.raises(Exception):
+        rec(AUDIO)
+    dead[0] = False
+    rec.prepare()
+    assert rec(AUDIO) == f"text from {NATIVE}"
+    assert (fake.calls, fake.stops) == (1, 0)
+
+
+def test_a_late_failure_of_an_earlier_native_url_leaves_the_new_one_alone():
+    fake = FakeStart()
+    native = NativeSpeech(fake.start, fake.stop, Clock())
+    assert native.url() == NATIVE
+    assert native.lost("http://127.0.0.1:22023/v1") is False
+    assert native.url() == NATIVE and (fake.calls, fake.stops) == (1, 0)
+
+
+def test_losing_the_native_server_does_not_wait_for_its_release():
+    gate = threading.Event()
+    fake = FakeStart()
+    native = NativeSpeech(fake.start, lambda: gate.wait(WAIT), Clock())
+    native.url()
+    began = time.monotonic()
+    assert native.lost(NATIVE) is True
+    assert time.monotonic() - began < 0.5
+    gate.set()

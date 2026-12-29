@@ -834,3 +834,56 @@ def test_live_words_error_is_logged_by_name_only_and_the_turn_finishes(made, cap
     assert marker not in out and marker not in err
     assert marker not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+# -- a stop while a paste waits to put the clipboard back (final review B-M1) ---------------------
+
+def test_join_waits_for_the_turn_that_is_writing(made):
+    writing, go = threading.Event(), threading.Event()
+
+    def during():
+        writing.set()
+        assert go.wait(WAIT)
+    h = make_turn(made, keyboard=Keyboard(during=during))
+    assert h.d.join(0.01) is True                   # no turn yet
+    h.d.press()
+    assert writing.wait(WAIT)
+    h.d.close()
+    assert h.d.join(0.01) is False
+    go.set()
+    assert h.d.join(WAIT) is True
+    assert h.keyboard.typed == ["hello world "]
+
+
+# -- a microphone that gives only zeros (final review B-M2) ---------------------------------------
+
+class PermissionKeyboard(Keyboard):
+    """A keyboard that, as on a Mac, can name the microphone permission."""
+
+    def mic_silent(self):
+        return "Nothing heard: allow Microphone for python3.12"
+
+
+def _zeros(made, seconds, peak, keyboard):
+    ref = []
+    n = int(seconds / 0.1)
+    h = made(script=[block(0.1, peak) for _ in range(n)], on_block=released_after(n, ref), keyboard=keyboard)
+    ref.append(h)
+    h.d.press()
+    return h, h.wait_state("problem")["message"]
+
+
+def test_only_zeros_name_the_microphone_permission_where_the_keyboard_can(made, caplog):
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    h, message = _zeros(made, 1.0, 0, PermissionKeyboard())
+    assert message == "Nothing heard: allow Microphone for python3.12"
+    assert h.recognise.calls == []
+    _wait_log(caplog, "result=mic_silent")
+
+
+@pytest.mark.parametrize("seconds,peak,keyboard", [
+    (1.0, 1, PermissionKeyboard),       # a quiet room is not a missing permission
+    (0.3, 0, PermissionKeyboard),       # 0.6 s with the tail: shorter than 0.8 s
+    (1.0, 0, Keyboard)])                # Windows
+def test_other_silence_stays_nothing_heard(made, seconds, peak, keyboard):
+    assert _zeros(made, seconds, peak, keyboard())[1] == "Nothing heard"

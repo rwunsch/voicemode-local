@@ -24,7 +24,8 @@ Windows 11 Notepad unless each character is paced (owner's check, n=1 per row: n
 and 20 ms lost or garbled letters; 30 ms and 50 ms clean), so the default is to paste:
   1. open the clipboard (another program may hold it: OPEN_TRIES tries OPEN_RETRY_S apart, then
      ClipboardBusy), save every format whose data is an HGLOBAL (saveable(); the others, GDI
-     handles and data that cannot be read, are lost on the restore and only counted), empty it,
+     handles and data that cannot be read, are lost on the restore and only counted; when none of
+     them can be saved it is left alone, ClipboardUnreadable), empty it,
      put the text as CF_UNICODETEXT plus the three markers that keep it out of clipboard history
      and the cloud clipboard (MARKERS), close it, note GetClipboardSequenceNumber;
   2. press Ctrl+V: VK_CONTROL down, V down, V up, VK_CONTROL up, in one SendInput call;
@@ -96,6 +97,12 @@ class ClipboardBusy(OSError):
 
 class ClipboardFailed(OSError):
     """Windows refused to empty the clipboard or to take the text or a marker."""
+
+
+class ClipboardUnreadable(ClipboardFailed):
+    """Nothing on the clipboard could be saved, so it was not touched. problem: (log code, message);
+    the box shows a title on one line, so the message is short."""
+    problem = ("clipboard_unreadable", "Not written: the clipboard cannot be saved")
 
 
 # -- the INPUT structure (winuser.h); 40 bytes on 64-bit, 28 on 32-bit ----------
@@ -520,7 +527,8 @@ class Keyboard:
     def take(self, text: str):
         """Steps 1 of the paste: (saved formats, lost count, our sequence number). The
         clipboard then holds the text and the markers. On a refusal the saved formats are put
-        back at once and ClipboardFailed is raised."""
+        back at once and ClipboardFailed is raised; ClipboardUnreadable, the clipboard untouched,
+        when it holds something and none of it can be saved."""
         api = self._a
         self._open(api)
         try:
@@ -531,6 +539,8 @@ class Keyboard:
                     lost += 1
                 else:
                     saved.append((fmt, data))
+            if lost and not saved:
+                raise ClipboardUnreadable("nothing on the clipboard could be saved")
             if not api.empty_clipboard():
                 code = api.last_error()
                 raise ClipboardFailed(code, f"Windows would not empty the clipboard (error {code})")
