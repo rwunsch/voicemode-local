@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -335,3 +336,94 @@ def test_pick_and_forget_race_never_raises():
     finally:
         stop.set(); t.join()
     assert errors == []
+
+
+# -- a Mac: only a server that keeps the audio in memory (review of Task 14) ----------------------
+
+FASTER = b'{"status": "ok", "engine": "faster-whisper", "model": "small"}'
+WHISPER_CPP = b'{"status":"ok"}'
+
+
+@pytest.fixture
+def server():
+    """A speech server whose /health body can be set; `asked` holds the transcription requests."""
+    class Server(http.server.BaseHTTPRequestHandler):
+        body, asked = WHISPER_CPP, []
+
+        def _send(self, body):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._send(self.body)
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.asked.append(self.path)
+            self._send(b'{"text": "hello"}')
+
+        def log_message(self, *_a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    Server.url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+    yield Server
+    srv.shutdown()
+    srv.server_close()
+
+
+@pytest.mark.parametrize("body, reused", [
+    (FASTER, True), (WHISPER_CPP, False), (b"", False), (b"not json", False), (b"[]", False),
+    (b'{"engine": "whisper.cpp"}', False), (b'{"engine": null}', False)])
+def test_on_a_mac_only_faster_whisper_is_reused(server, body, reused):
+    """whisper.cpp as voice mode starts it (--convert) writes the audio into a file."""
+    server.body = body
+    s = settings(VOICEMODE_STT_BASE_URLS=server.url)
+    assert dictation.speech_probe(s, mac=True)(server.url) is reused
+    assert dictation.speech_probe(s, mac=False)(server.url) is True         # Windows, Linux: as before
+
+
+def test_on_a_mac_a_server_the_user_named_for_dictation_is_used(server):
+    s = settings(VOICEMODE_DICTATE_STT_URLS=f"http://127.0.0.1:9/v1, {server.url}/", VOICEMODE_STT_BASE_URLS=A)
+    assert dictation.speech_probe(s, mac=True)(server.url) is True
+
+
+def test_on_a_mac_only_the_named_server_is_exempt(server):
+    """The list the helper holds can be 30 s older than the setting."""
+    s = settings(VOICEMODE_DICTATE_STT_URLS="http://127.0.0.1:9/v1")
+    assert dictation.speech_probe(s, mac=True)(server.url) is False
+
+
+def test_the_platform_decides_by_default(server, monkeypatch):
+    s = settings(VOICEMODE_STT_BASE_URLS=server.url)
+    for name, reused in (("darwin", False), ("linux", True), ("win32", True)):
+        monkeypatch.setattr(dictation, "sys", SimpleNamespace(platform=name))   # not the real sys
+        assert dictation.speech_probe(s)(server.url) is reused
+
+
+@pytest.mark.parametrize("platform, body, own", [
+    ("darwin", WHISPER_CPP, True), ("darwin", FASTER, False), ("linux", WHISPER_CPP, False)])
+def test_the_recogniser_sends_a_mac_no_audio_to_voice_modes_whisper_cpp(server, monkeypatch, tmp_path,
+                                                                        platform, body, own):
+    for name in ("VOICEMODE_DICTATE_STT_URLS", "VOICEMODE_DICTATE_VOICE_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VOICEMODE_STT_BASE_URLS", server.url)
+    server.body = body
+    started = []
+
+    class Native:
+        def url(self):
+            started.append(1)
+            raise dictation.NoLocalSpeech("stand-in")
+        idle_check = close = press = begin = lambda self: None
+    rec = recogniser(tmp_path, cache={}, native=Native())
+    monkeypatch.setattr(dictation, "sys", SimpleNamespace(platform=platform))
+    audio = np.zeros(RATE, dtype=np.int16)
+    if own:
+        with pytest.raises(dictation.NoLocalSpeech):
+            rec(audio)
+    else:
+        assert rec(audio) == "hello"
+    assert (bool(started), bool(server.asked)) == (own, not own)

@@ -38,13 +38,14 @@ WAIT = 10.0
 # Stands in for whisper-server and faster-whisper-start.sh: notes its pid, arguments and offline
 # setting, prints "words", and serves /health (503 for the first $FAKE_LOADING requests).
 FAKE = r'''#!@PYTHON@
-import http.server, json, os, signal, sys
+import http.server, json, os, signal, sys, time
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps({"pid": os.getpid(), "args": args, "offline": os.environ.get("HF_HUB_OFFLINE")}) + "\n")
 print("secret words", flush=True)
 print("voicemode-local: secret_words: x", file=sys.stderr, flush=True)
 if os.environ.get("FAKE_EXIT"):
+    time.sleep(float(os.environ["FAKE_EXIT"]))
     sys.exit(3)
 if os.environ.get("FAKE_STUBBORN"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -110,12 +111,13 @@ class Box:
         monkeypatch.setenv("PATH", LAUNCHD_PATH)
         self.limits = {}
 
-    def command(self, *args):
+    def command(self, *args, lie=False):
         code = ("import importlib.util, sys\n"
                 f"spec = importlib.util.spec_from_file_location('d', {str(SCRIPT)!r})\n"
                 "d = importlib.util.module_from_spec(spec); spec.loader.exec_module(d)\n"
                 f"d.PORTS = {self.ports!r}\nd.EXTRA_PATH = ({str(self.bin)!r},)\n"
                 + "".join(f"d.{k} = {v!r}\n" for k, v in self.limits.items())
+                + ("d.port_free = lambda port: True\n" if lie else "")
                 + "sys.exit(d.main(sys.argv[1:]))")
         return [sys.executable, "-c", code, *args]
 
@@ -154,7 +156,7 @@ def test_its_ports_are_those_of_windows_and_never_voice_modes():
 # -- which server: the choice of `voicemode-switch ensure` ----------------------------------------
 
 def test_whisper_cpp_on_loopback_with_no_convert(box, monkeypatch):
-    """--convert is left out: it needs ffmpeg and puts the audio into a temporary file."""
+    """--convert is left out: it writes each request's audio into a file."""
     monkeypatch.setattr(stt, "EXTRA_PATH", (str(box.bin),))     # launchd's PATH does not have it
     command, name = stt.engine(box.home)
     assert command(22022) == [str(box.server), "--host", "127.0.0.1", "--port", "22022", "-m", str(box.model),
@@ -183,7 +185,7 @@ def test_faster_whisper_stays_on_loopback_whatever_the_config_says(box, tmp_path
     command, name = stt.engine(box.home)
     assert command(22023) == [str(REPO / "scripts/faster-whisper-start.sh"), str(venv), "--host", "127.0.0.1",
                               "--port", "22023", "--model", "base"]
-    assert name == "faster-whisper, model base"
+    assert name == "faster-whisper, if its model base is already downloaded"
 
 
 def test_faster_whispers_defaults_are_the_switchs(box):
@@ -191,6 +193,12 @@ def test_faster_whispers_defaults_are_the_switchs(box):
     box.config.write_text("STT_ENGINE=faster-whisper\n")
     assert stt.engine(box.home)[0](22022)[1:] == [str(venv), "--host", "127.0.0.1", "--port", "22022",
                                                   "--model", "small"]
+
+
+def test_a_model_folder_needs_no_download(box, tmp_path):
+    venv = _venv(tmp_path / "fw")
+    box.config.write_text(f"STT_ENGINE=faster-whisper\nFASTER_WHISPER_VENV={venv}\nFASTER_WHISPER_MODEL={tmp_path}\n")
+    assert stt.engine(box.home)[1] == f"faster-whisper, model {tmp_path}"
 
 
 @pytest.mark.parametrize("config, why", [
@@ -289,11 +297,38 @@ def test_a_server_that_ignores_the_stop_is_killed(box, monkeypatch):
 
 
 def test_a_server_that_exits_is_a_failure(box, monkeypatch):
-    monkeypatch.setenv("FAKE_EXIT", "1")
+    monkeypatch.setenv("FAKE_EXIT", "0")
     proc = box.popen()
     assert proc.wait(WAIT) == 1                                 # stdin still open: nobody released it
     out, err = proc.communicate()
     assert out == "" and "stt_ended: exit code 3" in err and len(box.started()) == 1
+
+
+def test_an_answer_from_another_server_is_not_taken_for_its_own(box, monkeypatch):
+    """Another program took the port just after the look: it answers, and the own server ends."""
+    import http.server
+    import threading
+
+    class Other(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", box.ports[0]), Other)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("FAKE_EXIT", "1.2")                  # ends after the first look, before the second
+        box.limits["LOOK_S"] = 1.0
+        proc = subprocess.Popen(box.command(lie=True), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+        assert proc.wait(WAIT) == 1
+        out, err = proc.communicate()
+        assert out == "" and "stt_ended" in err
+    finally:
+        other.shutdown()
+        other.server_close()
 
 
 def test_a_server_that_never_answers_ends_at_the_limit(box, monkeypatch):

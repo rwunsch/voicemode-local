@@ -17,9 +17,11 @@ press that finds no local speech server (patches/dictation.py, NativeSpeech and 
 - It is a child in the foreground and ends with this script: when stdin closes (the helper released
   it or died), at a signal, or when it does not answer within START_LIMIT_S.
 - No audio or words on disk, in logs or in command lines: whisper-server runs without --convert
-  (which needs ffmpeg and puts the audio into a temporary file), and the server's output is dropped.
-  This script says codes only.
-- Nothing is downloaded: faster-whisper gets HF_HUB_OFFLINE=1.
+  (which writes each request's audio into a file in the server's current folder, and leaves it there
+  when ffmpeg fails; dictation sends WAV, which needs no conversion), and the server's output is
+  dropped. This script says codes only.
+- Nothing is downloaded: faster-whisper gets HF_HUB_OFFLINE=1. Whether its model is there is not
+  looked at, so --check says "if ... is already downloaded".
 
 Standard library only.
 """
@@ -73,8 +75,9 @@ def engine(home):
         model = read_config(home, "FASTER_WHISPER_MODEL", "small")
         if not os.access(Path(venv) / "bin/python", os.X_OK):
             raise Unavailable(f"faster-whisper is not installed in {venv}")
+        name = f"model {model}" if os.path.isdir(model) else f"if its model {model} is already downloaded"
         return (lambda port: [str(SCRIPTS / "faster-whisper-start.sh"), venv, "--host", LOOPBACK,
-                              "--port", str(port), "--model", model]), f"faster-whisper, model {model}"
+                              "--port", str(port), "--model", model]), f"faster-whisper, {name}"
     model = read_config(home, "WHISPER_CPP_MODEL")
     if not model:
         raise Unavailable(f"no WHISPER_CPP_MODEL in {config}")
@@ -157,14 +160,18 @@ def serve(home):
         return 1
     code, detail = "stt_released", "the helper let it go"
     try:
-        limit, ready = time.monotonic() + START_LIMIT_S, False
+        limit, answered, ready = time.monotonic() + START_LIMIT_S, False, False
         while not signalled and not released():
             if server.poll() is not None:
                 code, detail = "stt_ended", f"exit code {server.returncode}"
                 return 1
             if ready:
                 continue
-            if answers(port):
+            if not answered and answers(port):
+                # Said one look later, when the server still runs: if another program took the port,
+                # that one answered, and ours ends because it cannot have it.
+                answered = True
+            elif answered:
                 ready = True
                 print(json.dumps({"stt": port}), flush=True)
             elif time.monotonic() >= limit:

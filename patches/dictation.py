@@ -55,6 +55,7 @@ stdin closed too, and a dead serve's lease is reaped by the supervisor. A start 
 "No local speech recognition", tried again at the next press. The command is read from the
 environment only, never from a settings file. On a Mac the sign-in entry holds the command:
 scripts/dictate_stt.py, which starts the engine `voicemode-switch ensure` would, for itself alone.
+There voice mode's own whisper.cpp does not count as a server that answers (speech_probe).
 """
 from __future__ import annotations
 
@@ -604,18 +605,44 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def http_probe(url: str, timeout: float = PROBE_BUDGET_S) -> bool:
-    """True when GET <url without /v1>/health answers 2xx, proxies off, no redirects. A 503 (the
-    proxy's dead backend, a model still loading) is not alive."""
+def _health(url: str, timeout: float, size: int = 0):
+    """The first `size` bytes of what GET <url without /v1>/health answers with 2xx, proxies off, no redirects;
+    None for anything else. A 503 (the proxy's dead backend, a model still loading) is not alive."""
     base = url.strip().rstrip("/")
     if base.endswith("/v1"):
         base = base[:-3]
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
         with opener.open(base.rstrip("/") + "/health", timeout=timeout) as r:
-            return 200 <= r.status < 300
+            return (r.read(size) if size else b"") if 200 <= r.status < 300 else None
     except Exception:  # noqa: BLE001 - refused, timed out, 4xx/5xx: not alive
-        return False
+        return None
+
+
+def http_probe(url: str, timeout: float = PROBE_BUDGET_S) -> bool:
+    """True when the server's /health answers 2xx."""
+    return _health(url, timeout) is not None
+
+
+def speech_probe(setting, mac=None):
+    """probe(url) for pick(): may dictation use the server at `url`?
+
+    Windows and Linux: http_probe. On a Mac (`mac`, by default this platform) voice mode runs
+    whisper.cpp with --convert, which writes each request's audio into a file and leaves it there
+    when ffmpeg fails. So only a server whose /health names the engine faster-whisper counts (it
+    decodes in memory), or one the user listed in VOICEMODE_DICTATE_STT_URLS, whatever it is."""
+    def probe(url) -> bool:
+        if not (sys.platform == "darwin" if mac is None else mac):
+            return http_probe(url)
+        named = {"VOICEMODE_DICTATE_STT_URLS": setting("VOICEMODE_DICTATE_STT_URLS", "")}
+        if _key(url) in {_key(u) for u in candidates(lambda name, default=None: named.get(name, default))}:
+            return http_probe(url)
+        try:
+            answer = json.loads(_health(url, PROBE_BUDGET_S, 4096) or b"")
+        except ValueError:
+            return False
+        return isinstance(answer, dict) and answer.get("engine") == "faster-whisper"
+    return probe
 
 
 _PICKED = {}   # the helper's kept pick: {"hit": (candidates, url, until)}, one atomic entry
@@ -969,7 +996,7 @@ def recogniser(home=None, probe=None, cache=None, clock=time.monotonic, native=_
     st = _st()
     setting = lambda name, default=None: st.setting(name, default, home)  # noqa: E731
     voice_home = dictation_voice_home.voice_home(setting)
-    probe = probe or http_probe
+    probe = probe or speech_probe(setting)
     if native is _NATIVE_FROM_ENV:
         native = native_from_env()
     made = {}

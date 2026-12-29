@@ -1272,7 +1272,18 @@ except Exception:
     name = os.path.basename(path)
 print(f"{name} ({path})")'
 
-_DICTATE_STATUS_PY='import dictation_client
+# find_speech(): (the speech server dictation would use, one that answers but is not used). The
+# helper's own rule (dictation.speech_probe): voice mode's whisper.cpp writes the audio into a file.
+_DICTATE_FIND_PY='
+def find_speech(st, home):
+    import dictation
+    urls = dictation.candidates(st.setting, home)
+    speech = dictation.pick(urls, dictation.speech_probe(st.setting, mac=True), cache={})
+    return speech, None if speech else dictation.pick(urls, dictation.http_probe, cache={})
+'
+
+_DICTATE_STATUS_PY="$_DICTATE_FIND_PY"'
+import dictation_client
 import voice_pill_state as st
 entry, pid = sys.argv[1], sys.argv[2]
 print("on" if st.dictation_switched_on() else "off")
@@ -1285,26 +1296,39 @@ else:
 message = str(answer.get("message") or "").strip()
 if message:
     print(f"helper problem: {message}" if answer.get("lasting") else f"helper note: {message}")
-home = None
+home = other = None
 try:
     import dictation_voice_home
     home = dictation_voice_home.voice_home(st.setting)
-    import dictation
-    speech = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
+    speech, other = find_speech(st, home)
 except Exception as error:
     speech = f"unknown ({type(error).__name__})"
-own, why = sys.argv[3], sys.argv[4]
-print(f"speech server: {speech}" if speech else
-      "speech server: none answers (dictation starts its own at the first press)" if own == "0" else
-      f"speech server: none answers, and dictation cannot start one: {why}")
+own, name = sys.argv[3], sys.argv[4]   # dictate_stt.py --check: its exit code and what it said
+try:
+    import plistlib
+    with open(entry, "rb") as f:
+        command = plistlib.load(f)["EnvironmentVariables"]["VOICEMODE_DICTATE_STT_COMMAND"]
+except Exception:
+    command = ""   # no sign-in entry, or one from before the helper could start its own
+if not speech:
+    speech = f"{other} is not used: it can write your speech to a file" if other else "none answers"
+    if own != "0":
+        speech += f", and dictation cannot start one: {name}"
+    elif command:
+        speech += f" (dictation starts its own at the first press: {name})"
+    else:
+        speech += " (dictation can start its own after: voicemode-switch dictate on)"
+print(f"speech server: {speech}")
 print("voice home: " + (str(home) if home else "none"))'
 
-# Exit 3: no local speech server answers. A check that fails counts as an answer: nothing is claimed.
-_DICTATE_SPEECH_PY='import dictation, dictation_voice_home
+# Exit 3: dictation will use no running speech server; prints one that answers but is not used.
+# A check that fails counts as an answer: nothing is claimed.
+_DICTATE_SPEECH_PY="$_DICTATE_FIND_PY"'
+import dictation_voice_home
 import voice_pill_state as st
-home = dictation_voice_home.voice_home(st.setting)
-url = dictation.pick(dictation.candidates(st.setting, home), dictation.http_probe, cache={})
-sys.exit(3 if url is None else 0)'
+speech, other = find_speech(st, dictation_voice_home.voice_home(st.setting))
+print(other or "")
+sys.exit(3 if speech is None else 0)'
 
 # What the helper would start itself, or why it cannot (exit not 0). With the PATH launchd gives it.
 dictate_own_speech() {
@@ -1312,15 +1336,16 @@ dictate_own_speech() {
 }
 
 dictate_speech_note() {
-    local rc=0 own
-    dictate_py "$_DICTATE_SPEECH_PY" 2>/dev/null || rc=$?
+    local rc=0 own other why="No speech server answers now."
+    other="$(dictate_py "$_DICTATE_SPEECH_PY" 2>/dev/null)" || rc=$?
     [ "$rc" -eq 3 ] || return 0
+    [ -z "$other" ] || why="The speech server $other is not used: it can write your speech to a file."
     if own="$(dictate_own_speech)"; then
-        echo "No speech server answers now. Dictation starts its own at the first press ($own)"
+        echo "$why Dictation starts its own at the first press ($own)"
         echo "  and stops it after 10 minutes without dictation."
     else
-        warn "No speech server answers now, and dictation cannot start one: ${own:-the check failed}."
-        echo "  Set it up with $SCRIPT_DIR/install-mac.sh. Until then dictation needs a server started by voice mode."
+        warn "$why And dictation cannot start one: ${own:-the check failed}."
+        echo "  Set it up with $SCRIPT_DIR/install-mac.sh. Until then dictation has no speech recognition."
     fi
 }
 

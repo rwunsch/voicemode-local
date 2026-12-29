@@ -142,8 +142,8 @@ def helper(mac):
     endpoint.close()
 
 
-@pytest.fixture
-def speech_server():
+@pytest.fixture(params=[b'{"engine": "faster-whisper"}'])
+def speech_server(request):
     import http.server
     import threading
 
@@ -151,6 +151,7 @@ def speech_server():
         def do_GET(self):
             self.send_response(200)
             self.end_headers()
+            self.wfile.write(request.param)
 
         def log_message(self, *args):
             pass
@@ -274,8 +275,11 @@ def test_on_does_not_say_started_when_the_helper_never_answers(mac):
     assert len((mac.state / "asked").read_text().splitlines()) < 30     # the wait is bounded
 
 
-NO_SPEECH = "dictation cannot start one"
+NO_SPEECH = "And dictation cannot start one"
 OWN_SPEECH = "Dictation starts its own at the first press"
+
+
+OWN_NAME = "faster-whisper, if its model small is already downloaded"
 
 
 def own_speech(mac):
@@ -319,6 +323,46 @@ def test_on_says_nothing_of_speech_when_a_server_answers(mac, speech_server):
     mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={speech_server}\n")
     out = ok(mac.run("on"))
     assert NO_SPEECH not in out and OWN_SPEECH not in out
+
+
+WHISPER_CPP = pytest.mark.parametrize("speech_server", [b'{"status":"ok"}'], indirect=True)
+NOT_USED = "is not used: it can write your speech to a file"
+
+
+def _voice_modes(mac, speech_server):
+    mac.env_file.parent.mkdir()
+    mac.env_file.write_text(f"VOICEMODE_STT_BASE_URLS={speech_server}\n")
+
+
+@WHISPER_CPP
+def test_voice_modes_whisper_cpp_is_named_and_not_used(mac, speech_server):
+    """Its --convert writes the audio into a file: dictation starts its own beside it."""
+    _voice_modes(mac, speech_server)
+    own_speech(mac)
+    out = ok(mac.run("on"))
+    assert f"The speech server {speech_server} {NOT_USED}." in out and OWN_SPEECH in out
+    assert "No speech server answers" not in out
+    assert (f"speech server: {speech_server} {NOT_USED} (dictation starts its own at the first press: "
+            f"{OWN_NAME})") in ok(mac.run("status")).splitlines()
+
+
+@WHISPER_CPP
+def test_with_voice_modes_whisper_cpp_and_no_own_engine_there_is_none(mac, speech_server):
+    _voice_modes(mac, speech_server)
+    out = ok(mac.run("on"))
+    assert NOT_USED in out and NO_SPEECH in out and "WHISPER_CPP_MODEL" in out
+    assert "has no speech recognition" in out
+    status = ok(mac.run("status"))
+    assert f"speech server: {speech_server} {NOT_USED}, and dictation cannot start one: no WHISPER_CPP" in status
+
+
+@WHISPER_CPP
+def test_a_server_named_for_dictation_is_used_whatever_it_is(mac, speech_server):
+    mac.env_file.parent.mkdir()
+    mac.env_file.write_text(f"VOICEMODE_DICTATE_STT_URLS={speech_server}\n")
+    out = ok(mac.run("on"))
+    assert NOT_USED not in out and NO_SPEECH not in out
+    assert f"speech server: {speech_server}\n" in ok(mac.run("status"))
 
 
 def test_on_reloads_an_agent_that_named_another_install(mac):
@@ -409,8 +453,21 @@ def test_status_when_off(mac):
 
 def test_status_says_when_dictation_starts_its_own_speech_server(mac):
     own_speech(mac)
-    assert "speech server: none answers (dictation starts its own at the first press)" in \
+    ok(mac.run("on"))
+    assert f"speech server: none answers (dictation starts its own at the first press: {OWN_NAME})" in \
         ok(mac.run("status")).splitlines()
+
+
+@pytest.mark.parametrize("entry", ["none", "older"])
+def test_status_promises_no_own_server_without_the_command_in_the_sign_in_entry(mac, entry):
+    own_speech(mac)
+    if entry == "older":
+        mac.agents.mkdir()
+        mac.plist.write_bytes(plistlib.dumps({"Label": LABEL, "ProgramArguments": ["python"]}))
+    out = ok(mac.run("status"))
+    assert "starts its own at the first press" not in out
+    assert "speech server: none answers (dictation can start its own after: voicemode-switch dictate on)" in \
+        out.splitlines()
 
 
 def test_status_without_a_word_is_the_same(mac):
