@@ -165,6 +165,8 @@ INTENDED_COPIES_SINCE_BASELINE: list = [
     "dictation_voice_home.py",
     # dictation standalone (2026-12-29): the Mac's keys and writing
     "dictation_macos.py",
+    # dictation standalone (2026-12-29): the Mac's own word box
+    "dictation_box_macos.py",
 ]
 
 

@@ -36,7 +36,10 @@ default ctrl+space; Task 7), which the helper then does not register at all. One
 
 The words show in the helper's own box (dictation standalone, Task 5): on Windows
 dictation_box_windows.Box, a plain Win32 window that never takes the focus, fed
-view(status) at each press and each status change. A press no longer starts the pill.
+view(status) at each press and each status change. A press no longer starts the pill. On a Mac
+dictation_box_macos.Box, an AppKit panel with the same interface (Task 11). There Carbon's
+shortcut and AppKit both want the main thread, so run() gives it to them (keys.MAIN_THREAD) and
+watches for the stop on another.
 
 Voice in another home (dictation standalone, Task 2): with VOICEMODE_DICTATE_VOICE_HOME set (the
 WSL voice's base folder, seen from Windows), the voice state and the talk key are also read
@@ -93,6 +96,9 @@ log = logging.getLogger("voice_mode.dictation")
 TAIL_S = 0.3              # keep recording this long after the release: the last word
 KEYS_WAIT_S = 3.0         # wait this long for Ctrl, Alt, Shift or Win to be let go
 CLEAR_S = 1.5             # the result stays in status this long, then status is idle again
+LONG_CHARS = 40           # a message longer than this stays longer: message_s()
+READ_S = 0.06             # per character of a long message (about 17 characters a second)
+LONG_MAX_S = 8.0          # and never longer than this
 FINAL_TIMEOUT_S = 60.0    # the final recognition gives up after this
 PREVIEW_TIMEOUT_S = 10.0  # a live-words request gives up after this
 POLL_S = 0.02             # how often waits look again
@@ -117,6 +123,14 @@ NATIVE_START_LIMIT_S = 90.0   # serve_starter: no port line in this long = the s
 NATIVE_STOP_WAIT_S = 15.0     # serve_starter: after stdin closes, serve gets this long to release
 IDLE_LOOK_S = 5.0         # run(): how often the native server's idle time is looked at
 NATIVE_COMMAND_SETTING = "VOICEMODE_DICTATE_STT_COMMAND"
+
+
+def message_s(message) -> float:
+    """How long a finished turn's message stays: CLEAR_S, a long one by its length. Every message
+    Windows has is short; the Mac's clipboard and permission messages are the long ones."""
+    if len(message) <= LONG_CHARS:
+        return CLEAR_S
+    return min(len(message) * READ_S, LONG_MAX_S)
 
 
 class _Recording:
@@ -462,8 +476,8 @@ class Dictation:
         return False, box.get("error", "error")
 
     def _clear_later(self, turn) -> None:
-        """The result and any problem message go after CLEAR_S; a new turn keeps its own."""
-        deadline = self._clock() + CLEAR_S
+        """The result and any problem message go after message_s(); a new turn keeps its own."""
+        deadline = self._clock() + message_s(self.status()["message"])
         while self._clock() < deadline:
             if self._closed.is_set():
                 return
@@ -1001,6 +1015,7 @@ KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
 TALK_RECHECK_S = 15.0      # a voice home's talk key missed at start (too slow) is read again this often
 KEYS_END_S = 2.0           # a stop waits this long for the key loop to let go of the shortcut
+MAIN_STEP_S = 0.2          # a Mac's main thread looks at the stop this often
 MIC_OPEN_TIMEOUT_S = 3.0
 MIC_BLOCK_S = 0.05
 MIC_POLL_S = 0.1
@@ -1277,18 +1292,16 @@ def _pill_autostart():
 
 
 def _box_module():
-    """dictation_box_windows, beside this module (voice_mode) or in patches/."""
-    try:
-        from . import dictation_box_windows
-    except ImportError:
-        import dictation_box_windows
-    return dictation_box_windows
+    """This platform's box module, beside this module (voice_mode) or in patches/."""
+    name = "dictation_box_macos" if sys.platform == "darwin" else "dictation_box_windows"
+    return importlib.import_module(f"{__package__}.{name}" if __package__ else name)
 
 
 def _own_box():
-    """The helper's own word box (dictation standalone, Task 5): on Windows a Box, else None.
-    A box that cannot open is logged by its kind; dictation goes on without it."""
-    if sys.platform != "win32":
+    """The helper's own word box (dictation standalone, Tasks 5 and 11): a Box on Windows
+    and on a Mac (there on the main thread only), else None. A box that cannot open is logged by
+    its kind; dictation goes on without it."""
+    if sys.platform not in ("win32", "darwin"):
         return None
     try:
         return _box_module().Box()
@@ -1323,14 +1336,30 @@ def pill_shower(base):
 _DEFAULT = object()
 
 
+def _keep_stepping(step, stop) -> None:
+    """The Mac's main thread with no key loop to run: keep the window alive until `stop`."""
+    while step is not None and not stop.is_set():
+        try:
+            step(MAIN_STEP_S)
+        except Exception as exc:  # noqa: BLE001 - said by name; the status is still served
+            log.warning("dictation: box_step_failed %s", type(exc).__name__)
+            break
+    while not stop.is_set():    # not stop.wait(): a signal handler sets stop on this very thread
+        time.sleep(MAIN_STEP_S)
+
+
 def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop=None, ready=None,
         dictation=None, box=_DEFAULT) -> int:
     """The helper until `stop` is set. `keys` has dictation_windows' interface: register(hk) ->
     "" or the reason, loop(on_press, on_release) on the registering thread, stop(), Keyboard.
-    `box` has dictation_box_windows.Box's interface (update(view), close()); by default the
-    helper's own box on Windows and none elsewhere. Each status change and each press update it
-    with dictation_box_windows.view(status); it is made once the endpoint is ours and closed
-    when the helper stops. A `dictation` given here is not wired to the box.
+    With keys.MAIN_THREAD (a Mac) call run() on the main thread: the box is made, stepped and
+    closed there, and register() and loop(..., step=box.step) run there; without a box the keys'
+    own step is used. Else the keys have a thread of their own and this one watches for the stop.
+    `box` has dictation_box_windows.Box's interface (update(view), close(), on a Mac also
+    step(seconds)); by default the helper's own box on Windows and a Mac, none elsewhere. Each
+    status change and each press update it with the box module's view(status); it is made once the
+    endpoint is ours and closed when the helper stops. A `dictation` given here is not wired to
+    the box.
     Returns 0, also when another helper already serves this install (it exits before
     registering anything); 1 when the endpoint cannot be created at all."""
     st = _st()
@@ -1380,6 +1409,8 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         box = _own_box() if made else None
     if box is not None:
         boxes.append(box)
+    on_main = getattr(keys, "MAIN_THREAD", False)
+    step = getattr(box, "step", None) if on_main else None
     stop = stop if stop is not None else threading.Event()
     idle_check = getattr(recognise, "idle_check", None)
 
@@ -1403,7 +1434,7 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
             log.info("dictation: ready key=%s insert=%s", label, insert)
             looping.set()
             try:
-                keys.loop(dictation.press, dictation.release)
+                keys.loop(dictation.press, dictation.release, **({} if step is None else {"step": step}))
             finally:
                 looping.clear()
             if not stop.is_set() and not clash:
@@ -1438,34 +1469,33 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                 log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
             dictation.close()      # a held shortcut gets no release now (as at a stop, R13)
 
-    # One loop per process (ruling R15): register() and loop() on this one thread.
-    thread = threading.Thread(target=key_thread, name="dictation-keys", daemon=True)
-    thread.start()
-    if ready is not None:
-        ready()
-    try:
-        next_look = time.monotonic() + IDLE_LOOK_S
-        next_talk = time.monotonic() + TALK_RECHECK_S
-        while not stop.wait(0.1):
-            if talk["homes"] and not clash and looping.is_set() and time.monotonic() >= next_talk and \
-                    (talk["thread"] is None or not talk["thread"].is_alive()):
-                next_talk = time.monotonic() + TALK_RECHECK_S
-                talk["thread"] = threading.Thread(target=talk_look, name="dictation-talk-key", daemon=True)
-                talk["thread"].start()
-            if idle_check is not None and time.monotonic() >= next_look:
-                next_look = time.monotonic() + IDLE_LOOK_S
-                # Its own thread: a release may take NATIVE_STOP_WAIT_S, and a stop must not wait.
-                threading.Thread(target=idle_look, name="dictation-idle", daemon=True).start()
-    finally:
-        dictation.close()          # ruling R13: a held shortcut gets no release on stop
+    def supervise():
+        """Until `stop`: the idle and talk key looks. Then no more dictation, and the key loop is
+        told to end."""
         try:
-            keys.stop()
-        except Exception as exc:  # noqa: BLE001 - shutting down
-            log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
-        # The key loop first: another helper may start once the endpoint's lock is free, and must
-        # then find the shortcut free too. A loop that does not end keeps the lock.
-        thread.join(KEYS_END_S)
-        endpoint.close(keep_lock=thread.is_alive())
+            next_look = time.monotonic() + IDLE_LOOK_S
+            next_talk = time.monotonic() + TALK_RECHECK_S
+            while not stop.wait(0.1):
+                if talk["homes"] and not clash and looping.is_set() and time.monotonic() >= next_talk and \
+                        (talk["thread"] is None or not talk["thread"].is_alive()):
+                    next_talk = time.monotonic() + TALK_RECHECK_S
+                    talk["thread"] = threading.Thread(target=talk_look, name="dictation-talk-key", daemon=True)
+                    talk["thread"].start()
+                if idle_check is not None and time.monotonic() >= next_look:
+                    next_look = time.monotonic() + IDLE_LOOK_S
+                    # Its own thread: a release may take NATIVE_STOP_WAIT_S, and a stop must not wait.
+                    threading.Thread(target=idle_look, name="dictation-idle", daemon=True).start()
+        finally:
+            dictation.close()          # ruling R13: a held shortcut gets no release on stop
+            try:
+                keys.stop()
+            except Exception as exc:  # noqa: BLE001 - shutting down
+                log.warning("dictation: keys_stop_failed %s", type(exc).__name__)
+
+    def finish(keep_lock):
+        """After the key loop: another helper may start once the endpoint's lock is free, and must
+        then find the shortcut free too. A loop that does not end keeps the lock."""
+        endpoint.close(keep_lock=keep_lock)
         if box is not None:
             try:
                 box.close()
@@ -1480,6 +1510,43 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
             except Exception as exc:  # noqa: BLE001 - shutting down
                 log.warning("dictation: speech_close_failed %s", type(exc).__name__)
         log.info("dictation: stopped")
+
+    # One loop per process (ruling R15): register() and loop() on one thread, a Mac's main one.
+    if not on_main:
+        thread = threading.Thread(target=key_thread, name="dictation-keys", daemon=True)
+        thread.start()
+        if ready is not None:
+            ready()
+        try:
+            supervise()
+        finally:
+            thread.join(KEYS_END_S)
+            finish(keep_lock=thread.is_alive())
+        return 0
+
+    failed = []
+
+    def supervisor():
+        try:
+            supervise()
+        except Exception as exc:  # noqa: BLE001 - raised below, on the main thread
+            failed.append(exc)
+        finally:
+            stop.set()
+    thread = threading.Thread(target=supervisor, name="dictation-supervise", daemon=True)
+    try:
+        thread.start()
+        if ready is not None:
+            ready()
+        key_thread()                # register and loop, until keys.stop()
+        _keep_stepping(step, stop)  # no shortcut to wait for: the window and the status stay
+    finally:
+        stop.set()
+        if thread.is_alive():
+            thread.join(KEYS_END_S)
+        finish(keep_lock=False)     # the key loop ran on this thread, so it has ended
+    if failed:
+        raise failed[0]
     return 0
 
 

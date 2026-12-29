@@ -20,14 +20,9 @@ events on the main thread only, so register() and loop() refuse any other thread
 
 loop() calls step(seconds) again and again until stop(). A step handles the events that arrive
 and returns after at most about that long; returning False ends the loop. The default step is
-Carbon's (ReceiveNextEvent). A program with AppKit windows passes a step that runs AppKit's
-events instead, on the main thread, which hands the shortcut to the same handler:
-
-    def step(seconds):
-        event = NSApp.nextEventMatchingMask_untilDate_inMode_dequeue_(
-            NSEventMaskAny, NSDate.dateWithTimeIntervalSinceNow_(seconds), NSDefaultRunLoopMode, True)
-        if event is not None:
-            NSApp.sendEvent_(event)
+Carbon's (ReceiveNextEvent). The helper passes its box's step (dictation_box_macos.Box.step),
+which runs AppKit's events instead and so hands the shortcut to the same handler. MAIN_THREAD tells
+dictation.run() to call register() and loop() on its own (the main) thread.
 
 Writing (ruling R-PASTE): save the clipboard, put the text on it, press Cmd+V, and after
 RESTORE_WAIT_S put the old clipboard back unless something new was copied. The text carries the
@@ -71,6 +66,7 @@ KEYCODES = {"space": 49, "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6,
             "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90}
 HOTKEY_PRESSED, HOTKEY_RELEASED = 5, 6     # kEventHotKeyPressed, kEventHotKeyReleased
 HOTKEY_EXISTS = -9878                      # eventHotKeyExistsErr
+MAIN_THREAD = True       # dictation.run(): the shortcut (and the box) on the main thread
 STEP_S = 0.2             # the longest wait for events before loop() looks at stop()
 
 # CGEventFlags: the four modifiers. Caps Lock and Fn are left out, they may stay on.

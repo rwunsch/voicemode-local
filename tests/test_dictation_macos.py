@@ -539,6 +539,20 @@ def test_without_accessibility_the_press_says_so_and_nothing_is_recorded_or_type
     assert "result=not_allowed" in caplog.text
 
 
+def test_a_long_message_is_still_there_after_the_usual_time_and_then_goes(turn):
+    mac = FakeMac()
+    mac.allowed = False
+    h = turn(mac)
+    h.d.press()
+    said = h.wait_state("problem")
+    time.sleep(0.05)                              # the turn's thread is at its wait by now
+    h.clock.advance(dictation.CLEAR_S + 0.5)
+    time.sleep(0.05)
+    assert h.d.status()["message"] == NOT_ALLOWED
+    h.clock.advance(dictation.message_s(NOT_ALLOWED) - dictation.CLEAR_S)
+    assert h.wait_state("idle", after=said["seq"])["message"] == ""
+
+
 def test_accessibility_taken_away_during_the_turn_is_said_and_nothing_is_typed(turn):
     mac = FakeMac()
     h = turn(mac)
