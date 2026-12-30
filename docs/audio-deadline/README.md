@@ -88,23 +88,33 @@ a host may not keep stderr, so every dump also goes to a file of its own:
 the output stream's callbacks set it. A device that stopped calling back hung converse and kept
 the voice floor (reproduced with a stub `OutputStream`; not seen on a real device).
 
-- Limit = the audio's length + `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = no limit). Time
-  paused or held does not count, and one poll counts at most 1 s (machine sleep).
-- On expiry: one WARNING (`TTS playback did not finish within <N> s: ...`), the player is
+- **Progress, not total time.** Every device callback takes one block (2048 samples, 85 ms at
+  24 kHz) from `player.audio_queue`. converse gives up once the queue has not moved for
+  `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = no limit). A slow device that keeps playing is
+  never cut, however late it is; a first version limited the total time and cut such playback
+  (found in review). One poll counts at most 1 s (machine sleep).
+- Pause does not matter: this player ignores it, so a paused state says nothing about the device.
+- On giving up: one WARNING (`TTS playback did not finish: the audio device took no audio for
+  <N> s; ...`), the player is
   stopped and closed on a thread nobody waits for, the remaining parts of a long reply are not
   sent, and converse returns "Voice playback did not finish ..." without listening. The floor is
   released, also with `hold_conch=true`.
-- **`turns=[...]`** has the same limit in both of its waits, `_play_samples_blocking` (only say
+- **`turns=[...]`** has the same rule in both of its waits, `_play_samples_blocking` (only say
   turns, on a worker thread) and `_play_samples_controllable` (with an ask turn, on the loop, also
   for a replayed question). Later turns are neither generated nor spoken. Say turns return the
   same message with the turn it stopped in. A survey keeps the replies it has: `stopped_at` has
   reason `playback_unfinished` and a `message`, and the turn that was cut is `not_reached`, so the
   agent may ask it again.
-- Unlike the calls above, the process is **not** marked wedged. If the device is still stuck,
-  the device refresh of the next converse is expected to miss its own deadline, and the server
-  then exits as described (not tested on a real device).
+- Unlike the calls above, the process is **not** marked wedged at once: the device may be
+  back. If that close is still running at the device refresh of the next converse, it is marked
+  wedged there and exits as described, without calling `sd._terminate()`, which would close the
+  same stream from a second thread.
 
 ## Not covered (known gap)
+- **A silent spell longer than the deadline:** a device that takes no audio for more than 10 s and
+  would then have recovered is given up on. Raise `VOICEMODE_AUDIO_DEADLINE_S` there.
+- **PortAudio restarts while recording:** converse's microphone recovery (`sd._terminate()` in the
+  recording code) does not check for a stuck close.
 - **Closing on the loop:** after normal playback, or a stop / hold / skip, `player.wait()` and
   `player.stop()` close the stream on the event loop. A close that hangs there is caught only by
   the loop watchdog.
@@ -117,5 +127,5 @@ the voice floor (reproduced with a stub `OutputStream`; not seen on a real devic
   Named by FELIX-voice on rereading; left for a later release.
 
 ## Behaviour changes
-- behaviour change: buffered TTS playback (one message or `turns=[...]`) that has not finished 10 s after the audio's own length ends the turn with "Voice playback did not finish" instead of waiting for ever, old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` (which also turns off the deadlines on chimes and the device refresh)
+- behaviour change: buffered TTS playback (one message or `turns=[...]`) ends the turn once the audio device has taken no audio for 10 s, with "Voice playback did not finish", instead of waiting for ever, old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` (which also turns off the deadlines on chimes and the device refresh)
 - behaviour change: a stuck audio call or event loop ends the voice server (exit 75), old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` and `VOICEMODE_LOOP_STALL_EXIT_S=0`

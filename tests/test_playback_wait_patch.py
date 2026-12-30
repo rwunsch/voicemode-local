@@ -55,6 +55,8 @@ class CallbackStop(Exception):
 class Out:
     plays = False
     stop_hangs = False
+    pace = 0.005       # seconds per callback
+    dies_after = None  # callbacks until the device goes silent
     calls = []
     def __init__(self, samplerate, channels, callback, blocksize, dtype, finished_callback):
         self.args = (channels, callback, blocksize, finished_callback)
@@ -65,9 +67,11 @@ class Out:
     def _run(self):
         channels, callback, size, finished = self.args
         try:
-            while True:
+            done = 0
+            while Out.dies_after is None or done < Out.dies_after:
                 callback(np.zeros((size, channels), dtype=np.float32), size, None, None)
-                time.sleep(0.005)
+                done += 1
+                time.sleep(Out.pace)
         except CallbackStop:
             finished()
     def stop(self):
@@ -92,7 +96,6 @@ def player(seconds):
     p = core.NonBlockingAudioPlayer()
     samples = np.zeros(int(24000 * seconds), dtype=np.float32)
     p.play(samples, 24000)
-    p.vml_length_s = seconds
     return p
 
 async def wait(p, limit=20):
@@ -123,7 +126,7 @@ def test_a_silent_device_ends_the_wait_even_if_closing_hangs(tree, tmp_path):
     out = _run(tree, tmp_path, """
         Out.stop_hangs = True
         stopped, unfinished, took = asyncio.run(wait(player(0.3)))
-        print("RESULT", stopped, unfinished, 0.6 < took < 3, Out.calls, audio_deadline.wedged)
+        print("RESULT", stopped, unfinished, 0.3 < took < 3, Out.calls, audio_deadline.wedged)
         """)
     assert "RESULT False True True ['start', 'stop:vml-audio-abandon'] None" in _ok(out), out.stdout + out.stderr
     assert out.stderr.count("WARNING") == 1 and "playback did not finish" in out.stderr
@@ -158,19 +161,6 @@ def test_a_stop_still_cuts_at_once(tree, tmp_path):
         print("RESULT", stopped, unfinished, took < 2)
         """)
     assert "RESULT True False True" in _ok(out)
-
-
-def test_paused_time_does_not_count(tree, tmp_path):
-    out = _run(tree, tmp_path, """
-        async def go():
-            p = player(0.2)
-            state.request_pause()
-            asyncio.get_running_loop().call_later(2.0, state.request_resume)
-            return await wait(p)
-        stopped, unfinished, took = asyncio.run(go())
-        print("RESULT", stopped, unfinished, 2.4 < took < 6)
-        """)
-    assert "RESULT False True True" in _ok(out), out.stdout + out.stderr
 
 
 def test_deadline_setting_0_waits_without_a_limit_as_before(tree, tmp_path):
@@ -340,22 +330,89 @@ def test_a_survey_replay_that_goes_silent_ends_the_survey(tree, tmp_path):
     assert "LISTENED 1 HOLDER None" in text
 
 
-@pytest.mark.parametrize("call", ["cv._play_samples_controllable(samples, 24000, state)",
-                                  "asyncio.to_thread(cv._play_samples_blocking, samples, 24000)"])
-def test_paused_time_does_not_count_in_turns_either(tree, tmp_path, call):
-    out = _run(tree, tmp_path, CONVERSE + textwrap.dedent(f"""
-        samples = np.zeros(4800, dtype=np.float32)
-        async def go():
-            state.request_pause()
-            asyncio.get_running_loop().call_later(2.0, state.request_resume)
-            t0 = time.monotonic()
-            try:
-                await asyncio.wait_for({call}, 20)
-            except audio_deadline.PlaybackUnfinished:
-                return time.monotonic() - t0
-        print("RESULT", 2.4 < asyncio.run(go()) < 6)
+# The three waits, each called as converse does: "ok", or "unfinished" when it gave up.
+WAITS = CONVERSE + '''
+samples = np.zeros(24000, dtype=np.float32)   # 1 s, 12 callbacks
+async def message():
+    p = core.NonBlockingAudioPlayer()
+    p.play(samples, 24000)
+    await core._wait_for_player_with_control(p)
+    if getattr(p, "vml_unfinished", False):
+        raise audio_deadline.PlaybackUnfinished()
+async def say():
+    await asyncio.to_thread(cv._play_samples_blocking, samples, 24000)
+async def ask():
+    await cv._play_samples_controllable(samples, 24000, state)
+
+def outcome(wait):
+    t0 = time.monotonic()
+    try:
+        asyncio.run(asyncio.wait_for(wait(), 20))
+        end = "ok"
+    except audio_deadline.PlaybackUnfinished:
+        end = "unfinished"
+    print("RESULT", end, round(time.monotonic() - t0, 1))
+    return time.monotonic() - t0
+'''
+each_wait = pytest.mark.parametrize("wait", ["message", "say", "ask"])
+
+
+@each_wait
+def test_a_slow_device_finishes(tree, tmp_path, wait):
+    """Total time far over length plus margin (1 s + 1.5 s), but it keeps playing."""
+    out = _run(tree, tmp_path, WAITS + textwrap.dedent(f"""
+        Out.plays, Out.pace = True, 0.4
+        print("LATE", outcome({wait}) > 3.5)
+        """), slack="1.5")
+    text = _ok(out)
+    assert "RESULT ok" in text and "LATE True" in text, text + out.stderr
+    assert "did not finish" not in out.stderr
+
+
+@each_wait
+def test_a_device_that_dies_midway_is_given_up_on(tree, tmp_path, wait):
+    out = _run(tree, tmp_path, WAITS + textwrap.dedent(f"""
+        Out.plays, Out.dies_after = True, 5
+        print("SOON", outcome({wait}) < 6)
         """))
-    assert "RESULT True" in _ok(out), out.stdout + out.stderr
+    text = _ok(out)
+    assert "RESULT unfinished" in text and "SOON True" in text, text + out.stderr
+    assert out.stderr.count("WARNING TTS playback did not finish") == 1
+
+
+@each_wait
+def test_a_pause_does_not_keep_a_dead_device_waiting(tree, tmp_path, wait):
+    """The callback player ignores Pause, so a paused state says nothing about the device."""
+    out = _run(tree, tmp_path, WAITS + textwrap.dedent(f"""
+        state.request_pause()
+        print("SOON", outcome({wait}) < 6, state.snapshot().is_paused)
+        """))
+    text = _ok(out)
+    assert "RESULT unfinished" in text and "SOON True True" in text, text + out.stderr
+
+
+@pytest.mark.parametrize("stuck", [True, False])
+def test_the_next_device_refresh_waits_for_no_stuck_close(tree, tmp_path, stuck):
+    out = _run(tree, tmp_path, CONVERSE + textwrap.dedent(f"""
+        refreshed = []
+        sd._terminate = lambda: refreshed.append(1)
+        Out.stop_hangs = {stuck}
+        first = asyncio.run(turn(wait_for_response=False))
+        time.sleep(0.3)
+        Out.plays = True
+        audio_deadline.EXIT_DELAY_S = 0.05
+        second = asyncio.run(turn(wait_for_response=False))
+        time.sleep(0.5)
+        print("FIRST", first)
+        print("SECOND", second)
+        print("REFRESHED", len(refreshed))
+        """), VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "FIRST Voice playback did not finish" in text, text + out.stderr
+    if stuck:
+        assert "SECOND Voice stopped" in text and "REFRESHED 1" in text and "EXIT 75" in text, text + out.stderr
+    else:
+        assert "Message spoken successfully" in text and "REFRESHED 2" in text and "EXIT" not in text, text + out.stderr
 
 
 @pytest.mark.parametrize("ask", [False, True])
@@ -389,9 +446,10 @@ def test_markers_and_idempotence(tree):
 
 @pytest.mark.parametrize("rel", TARGETS)
 def test_pristine_files_take_it_and_keep_crlf(tmp_path, rel):
-    """Its anchors are upstream's own text, so a tree without the hold patches works too."""
+    """A tree without the hold patches works too; only patch_audio_deadline must come first."""
     path = tmp_path / Path(rel).name
     path.write_bytes((_pkg_src() / rel).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert subprocess.run([sys.executable, str(PATCHES / "patch_audio_deadline.py"), str(path)]).returncode == 0
     r = _patch(path)
     assert r.returncode == 0, r.stderr
     data = path.read_bytes()

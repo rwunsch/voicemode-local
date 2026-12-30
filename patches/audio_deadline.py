@@ -26,7 +26,8 @@ Which call hung there is not known (no stack was taken). So this module does two
 
 Settings (process environment; voice-mode loads voicemode.env into it):
   VOICEMODE_AUDIO_DEADLINE_S    slack after the sound's own length (default 10; 0 = off,
-                                calls run on the loop with no deadline, as before)
+                                calls run on the loop with no deadline, as before); for
+                                buffered TTS, how long the device may take no audio
   VOICEMODE_LOOP_STALL_EXIT_S   loop stall before the process exits (default 90; 0 = off)
 """
 from __future__ import annotations
@@ -214,36 +215,35 @@ class PlaybackUnfinished(Exception):
     """The audio device went silent before a turns=[...] utterance ended."""
 
 
-class PlaybackLimit:
-    """How long the buffered TTS player may take: the audio's length plus deadline_slack().
+class PlaybackProgress:
+    """Is a buffered player's device still taking audio? Every callback takes one block from
+    ``player.audio_queue``, so a device that is alive makes the queue shorter, however slowly:
+    playback far behind real time (a loaded machine) is never cut. ``gave_up`` is called on
+    every poll of a wait loop and is True once the queue has not moved for
+    VOICEMODE_AUDIO_DEADLINE_S (0 = never). Pause does not matter: this player ignores it."""
 
-    ``expired`` is called on every poll of the wait and adds the time since the last one,
-    unless ``counting`` is False; ``gave_up`` does both for a wait loop. No limit when the length is not known or
-    VOICEMODE_AUDIO_DEADLINE_S is 0."""
-
-    def __init__(self, length_s, clock=time.monotonic):
-        slack = deadline_slack()
-        self.limit = None if length_s is None or slack <= 0 else length_s + slack
+    def __init__(self, player, clock=time.monotonic):
+        self.player = player
+        self.limit = deadline_slack()
         self.clock = clock
-        self.spent = 0.0
+        self.left = player.audio_queue.qsize()
+        self.idle = 0.0
         self._last = clock()
 
-    def expired(self, counting: bool = True) -> bool:
-        now = self.clock()
-        if counting:
-            self.spent += min(now - self._last, MAX_STEP_S)
-        self._last = now
-        return self.limit is not None and self.spent > self.limit
-
-    def gave_up(self, player, snap) -> bool:
-        """One poll of a wait loop. Time paused or held (the control snapshot ``snap``) does
-        not count. True once the limit is passed: warned, and the player abandoned."""
-        if not self.expired(not (snap.is_paused or getattr(snap, "is_holding", False))):
+    def gave_up(self) -> bool:
+        """One poll. On True it has logged the warning and abandoned the player."""
+        now, left = self.clock(), self.player.audio_queue.qsize()
+        self.idle = 0.0 if left != self.left else self.idle + min(now - self._last, MAX_STEP_S)
+        self._last, self.left = now, left
+        if self.limit <= 0 or self.idle <= self.limit or self.player.playback_complete.is_set():
             return False
-        logger.warning("TTS playback did not finish within %.1f s: the audio device stopped "
-                       "responding; closing it and ending the turn", self.limit)
-        abandon(player)
+        logger.warning("TTS playback did not finish: the audio device took no audio for %.1f s; "
+                       "closing it and ending the turn", self.limit)
+        abandon(self.player)
         return True
+
+
+_closing: list = []   # threads closing an abandoned player
 
 
 def abandon(player) -> None:
@@ -255,7 +255,19 @@ def abandon(player) -> None:
         except Exception:
             logger.debug("closing an unresponsive audio stream failed", exc_info=True)
 
-    threading.Thread(target=run, name="vml-audio-abandon", daemon=True).start()
+    thread = threading.Thread(target=run, name="vml-audio-abandon", daemon=True)
+    thread.start()
+    _closing.append(thread)
+
+
+def refuse_if_close_stuck() -> None:
+    """Before the device refresh: Pa_Terminate closes every open stream, which is not safe
+    while a thread is still inside the close of one. Then the process is wedged instead."""
+    _closing[:] = [t for t in _closing if t.is_alive()]
+    if _closing:
+        reason = "closing the stream of an earlier playback did not return"
+        mark_wedged(reason)
+        raise DeadlineMissed(reason)
 
 
 KEEP_DUMPS = 5

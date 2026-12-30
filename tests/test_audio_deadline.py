@@ -4,6 +4,7 @@ import asyncio
 import os
 import faulthandler
 import importlib.util
+import queue
 import threading
 import time
 from pathlib import Path
@@ -386,30 +387,79 @@ def test_on_windows_the_prune_relies_on_open_files_being_undeletable(ad, monkeyp
 
 # -- the limit on the buffered TTS wait (patch_playback_wait.py) ----------------
 
-def _limit(ad, monkeypatch, length, slack="2"):
-    monkeypatch.setenv("VOICEMODE_AUDIO_DEADLINE_S", slack)
-    now = [100.0]
-    limit = ad.PlaybackLimit(length, clock=lambda: now[0])
+class QueuePlayer(FakePlayer):
+    """A player with ``chunks`` queued, as NonBlockingAudioPlayer; ``stop`` waits for ``closed``."""
 
-    def step(seconds, counting=True):
-        now[0] += seconds
-        return limit.expired(counting)
-    return step
+    def __init__(self, chunks):
+        super().__init__(hang=True)
+        self.audio_queue = queue.Queue()
+        for i in range(chunks):
+            self.audio_queue.put(i)
+        self.closed = threading.Event()
 
-
-def test_playback_limit_is_the_length_plus_the_margin(ad, monkeypatch):
-    step = _limit(ad, monkeypatch, 3.0)
-    assert [step(1.0) for _ in range(6)] == [False] * 5 + [True]
+    def stop(self):
+        self.closed.wait(30)
 
 
-def test_playback_limit_skips_paused_time_and_counts_a_long_gap_as_one_second(ad, monkeypatch):
-    step = _limit(ad, monkeypatch, 1.0)
-    assert not any(step(1.0, counting=False) for _ in range(50))
-    assert not step(3600)   # the machine slept
+@pytest.fixture
+def watch(ad, monkeypatch):
+    players = []
+
+    def make(chunks, slack="2"):
+        monkeypatch.setenv("VOICEMODE_AUDIO_DEADLINE_S", slack)
+        now = [100.0]
+        player = QueuePlayer(chunks)
+        players.append(player)
+        progress = ad.PlaybackProgress(player, clock=lambda: now[0])
+
+        def step(seconds, played=0):
+            now[0] += seconds
+            for _ in range(played):
+                player.audio_queue.get_nowait()
+            return progress.gave_up()
+        return player, step
+    yield make
+    for player in players:
+        player.closed.set()
+
+
+def test_a_slow_device_is_never_given_up_on(watch):
+    _, step = watch(100)
+    assert not any(step(1.0, played=i % 2) for i in range(198))
+
+
+def test_a_device_that_dies_midway_is_given_up_on_after_the_deadline(watch):
+    _, step = watch(100)
+    assert not any(step(1.0, played=1) for _ in range(20))
     assert [step(1.0) for _ in range(3)] == [False, False, True]
 
 
-@pytest.mark.parametrize("length,slack", [(None, "2"), (1.0, "0")])
-def test_playback_limit_off(ad, monkeypatch, length, slack):
-    step = _limit(ad, monkeypatch, length, slack)
+def test_a_long_gap_between_polls_counts_as_one_second(watch):
+    _, step = watch(5)
+    assert not step(3600)   # the machine slept
+    assert [step(1.0) for _ in range(2)] == [False, True]
+
+
+def test_deadline_0_never_gives_up_and_a_finished_player_is_left_alone(watch):
+    _, step = watch(5, slack="0")
     assert not any(step(1.0) for _ in range(1000))
+    player, step = watch(5)
+    player.playback_complete.set()
+    assert not any(step(1.0) for _ in range(10))
+
+
+def test_a_stuck_close_marks_the_process_wedged_and_a_finished_one_does_not(ad, watch):
+    player, step = watch(5)
+    ad.refuse_if_close_stuck()      # nothing abandoned yet
+    assert any(step(1.0) for _ in range(4))
+    with pytest.raises(ad.DeadlineMissed):
+        ad.refuse_if_close_stuck()
+    assert "closing" in ad.wedged
+
+    ad.wedged = None
+    player.closed.set()
+    end = time.monotonic() + 5
+    while time.monotonic() < end and any(t.name == "vml-audio-abandon" for t in threading.enumerate()):
+        time.sleep(0.01)
+    ad.refuse_if_close_stuck()
+    assert ad.wedged is None
