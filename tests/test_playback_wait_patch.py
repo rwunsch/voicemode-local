@@ -429,6 +429,44 @@ def test_turns_with_a_working_device_are_unchanged(tree, tmp_path, ask):
     assert "vml-audio-abandon" not in text and "did not finish" not in out.stderr
 
 
+@pytest.mark.parametrize("dead", [False, True])
+def test_a_slow_chime_is_not_cut_and_a_dead_device_still_is(tree, tmp_path, dead):
+    out = _run(tree, tmp_path, f"""
+        Out.plays, Out.pace, Out.dies_after = True, 0.25, {3 if dead else None}
+        t0 = time.monotonic()
+        played = asyncio.run(core.play_chime_start(leading_silence=1.0))
+        print("RESULT", played, bool(audio_deadline.wedged), time.monotonic() - t0 > 2.5)
+        """, slack="0.6")
+    text = _ok(out)
+    assert ("RESULT False True" if dead else "RESULT True False True") in text, text + out.stderr
+
+
+@pytest.mark.parametrize("record", ["record_audio(1)", "record_audio_with_silence_detection(1)"])
+@pytest.mark.parametrize("stuck", [True, False])
+def test_microphone_recovery_does_not_restart_audio_under_a_stuck_close(tree, tmp_path, record, stuck):
+    out = _run(tree, tmp_path, CONVERSE + textwrap.dedent(f"""
+        refreshed = []
+        sd._terminate = lambda: refreshed.append(1)
+        def broken(*a, **k):
+            if refreshed:
+                raise RuntimeError("no microphone")   # not recoverable: ends the retry
+            raise RuntimeError("device unavailable")
+        sd.rec = sd.InputStream = sd.get_stream = broken
+        sd.query_devices = lambda *a, **k: {{"name": "mic"}}
+        Out.stop_hangs = {stuck}
+        audio_deadline.abandon(player(1))
+        time.sleep(0.3)
+        try:
+            cv.{record}
+        except Exception as e:
+            print("RAISED", e)
+        print("RESULT", len(refreshed), audio_deadline.wedged)
+        """))
+    text = _ok(out)
+    want = "RESULT 0 closing the stream" if stuck else "RESULT 1 None"
+    assert want in text, text + out.stderr
+
+
 # -- the patch script ----------------------------------------------------------
 
 def _patch(path):

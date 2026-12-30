@@ -463,3 +463,63 @@ def test_a_stuck_close_marks_the_process_wedged_and_a_finished_one_does_not(ad, 
         time.sleep(0.01)
     ad.refuse_if_close_stuck()
     assert ad.wedged is None
+
+
+# -- play(): chimes, system sounds, the cached replay: the same rule --------------------------
+
+class PacedPlayer(FakePlayer):
+    """Takes one of ``chunks`` blocks every ``pace`` s, and none after ``dies_after``."""
+
+    def __init__(self, chunks=10, pace=0.12, dies_after=None, **kw):
+        super().__init__(hang=True, **kw)
+        self.chunks, self.pace, self.dies_after = chunks, pace, dies_after
+
+    def play(self, samples, rate, blocking=False):
+        self.audio_queue = queue.Queue()
+        for i in range(self.chunks):
+            self.audio_queue.put(i)
+
+        def run():
+            for done in range(self.chunks):
+                if done == self.dies_after:
+                    return
+                time.sleep(self.pace)
+                self.audio_queue.get_nowait()
+            self.playback_complete.set()
+        threading.Thread(target=run, daemon=True).start()
+
+    def stop(self):
+        self.calls.append("stop")
+
+
+def test_play_does_not_cut_a_slow_device(ad, monkeypatch):
+    monkeypatch.setenv(ad.DEADLINE_SETTING, "0.4")
+    p = PacedPlayer()          # 0.1 s of sound that takes 1.2 s
+    asyncio.run(ad.play(p, [0.0] * 2400, 24000))
+    assert p.playback_complete.is_set() and p.calls == [] and ad.wedged is None
+
+
+def test_play_catches_a_device_that_dies_midway(ad, monkeypatch):
+    monkeypatch.setenv(ad.DEADLINE_SETTING, "0.4")
+    p = PacedPlayer(chunks=1000, dies_after=6)
+    t0 = time.monotonic()
+    with pytest.raises(ad.DeadlineMissed):
+        asyncio.run(ad.play(p, [0.0] * 24000 * 60, 24000))   # not after its 60 s
+    assert 0.7 < time.monotonic() - t0 < 5
+    assert "playback did not finish" in ad.wedged
+
+
+def test_play_catches_a_close_that_hangs_after_slow_playback(ad, monkeypatch):
+    monkeypatch.setenv(ad.DEADLINE_SETTING, "0.4")
+    with pytest.raises(ad.DeadlineMissed):
+        asyncio.run(asyncio.wait_for(ad.play(PacedPlayer(stop_hangs=True), [0.0] * 2400, 24000), 10))
+    assert "playback did not return" in ad.wedged
+
+
+def test_play_catches_a_start_that_hangs(ad, monkeypatch):
+    monkeypatch.setenv(ad.DEADLINE_SETTING, "0.3")
+    p = FakePlayer()
+    p.play = lambda *a, **k: time.sleep(3600)
+    with pytest.raises(ad.DeadlineMissed):
+        asyncio.run(asyncio.wait_for(ad.play(p, [0.0] * 2400, 24000), 10))
+    assert "playback did not return" in ad.wedged

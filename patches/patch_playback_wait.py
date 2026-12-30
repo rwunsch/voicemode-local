@@ -21,7 +21,8 @@ tools/converse.py
     keeps the replies it has; stopped_at says playback_unfinished and carries the message.
 
 The process is not marked wedged then: the device may be back at the next call. If the close is
-still stuck at the next converse's device refresh, it is, instead of calling sd._terminate().
+still stuck at the next converse's device refresh, or when the recording code restarts PortAudio
+after a microphone error, it is, instead of calling sd._terminate().
 
 Needs audio_deadline.py and patch_audio_deadline. Its other anchors are upstream text the hold,
 barge and orb patches leave alone. Idempotent; exits 1 without writing on drift; keeps CRLF.
@@ -166,6 +167,18 @@ CONVERSE = [
      f"                    # {MARKER}: give up the floor.\n"
      "                    if stopped_at and stopped_at[\"reason\"] == _vml_deadline.PLAYBACK_UNFINISHED:\n"
      "                        spoke_this_turn = False\n"),
+    # -- microphone recovery, record_audio and record_audio_with_silence_detection: a stuck
+    #    close wedges the process, and audio_deadline.guard ends the turn
+    ("recovery, fixed-length recording",
+     "'Previous device'\n                \n                sd._terminate()\n",
+     "'Previous device'\n                \n"
+     f"                _vml_deadline.refuse_if_close_stuck()  # {MARKER}\n"
+     "                sd._terminate()\n"),
+    ("recovery, silence detection",
+     "'Previous device'\n                    \n                    sd._terminate()\n",
+     "'Previous device'\n                    \n"
+     f"                    _vml_deadline.refuse_if_close_stuck()  # {MARKER}\n"
+     "                    sd._terminate()\n"),
     # -- one message
     ("turn end",
      "                # If speak-only mode, return success after TTS\n"

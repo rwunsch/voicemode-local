@@ -21,8 +21,10 @@ the pill showed Speaking with no audio. So the voice server's event loop answere
   while the loop was dead. That is why the pill showed a stale Speaking.
 
 ## What we do
-- **Deadlines.** Those calls run on a thread of their own. Deadline = the sound's length +
-  `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = off, as before). A miss marks the process
+- **Deadlines.** Those calls run on a thread of their own. A sound is a miss when the device takes
+  no audio for `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = off, as before); until 2026-12-30 it
+  was the sound's length plus that, which cut slow playback. Starting and closing the stream may
+  each take twice the setting, the device refresh once. A miss marks the process
   *wedged*: a stuck CoreAudio call cannot be cancelled from Python. That converse (and any
   later one) returns "Voice stopped: the audio device did not respond (...). The voice
   server exits now ... restart the chat (in FELIX, restart FELIX) ...", and the process exits
@@ -108,13 +110,12 @@ the voice floor (reproduced with a stub `OutputStream`; not seen on a real devic
 - Unlike the calls above, the process is **not** marked wedged at once: the device may be
   back. If that close is still running at the device refresh of the next converse, it is marked
   wedged there and exits as described, without calling `sd._terminate()`, which would close the
-  same stream from a second thread.
+  same stream from a second thread. The microphone recovery in the recording code (two more
+  `sd._terminate()` calls) checks the same.
 
 ## Not covered (known gap)
 - **A silent spell longer than the deadline:** a device that takes no audio for more than 10 s and
   would then have recovered is given up on. Raise `VOICEMODE_AUDIO_DEADLINE_S` there.
-- **PortAudio restarts while recording:** converse's microphone recovery (`sd._terminate()` in the
-  recording code) does not check for a stuck close.
 - **Closing on the loop:** after normal playback, or a stop / hold / skip, `player.wait()` and
   `player.stop()` close the stream on the event loop. A close that hangs there is caught only by
   the loop watchdog.
