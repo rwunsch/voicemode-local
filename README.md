@@ -239,6 +239,9 @@ reference it follows, and what to do if you prefer to run them yourself.
 STT uses Homebrew's whisper.cpp `whisper-server`, which serves `/v1/audio/transcriptions` itself (Metal
 accelerated) — no whisper-proxy or Docker backend needed. `voicemode-switch ensure`
 starts it on :2022 when `WHISPER_CPP_MODEL` is set in `~/.voicemode-local/config`.
+The server writes each recording to a file while converting it (`--convert`) and leaves it there if
+the conversion fails, so it runs in `~/.voicemode/whisper-server-files` (only you can read it);
+recordings left there are deleted the next time it starts.
 
 ```bash
 brew install whisper-cpp ffmpeg portaudio

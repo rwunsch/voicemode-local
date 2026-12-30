@@ -747,6 +747,23 @@ start_detached() {
     echo $! > "$pidfile"
 }
 
+# whisper.cpp with --convert writes each request's audio into the server's current directory
+# and leaves it there if ffmpeg fails. So it starts in a private folder, never in the folder
+# the caller (a chat's project) is in; a new start removes recordings left behind.
+start_whisper_cpp() {
+    local model="$1" dir="$HOME/.voicemode/whisper-server-files" pidfile="/tmp/whisper-server.pid"
+    if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then return 0; fi
+    case "$model" in /*) ;; *) model="$PWD/$model" ;; esac
+    if ! { mkdir -p "$dir" && chmod 700 "$dir"; }; then
+        echo "whisper.cpp server not started: cannot make $dir" >&2
+        return 1
+    fi
+    rm -f "$dir"/whisper-server-*.wav
+    ( cd "$dir" && start_detached whisper-server "$pidfile" \
+        whisper-server --host 127.0.0.1 --port 2022 -m "$model" \
+        -l auto --convert --inference-path /v1/audio/transcriptions )
+}
+
 # --- Who holds a port: "it answers" is not "it is the configured engine" ----------
 # 2026-11-17: STT_ENGINE=faster-whisper was configured, but the old whisper-proxy had taken
 # port 2022 (the ~/.bashrc autostart) and its /health answered 200 over a dead backend, so
@@ -913,10 +930,11 @@ cmd_ensure() {
                 elif [ -n "$wcpp_model" ] && command -v whisper-server > /dev/null 2>&1; then
                     # Native whisper.cpp (e.g. macOS + Metal): serves the
                     # OpenAI-compatible path itself, so no proxy / Docker backend.
-                    start_detached whisper-server /tmp/whisper-server.pid \
-                        whisper-server --host 127.0.0.1 --port 2022 -m "$wcpp_model" \
-                        -l auto --convert --inference-path /v1/audio/transcriptions
-                    [ -n "$quiet" ] || echo "  ensured whisper.cpp server (2022)"
+                    if start_whisper_cpp "$wcpp_model"; then
+                        [ -n "$quiet" ] || echo "  ensured whisper.cpp server (2022)"
+                    else
+                        rc=1
+                    fi
                 else
                     start_detached whisper-proxy /tmp/whisper-proxy.pid \
                         python3 "$SCRIPT_DIR/whisper-proxy.py" --port 2022 \
@@ -1406,10 +1424,11 @@ cmd_start() {
         local wcpp_model; wcpp_model="$(vm_read_config WHISPER_CPP_MODEL)"
         if [ -n "$wcpp_model" ] && command -v whisper-server > /dev/null 2>&1; then
             # Same command as `ensure`.
-            start_detached whisper-server /tmp/whisper-server.pid \
-                whisper-server --host 127.0.0.1 --port 2022 -m "$wcpp_model" \
-                -l auto --convert --inference-path /v1/audio/transcriptions
-            ok "whisper.cpp server started (PID $(cat /tmp/whisper-server.pid))"
+            if start_whisper_cpp "$wcpp_model"; then
+                ok "whisper.cpp server started (PID $(cat /tmp/whisper-server.pid))"
+            else
+                fail "whisper.cpp server did not start"
+            fi
         else
             fail "STT_ENGINE=whisper-cpp needs WHISPER_CPP_MODEL in the config and whisper-server on PATH"
         fi
