@@ -143,6 +143,8 @@ INTENDED_SINCE_BASELINE: list = [
     ("patch_spoken_name.py", ["tools/converse.py"], "(spoken name)"),
     # Owner 2026-12-07: converse's description asks for the echo lines again (9.2.0 dropped them, VM-2442)
     ("patch_echo_in_chat.py", ["tools/converse.py"], "(echo in chat)"),
+    # 2026-12-30: the wait for buffered TTS playback ends when the device takes no audio
+    ("patch_playback_wait.py", ["core.py", "tools/converse.py"], "(playback wait)"),
     # Review 2026-12-15: the voice-fallback stand-in goes to local servers only (first written
     # into patch_voice_fallback.py's output, which change control refuses; now its own step)
     ("patch_voice_fallback_route.py", ["simple_failover.py"], "(voice fallback route)"),

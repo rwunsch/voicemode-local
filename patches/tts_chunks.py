@@ -22,8 +22,9 @@ through the normal failover. Each request stays small, so it ends well inside th
 timeout, and the first part starts playing sooner. 0 means off: the text goes out as one
 request, exactly as before.
 
-- A stop, barge-in, hold or skip (control_stopped / transport_interrupted on a part)
-  ends the reply: the remaining parts are not spoken. Between parts nothing is playing,
+- A stop, barge-in, hold or skip (control_stopped / transport_interrupted on a part), or
+  a device that stopped playing (playback_unfinished, patch_playback_wait.py), ends the
+  reply: the remaining parts are not spoken. Between parts nothing is playing,
   and voice-mode refuses a barge-in unless something is; so from the end of the first
   part to the end of the reply the speaking flag stays on, and a stop, hold or
   skip-forward that arrives while a later part is being generated ends the reply too
@@ -62,7 +63,7 @@ _SENTENCE = re.compile(r"\S.*?(?:[.!?…]+[\"'”’)\]]*(?=\s)|(?=\n)|$)", re.S
 # A clause boundary inside a long sentence: after , ; : or a dash, before whitespace.
 _CLAUSE = re.compile(r"(?<=[,;:–—])\s+")
 # A flag on a part's metrics that means "do not speak the rest".
-STOP_FLAGS = ("control_stopped", "transport_interrupted")
+STOP_FLAGS = ("control_stopped", "transport_interrupted", "playback_unfinished")
 # Smallest part size: below this, parts cut words apart and requests multiply.
 MIN_CHARS = 40
 # The part size when the setting is unset (2026-11-17). 0 turns parts off.

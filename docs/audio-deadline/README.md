@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | built, unit + pristine-8.12.0 tests green; NOT yet seen on a real hang |
-| Last updated | 2026-11-27 (v1.2.26) |
+| Last updated | 2026-12-30 (buffered TTS wait) |
 | Files | `patches/audio_deadline.py` (logic), `patches/patch_audio_deadline.py` (wiring), `patches/voice_pill.py` + `ui/pill/model.js` ("Not responding") |
 
 ## The field report
@@ -21,8 +21,10 @@ the pill showed Speaking with no audio. So the voice server's event loop answere
   while the loop was dead. That is why the pill showed a stale Speaking.
 
 ## What we do
-- **Deadlines.** Those calls run on a thread of their own. Deadline = the sound's length +
-  `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = off, as before). A miss marks the process
+- **Deadlines.** Those calls run on a thread of their own. A sound is a miss when the device takes
+  no audio for `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = off, as before); until 2026-12-30 it
+  was the sound's length plus that, which cut slow playback. Starting and closing the stream may
+  each take twice the setting, the device refresh once. A miss marks the process
   *wedged*: a stuck CoreAudio call cannot be cancelled from Python. That converse (and any
   later one) returns "Voice stopped: the audio device did not respond (...). The voice
   server exits now ... restart the chat (in FELIX, restart FELIX) ...", and the process exits
@@ -83,14 +85,48 @@ a host may not keep stderr, so every dump also goes to a file of its own:
   had none. Not measured: the distribution under load 15-25 (needs a deliberate load, and
   Robert's CPU is often busy). Hypothesis only: host CPU load starves the WSL audio bridge.
 
+## The buffered TTS wait (2026-12-30, `patches/patch_playback_wait.py`)
+`core.py::_wait_for_player_with_control` looped on `player.playback_complete` with no limit; only
+the output stream's callbacks set it. A device that stopped calling back hung converse and kept
+the voice floor (reproduced with a stub `OutputStream`; not seen on a real device).
+
+- **Progress, not total time.** Every device callback takes one block (2048 samples, 85 ms at
+  24 kHz) from `player.audio_queue`. converse gives up once the queue has not moved for
+  `VOICEMODE_AUDIO_DEADLINE_S` (default 10; 0 = no limit). A slow device that keeps playing is
+  never cut, however late it is; a first version limited the total time and cut such playback
+  (found in review). One poll counts at most 1 s (machine sleep).
+- Pause does not matter: this player ignores it, so a paused state says nothing about the device.
+- On giving up: one WARNING (`TTS playback did not finish: the audio device took no audio for
+  <N> s; ...`), the player is
+  stopped and closed on a thread nobody waits for, the remaining parts of a long reply are not
+  sent, and converse returns "Voice playback did not finish ..." without listening. The floor is
+  released, also with `hold_conch=true`.
+- **`turns=[...]`** has the same rule in both of its waits, `_play_samples_blocking` (only say
+  turns, on a worker thread) and `_play_samples_controllable` (with an ask turn, on the loop, also
+  for a replayed question). Later turns are neither generated nor spoken. Say turns return the
+  same message with the turn it stopped in. A survey keeps the replies it has: `stopped_at` has
+  reason `playback_unfinished` and a `message`, and the turn that was cut is `not_reached`, so the
+  agent may ask it again.
+- Unlike the calls above, the process is **not** marked wedged at once: the device may be
+  back. If that close is still running at the device refresh of the next converse, it is marked
+  wedged there and exits as described, without calling `sd._terminate()`, which would close the
+  same stream from a second thread. The microphone recovery in the recording code (two more
+  `sd._terminate()` calls) checks the same.
+
 ## Not covered (known gap)
+- **A silent spell longer than the deadline:** a device that takes no audio for more than 10 s and
+  would then have recovered is given up on. Raise `VOICEMODE_AUDIO_DEADLINE_S` there.
+- **Closing on the loop:** after normal playback, or a stop / hold / skip, `player.wait()` and
+  `player.stop()` close the stream on the event loop. A close that hangs there is caught only by
+  the loop watchdog.
 - **Streaming TTS playback** (`voice_mode/streaming.py`): `stream.start()`, `stream.write()`
   and `stream.stop()` run on the event loop with no per-call deadline; this patch does not touch
   that file. A device that hangs there is caught only by the loop watchdog (stall file, exit
   after `VOICEMODE_LOOP_STALL_EXIT_S`, default 90 s), and the pill shows "Not responding" after
-  10 s. Buffered playback (streaming off) goes through `audio_deadline.play`. FELIX runs
+  10 s. Buffered playback (streaming off) is limited as described above. FELIX runs
   streaming off whenever barge-in may listen (FELIX-voice, 2026-11-27, read not measured here).
   Named by FELIX-voice on rereading; left for a later release.
 
 ## Behaviour changes
+- behaviour change: buffered TTS playback (one message or `turns=[...]`) ends the turn once the audio device has taken no audio for 10 s, with "Voice playback did not finish", instead of waiting for ever, old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` (which also turns off the deadlines on chimes and the device refresh)
 - behaviour change: a stuck audio call or event loop ends the voice server (exit 75), old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` and `VOICEMODE_LOOP_STALL_EXIT_S=0`
