@@ -382,3 +382,34 @@ def test_on_windows_the_prune_relies_on_open_files_being_undeletable(ad, monkeyp
     f = ad.open_backstop()
     f.close()
     assert [p for p in fired if p.exists()] == fired[-ad.KEEP_DUMPS:]
+
+
+# -- the limit on the buffered TTS wait (patch_playback_wait.py) ----------------
+
+def _limit(ad, monkeypatch, length, slack="2"):
+    monkeypatch.setenv("VOICEMODE_AUDIO_DEADLINE_S", slack)
+    now = [100.0]
+    limit = ad.PlaybackLimit(length, clock=lambda: now[0])
+
+    def step(seconds, counting=True):
+        now[0] += seconds
+        return limit.expired(counting)
+    return step
+
+
+def test_playback_limit_is_the_length_plus_the_margin(ad, monkeypatch):
+    step = _limit(ad, monkeypatch, 3.0)
+    assert [step(1.0) for _ in range(6)] == [False] * 5 + [True]
+
+
+def test_playback_limit_skips_paused_time_and_counts_a_long_gap_as_one_second(ad, monkeypatch):
+    step = _limit(ad, monkeypatch, 1.0)
+    assert not any(step(1.0, counting=False) for _ in range(50))
+    assert not step(3600)   # the machine slept
+    assert [step(1.0) for _ in range(3)] == [False, False, True]
+
+
+@pytest.mark.parametrize("length,slack", [(None, "2"), (1.0, "0")])
+def test_playback_limit_off(ad, monkeypatch, length, slack):
+    step = _limit(ad, monkeypatch, length, slack)
+    assert not any(step(1.0) for _ in range(1000))

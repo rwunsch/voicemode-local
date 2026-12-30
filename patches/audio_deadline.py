@@ -202,6 +202,47 @@ async def play(player, samples, sample_rate) -> None:
         raise DeadlineMissed(reason)
 
 
+UNFINISHED_MESSAGE = (
+    "Voice playback did not finish: the audio device stopped responding, so the user may have "
+    "heard only part of the message, or nothing. This turn ended without listening. Continue in "
+    "text, and ask the user to check the speaker or headphones before the next voice call.")
+MAX_STEP_S = 1.0   # one poll counts at most this much: a longer gap is sleep or a stalled loop
+
+
+class PlaybackLimit:
+    """How long the buffered TTS player may take: the audio's length plus deadline_slack().
+
+    ``expired`` is called on every poll of the wait and adds the time since the last one,
+    unless ``counting`` is False (paused or held). No limit when the length is not known or
+    VOICEMODE_AUDIO_DEADLINE_S is 0."""
+
+    def __init__(self, length_s, clock=time.monotonic):
+        slack = deadline_slack()
+        self.limit = None if length_s is None or slack <= 0 else length_s + slack
+        self.clock = clock
+        self.spent = 0.0
+        self._last = clock()
+
+    def expired(self, counting: bool = True) -> bool:
+        now = self.clock()
+        if counting:
+            self.spent += min(now - self._last, MAX_STEP_S)
+        self._last = now
+        return self.limit is not None and self.spent > self.limit
+
+
+def abandon(player) -> None:
+    """Stop and close a player whose device went silent, without waiting: PortAudio's stop
+    waits for the pending buffers, which such a device never plays."""
+    def run():
+        try:
+            player.stop()
+        except Exception:
+            logger.debug("closing an unresponsive audio stream failed", exc_info=True)
+
+    threading.Thread(target=run, name="vml-audio-abandon", daemon=True).start()
+
+
 KEEP_DUMPS = 5
 
 

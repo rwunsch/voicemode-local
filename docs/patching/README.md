@@ -118,6 +118,10 @@ the tool is registered, so a change needs a reconnect (`/mcp` in Claude Code). L
 does not cover. It replaces the deleted patch_echo_labels (row 18), which only relabelled
 8.12.0's lines.
 
+**Playback wait (patch_playback_wait, 2026-12-30).** Both lists, right after patch_echo_in_chat;
+needs audio_deadline.py. The wait for buffered TTS playback ends after the audio's length plus
+`VOICEMODE_AUDIO_DEADLINE_S`. See `docs/audio-deadline/README.md`.
+
 Optional dependencies, so FELIX's tree (no hold or session-name patches) works:
 
 - **barge without the hold patches.** If `control_channel.py` has the hold marker, barge
