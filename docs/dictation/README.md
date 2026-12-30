@@ -76,7 +76,8 @@ and exits at once.
   other key reaches the helper), the paste, the typing and the Accessibility check.
 - `patches/dictation_box_macos.py`: the box on a Mac (an AppKit panel).
 - `patches/dictation_voice_home.py`: the voice state of another voice home (WSL), read only.
-- `patches/dictation_client.py`: reads the helper's status (owner-only pipe or socket).
+- `patches/dictation_client.py`: reads the helper's status (owner-only pipe or socket); on Windows
+  also asks it to stop.
 - `patches/hotkeys.py`: parses and checks shortcuts, shared with push-to-talk.
 - `patches/patch_listening_beat.py` (voice side, also in WSL): the voice server writes a
   "listening" heartbeat file while it records.
@@ -109,6 +110,10 @@ helper. An entry that names another install folder stays (it starts nothing whil
 stranger that got the same process number is never touched. It also stops a helper that an
 older voice host started. Off twice is fine.
 
+It asks the helper to stop first, over the status pipe (only your own user can open it). The helper
+then ends as at a normal stop: a paste in progress puts the old clipboard back. One that does not
+answer within 1 s, does not know the request (an older version) or has not ended after 5 s is ended hard.
+
 `dictate status` prints:
 
 ```
@@ -130,8 +135,8 @@ Without a runtime it writes one line naming `setup` to `<root>\run\dictation.log
 While the helper runs, its process number and its runtime are in
 `<root>\run\dictation-helpers\<pid>.json`.
 
-**A helper that dies is started again** by `dictate run`: at most 3 times in 10 minutes, never
-after a normal end (exit code 0) or `dictate off`. Each end and restart is a line in
+**A helper that dies is started again** by `dictate run`: 3 s later (`dictate off` ends that
+pause), at most 3 times in 10 minutes, never after a normal end (exit code 0) or `dictate off`. Each end and restart is a line in
 `<root>\run\dictation.log`, with the exit code. After the third restart it stays off until
 `dictate on` or the next sign-in. Why helpers ended without a trace before is not known.
 
@@ -539,9 +544,10 @@ voice host's arguments) wrote none of the recognised words to its output in one 
   characters that carry meaning are typed: ZWJ, ZWNJ, LRM/RLM, the soft hyphen, emoji tag
   characters and variation selectors. An emoji outside the BMP goes to Windows in one call.
 - **Not yet:** dictation on Linux.
-- **`dictate off` on Windows ends the helper hard.** In the 0.3 s between a paste and the restore the
-  old clipboard is then lost. A stop by signal (a Mac's `dictate off`, Ctrl+C) waits up to 1 s for the
-  paste, so the old clipboard comes back.
+- **A hard end within 0.3 s after a paste loses the old clipboard;** the dictated words stay on it.
+  On Windows that is `dictate off` with a helper that does not answer or an older one, and the Task
+  Manager. A normal stop (`dictate off`, a signal) waits up to 1 s for the paste, so the old
+  clipboard comes back.
 - **"dictate off" during a held shortcut** stops the helper process. Whether a half turn can
   still type is not yet checked on real Windows.
 
@@ -550,6 +556,12 @@ voice host's arguments) wrote none of the recognised words to its output in one 
 Dictation was never released: none of this is in v1.4.4 or earlier (checked 2026-12-15:
 `git ls-tree main patches/` and `v1.4.4` hold no dictation file). The changes below are against
 the earlier branch state (the 2026-12-03 plan, helper started by the voice host).
+
+**Stopping on Windows (2026-12-30):**
+- behaviour change: `dictate off` (and so `install.ps1 -Uninstall`) asks the helper to stop and waits
+  up to 5 s before it ends it hard. Old behaviour: none.
+- behaviour change: `dictate run` waits 3 s before it starts a helper that died again. Old
+  behaviour: none.
 
 **Fixes of the final review (2026-12-29):**
 - behaviour change: `dictate run` starts a helper that died again, at most 3 times in 10 minutes.

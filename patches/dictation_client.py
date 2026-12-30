@@ -1,12 +1,17 @@
-"""Read the dictation helper's status (voicemode-local, 2026-12-04).
+"""Read the dictation helper's status, and ask it to stop (voicemode-local, 2026-12-04).
 
   socket_path(home=None)  <home>/dictation.sock; home defaults to voice-mode's base folder
                           (VOICEMODE_BASE_DIR, else ~/.voicemode, as voice_pill_state reads it)
   status(home=None)       the helper's status as a dict, or {} when no helper answers
-  Endpoint(path, answer)  the helper's side: serves answer() to each status request
+  request_stop(pid, home=None)  ask the helper with that pid to stop; True when it says it will
+  Endpoint(path, answer, stop=None)  the helper's side: serves answer() to each status request,
+                          and calls stop() at a stop request for its own process
 
 The helper (patches/dictation.py) serves one JSON line per connection: the request
-{"cmd": "status"} is answered with {state, text, message, seq, key}. On Windows the endpoint is
+{"cmd": "status"} is answered with {state, text, message, seq, key}. {"cmd": "stop", "pid": n} is
+answered {"stopping": true} by the helper n names, then it stops; {"error": "other"} by any other
+helper, {"error": "unknown"} by one that serves no stop (an older one; on a Mac and Linux, where a
+signal stops it as well). On Windows the endpoint is
 a named pipe through control_transport (owned by and open to this user only; a pipe served by
 anyone else is refused before anything is read). Elsewhere it is an AF_UNIX socket file with
 mode 0600. status() never raises and gives up after TIMEOUT_S in all, so the pill can ask it
@@ -34,6 +39,7 @@ log = logging.getLogger("voice_mode.dictation")
 SOCKET_NAME = "dictation.sock"
 LOCK_NAME = "dictation.lock"
 TIMEOUT_S = 0.3
+STOP_TIMEOUT_S = 1.0     # a stop request may wait longer: with no answer the helper is killed
 MAX_ANSWER = 64 * 1024
 
 _HERE = Path(__file__).resolve().parent
@@ -88,13 +94,25 @@ def connect(path, timeout: float):
 def status(home=None) -> dict:
     """The helper's status, or {} when there is none, it is not ours, or it does not answer in
     time. Never raises."""
-    deadline = time.monotonic() + TIMEOUT_S
+    return _request({"cmd": "status"}, home, TIMEOUT_S)
+
+
+def request_stop(pid, home=None) -> bool:
+    """Ask the helper whose process, or whose launcher (a virtual environment's pythonw.exe), has
+    this pid to stop as a signal would. True: it said it will; the caller waits for its end. False:
+    no answer in time, another process, or a helper that serves no stop. Never raises."""
+    return _request({"cmd": "stop", "pid": pid}, home, STOP_TIMEOUT_S).get("stopping") is True
+
+
+def _request(request, home, timeout) -> dict:
+    """The endpoint's answer to one request, or {} (absent, refused, slow, garbled)."""
+    deadline = time.monotonic() + timeout
     try:
         path = socket_path(home)
         if not _use_pipe() and not path.exists():
             return {}
-        with connect(path, TIMEOUT_S) as conn:
-            conn.sendall(b'{"cmd": "status"}\n')
+        with connect(path, timeout) as conn:
+            conn.sendall((json.dumps(request) + "\n").encode("utf-8"))
             buf = b""
             while b"\n" not in buf and len(buf) < MAX_ANSWER:
                 left = deadline - time.monotonic()
@@ -113,7 +131,8 @@ def status(home=None) -> dict:
 
 class Endpoint:
     """The status endpoint: one JSON line in ({"cmd": "status"}), one JSON line out (answer()),
-    per connection. Windows: control_transport's named pipe for `path`, owned by and open to
+    per connection. With `stop`, {"cmd": "stop", "pid": n} calls it, once answered, when n is this
+    process or its parent (_ours). Windows: control_transport's named pipe for `path`, owned by and open to
     this user only, refused when the name is taken. Elsewhere: an AF_UNIX socket file with mode
     0600, served while holding a flock on dictation.lock beside it, from before the look at the
     socket until after its removal. The lock file itself stays: removing it would let two helpers
@@ -126,9 +145,10 @@ class Endpoint:
     ACCEPT_S = 0.2
     READ_S = 1.0
 
-    def __init__(self, path, answer):
+    def __init__(self, path, answer, stop=None):
         self.path = Path(path)
         self._answer = answer
+        self._stop = stop
         self._server = None
         self._ino = None
         self._lock_fd = None
@@ -214,7 +234,14 @@ class Endpoint:
             threading.Thread(target=self._serve, args=(conn,), name="dictation-endpoint-client",
                              daemon=True).start()
 
+    @staticmethod
+    def _ours(pid) -> bool:
+        """This process, or the launcher that started it: a virtual environment's pythonw.exe runs
+        the real one as its child, and `dictate run` records the launcher's pid."""
+        return isinstance(pid, int) and not isinstance(pid, bool) and pid in (os.getpid(), os.getppid())
+
     def _serve(self, conn) -> None:
+        stopping = False
         try:
             with conn:
                 conn.settimeout(self.READ_S)
@@ -234,11 +261,17 @@ class Endpoint:
                     except Exception as exc:  # noqa: BLE001 - the endpoint keeps serving
                         log.warning("dictation: status failed: %s", type(exc).__name__)
                         reply = {"error": "failed"}
+                elif isinstance(request, dict) and request.get("cmd") == "stop" and self._stop is not None:
+                    stopping = self._ours(request.get("pid"))
+                    reply = {"stopping": True} if stopping else {"error": "other"}
                 else:
                     reply = {"error": "unknown"}
                 conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
         except Exception as exc:  # noqa: BLE001 - one client's trouble is its own
             log.debug("dictation: endpoint client: %s", type(exc).__name__)
+        if stopping:   # after the answer, also when the client did not wait for it
+            log.info("dictation: stop_requested")
+            self._stop()
 
     def close(self, keep_lock=False) -> None:
         """Stop serving and remove the socket. keep_lock: leave the lock to the process's end."""

@@ -641,6 +641,104 @@ def test_a_stop_closes_the_dictation_and_ends_the_loop(base):
     assert h.keys.stopped.is_set()
 
 
+# -- the stop request (Windows' `dictate off`; served here by a fake switch) ------------------
+
+def _ask(base, request):
+    """One raw request line to the endpoint; its answer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        s.connect(str(dictation_client.socket_path(base)))
+        s.sendall(json.dumps(request).encode("utf-8") + b"\n")
+        return json.loads(s.makefile("rb").readline())
+
+
+@posix
+@pytest.mark.parametrize("pid", [os.getpid, os.getppid], ids=["itself", "its launcher"])
+def test_a_stop_request_for_this_helper_is_answered_then_done(base, pid):
+    """The launcher: a virtual environment's pythonw.exe starts the real one as its child, and
+    the launcher's pid is the recorded one."""
+    asked = threading.Event()
+    ep = dictation.Endpoint(dictation_client.socket_path(base), dict, asked.set)
+    ep.start()
+    try:
+        assert dictation_client.request_stop(pid(), base) is True
+        assert asked.wait(WAIT)
+    finally:
+        ep.close()
+
+
+@posix
+@pytest.mark.parametrize("request_", [{"cmd": "stop", "pid": 1 << 30}, {"cmd": "stop"},
+                                      {"cmd": "stop", "pid": True}, {"cmd": "stop", "pid": "x"}])
+def test_a_stop_request_for_another_process_stops_nothing(base, request_):
+    asked = []
+    ep = dictation.Endpoint(dictation_client.socket_path(base), dict, lambda: asked.append(1))
+    ep.start()
+    try:
+        assert _ask(base, request_) == {"error": "other"}
+        assert dictation_client.request_stop(1 << 30, base) is False
+    finally:
+        ep.close()
+    assert asked == []
+
+
+@posix
+def test_a_helper_that_does_not_know_the_stop_request_says_so(base):
+    """An older helper, and one on a Mac or Linux: `unknown`, as any other word."""
+    ep = dictation.Endpoint(dictation_client.socket_path(base), dict)
+    ep.start()
+    try:
+        assert _ask(base, {"cmd": "stop", "pid": os.getpid()}) == {"error": "unknown"}
+        assert dictation_client.request_stop(os.getpid(), base) is False
+        assert dictation_client.status(base) == {}
+    finally:
+        ep.close()
+
+
+def test_a_stop_request_with_no_helper_is_false_at_once(base):
+    began = time.monotonic()
+    assert dictation_client.request_stop(os.getpid(), base) is False
+    assert time.monotonic() - began < 0.3
+
+
+class _Pasting(SpyDictation):
+    """A turn between its paste and the restore: it ends 0.3 s after close()."""
+
+    def __init__(self):
+        super().__init__()
+        self.restored = False
+
+    def join(self, timeout):
+        assert self.closed.is_set()
+        time.sleep(0.3)
+        self.restored = True
+        return True
+
+
+@posix
+def test_a_stop_request_ends_the_helper_by_its_normal_stop_path(base, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="voice_mode.dictation")
+    monkeypatch.setattr(dictation, "STOP_BY_REQUEST", True)          # as on Windows
+    turn = _Pasting()
+    with Helper(base, dictation_obj=turn) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert dictation_client.request_stop(os.getpid(), base) is True
+        h.thread.join(WAIT)
+        assert not h.thread.is_alive()
+    assert h.rc == 0                                            # so `dictate run` never restarts it
+    assert turn.restored and h.keys.stopped.is_set()
+    assert "stop_requested" in caplog.text
+
+
+@posix
+def test_off_windows_the_helper_serves_no_stop_request(base):
+    assert dictation.STOP_BY_REQUEST is False
+    with Helper(base) as h:
+        _wait(h.keys.looping.is_set, "the loop")
+        assert dictation_client.request_stop(os.getpid(), base) is False
+        assert not h.stop.is_set() and dictation_client.status(base)["state"] == "idle"
+
+
 @posix
 def test_a_loop_that_ends_by_itself_is_a_problem(base):
     keys = FakeKeys()

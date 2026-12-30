@@ -1080,6 +1080,9 @@ _OFF_WORDS = ("false", "0", "no", "off")
 KEYS_STOPPED = "The shortcut stopped working"
 VOICE_STATE_TIMEOUT_S = 0.3
 TALK_RECHECK_S = 15.0      # a voice home's talk key missed at start (too slow) is read again this often
+# The endpoint takes a stop request: Windows only, which has no signal for a process with no
+# console. Without it `dictate off` could only kill, and a paste's old clipboard was lost.
+STOP_BY_REQUEST = sys.platform == "win32"
 KEYS_END_S = 2.0           # a stop waits this long for the key loop to let go of the shortcut
 MAIN_STEP_S = 0.2          # a Mac's main thread looks at the stop this often
 MIC_OPEN_TIMEOUT_S = 3.0
@@ -1472,7 +1475,8 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
                               voice_state or voice_state_reader(), show=show, on_change=to_box)
         made.append(dictation)
     view = _View(dictation, label, ". ".join(p for p in (key_problem, insert_problem) if p))
-    endpoint = Endpoint(dictation_client.socket_path(base), view.answer)
+    stop = stop if stop is not None else threading.Event()
+    endpoint = Endpoint(dictation_client.socket_path(base), view.answer, stop.set if STOP_BY_REQUEST else None)
     try:
         endpoint.start()
     except PermissionError:
@@ -1487,7 +1491,6 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
         boxes.append(box)
     on_main = getattr(keys, "MAIN_THREAD", False)
     step = getattr(box, "step", None) if on_main else None
-    stop = stop if stop is not None else threading.Event()
     idle_check = getattr(recognise, "idle_check", None)
 
     def idle_look():
@@ -1631,8 +1634,9 @@ def run(keys, *, base=None, mic=None, recognise=_DEFAULT, voice_state=None, stop
 
 
 def install_stop_handlers(stop: threading.Event) -> None:
-    """Ctrl-C, SIGTERM and (Windows) Ctrl-Break set `stop`, as voice_barge does. The host ends
-    the helper with TerminateProcess; Windows then frees the shortcut and the pipe itself."""
+    """Ctrl-C, SIGTERM and (Windows) Ctrl-Break set `stop`, as voice_barge does. On Windows
+    `dictate off` asks over the endpoint (STOP_BY_REQUEST) and only then uses TerminateProcess;
+    Windows then frees the shortcut and the pipe itself."""
     for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:

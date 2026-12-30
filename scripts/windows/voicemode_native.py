@@ -36,12 +36,13 @@ Commands
           VOICEMODE_DICTATE_VOICE_HOME once when WSL holds a ~/.voicemode, and the helper started
           now (dictate run, outside every job) unless one answers already. off: VOICEMODE_DICTATE=off,
           the entry removed (unless it names another root), the running helper stopped (only a
-          process whose command line holds voice_mode.dictation). status: on/off, entry, helper, speech server, voice home
+          process whose command line holds voice_mode.dictation; asked first, killed when it
+          does not end). status: on/off, entry, helper, speech server, voice home
   dictate run [--root <root>]
           the dictation helper on its own (dictation standalone): the active runtime's
           pythonw.exe -m voice_mode.dictation --log <root>\\run\\dictation.log, until it ends; exits
           with its code. One that ends with another code than 0 is started again, at most 3 times
-          in 10 minutes and not after dictate off. No voice host, no lease (its native speech server, `serve --stt-only`,
+          in 10 minutes, each after a short pause, and not after dictate off. No voice host, no lease (its native speech server, `serve --stt-only`,
           leases for itself), no pill; settings only through the environment. Its helper's pid
           and runtime are in <root>\\run\\dictation-helpers\\<pid>.json while it runs
   info    internal: one JSON line for install.ps1 (root, runtime, a stable Python for the
@@ -168,6 +169,8 @@ DICTATION_RECORDS = "dictation-helpers"   # in <root>\run: <pid>.json per helper
 DICTATION_MARKER = "voice_mode.dictation"  # a helper's command line holds this (procs.owned)
 DICTATION_RESTARTS = 3            # dictate run starts a helper that died again this often ...
 DICTATION_RESTART_WINDOW = 600    # ... in this many seconds
+DICTATION_RESTART_PAUSE = 3       # seconds before each such start; dictate off ends the pause
+DICTATION_STOP_WAIT = 5           # seconds a helper that said it stops gets, before it is killed
 DICTATION_ENTRY = "voicemode-dictation.cmd"   # the sign-in entry, in the Startup folder
 STARTUP_DIR_SETTING = "VOICEMODE_STARTUP_DIR"  # environment only: another Startup folder (tests)
 VOICE_HOME_SETTING = "VOICEMODE_DICTATE_VOICE_HOME"
@@ -828,11 +831,24 @@ def _dictate_say(root, line):
             log.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}\n")
 
 
-def dictate_run(root, clock=time.monotonic):
+def _restart_pause(sleep):
+    """DICTATION_RESTART_PAUSE before a helper that died is started again. False as soon as
+    voicemode.env says dictation is off (looked at every 0.25 s)."""
+    left = DICTATION_RESTART_PAUSE
+    while left > 0:
+        if not dictation_on():
+            return False
+        sleep(min(0.25, left))
+        left -= 0.25
+    return dictation_on()
+
+
+def dictate_run(root, clock=time.monotonic, sleep=time.sleep):
     """`dictate run`: the active runtime's dictation helper (_dictate_once) until it ends for good;
     its exit code. A helper that died (any exit code but 0) is started again, at most
-    DICTATION_RESTARTS times in DICTATION_RESTART_WINDOW seconds, and never while VOICEMODE_DICTATE
-    is off: `dictate off` writes that before it stops the helper. Each end and restart is a line in
+    DICTATION_RESTARTS times in DICTATION_RESTART_WINDOW seconds, each time after a pause
+    (_restart_pause), and never while VOICEMODE_DICTATE is off: `dictate off` writes that before it
+    stops the helper, and a helper that stops when asked exits 0. Each end and restart is a line in
     the log (final review A-I4: helpers ended with no trace; the cause is open)."""
     restarts = []
     while True:
@@ -846,8 +862,14 @@ def dictate_run(root, clock=time.monotonic):
                                f"restarts in {DICTATION_RESTART_WINDOW // 60} minutes. Start it with: dictate on")
             return code
         restarts.append(now)
-        _dictate_say(root, f"voicemode-local: starting it again ({len(restarts)} of {DICTATION_RESTARTS} "
-                           f"in {DICTATION_RESTART_WINDOW // 60} minutes).")
+        _dictate_say(root, f"voicemode-local: starting it again in {DICTATION_RESTART_PAUSE} s "
+                           f"({len(restarts)} of {DICTATION_RESTARTS} in {DICTATION_RESTART_WINDOW // 60} minutes).")
+        try:
+            if not _restart_pause(sleep):
+                _dictate_say(root, "voicemode-local: dictation was switched off meanwhile; not started again.")
+                return code
+        except KeyboardInterrupt:
+            return 130
 
 
 def _dictate_once(root):
@@ -898,9 +920,16 @@ def _dictate_once(root):
         _dictate_say(root, f"voicemode-local: the dictation helper ended (exit code {code}).")
         return code, code != 0
     except KeyboardInterrupt:
-        child.terminate()
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            child.wait(STOP_TIMEOUT)
+        asked = WINDOWS and request_dictation_stop(child.pid)   # terminate() is a hard end there
+        try:
+            if asked:
+                child.wait(DICTATION_STOP_WAIT)
+        except subprocess.TimeoutExpired:
+            asked = False
+        if not asked:
+            child.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(STOP_TIMEOUT)
         _dictate_say(root, "voicemode-local: the dictation helper was stopped (exit code 130).")
         return 130, False
     finally:
@@ -1902,6 +1931,33 @@ def dictation_helpers(root, stale=None):
     return found
 
 
+def request_dictation_stop(pid):
+    """Ask the dictation helper with this recorded pid to stop, over its status endpoint (the pipe
+    only this user can open). True when it said it will; False from one that does not know the
+    request, and when none answers."""
+    try:
+        return _dictation_client().request_stop(pid)
+    except Exception:  # noqa: BLE001 - not asked: it is killed
+        return False
+
+
+def stop_dictation_helper(pid):
+    """Stop a running helper: None, or kill_tree's Result when it would not stop. On Windows it is
+    asked first and gets DICTATION_STOP_WAIT to end by its normal stop, which puts the clipboard
+    back after a paste; kill_tree is for one that does not answer or does not end. Elsewhere
+    kill_tree starts with SIGTERM, which is that normal stop."""
+    if WINDOWS and request_dictation_stop(pid):
+        entry = {"pid": pid, "marker": DICTATION_MARKER}
+        deadline = time.monotonic() + DICTATION_STOP_WAIT
+        while procs.owned(entry):
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        else:
+            return None
+    return procs.kill_tree(pid, STOP_TIMEOUT)
+
+
 def dictate_on(root):
     """dictate on: VOICEMODE_DICTATE=on, the sign-in entry, the voice home once, and the helper now
     unless one answers already (the endpoint keeps a second one out anyway)."""
@@ -1952,7 +2008,7 @@ def dictate_off(root):
         return 0
     stopped, failed, done = 0, {}, []
     for pid, record in dictation_helpers(root, stale=done):
-        problem = procs.kill_tree(pid, STOP_TIMEOUT)
+        problem = stop_dictation_helper(pid)
         if problem is not None:
             failed[str(pid)] = f"process {pid}: {problem.detail}"
             continue

@@ -12,6 +12,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -2923,6 +2924,8 @@ class Dictate:
         self.commands, self.kills = {}, []
         _fake_commands(monkeypatch, vn, self.commands.get)
         monkeypatch.setattr(sv_procs, "kill_tree", lambda pid, timeout: self.kills.append(pid) or None)
+        self.asked, self.stops = [], False      # helpers asked to stop; whether they say yes
+        monkeypatch.setattr(vn, "request_dictation_stop", lambda pid: self.asked.append(pid) or self.stops)
 
     def env_file(self):
         path = self.home / ".voicemode" / "voicemode.env"
@@ -3029,6 +3032,65 @@ def test_dictate_off_stops_only_a_process_whose_command_line_holds_the_helper(vn
     assert not list((d.root / "run" / vn.DICTATION_RECORDS).iterdir())   # every record gone
     assert json.loads((d.root / "run" / "state.json").read_text()) == {
         "tts": {"pid": 600, "marker": "kokoro", "port": 28880}}
+
+
+def test_dictate_off_asks_the_helper_first_and_kills_nothing_when_it_ends(vn, home, tmp_path, monkeypatch, capsys):
+    """A hard kill within 0.3 s of a paste loses the old clipboard: the helper is asked to stop."""
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.record(501, "pythonw.exe -m voice_mode.dictation")
+    waits = []
+
+    def ask(pid):
+        assert "VOICEMODE_DICTATE=off" in d.env_file()           # so dictate run starts none again
+        d.asked.append(pid)
+        return True
+
+    def sleep(seconds):                                          # it ends while dictate off waits
+        waits.append(seconds)
+        if len(waits) == 3:
+            d.commands.pop(501)
+    monkeypatch.setattr(vn, "request_dictation_stop", ask)
+    monkeypatch.setattr(vn.time, "sleep", sleep)
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert (d.asked, d.kills, len(waits)) == ([501], [], 3)
+    assert "Stopped the dictation helper (process 501)." in capsys.readouterr().out
+    assert not list((d.root / "run" / vn.DICTATION_RECORDS).iterdir())
+
+
+def test_dictate_off_kills_a_helper_that_said_yes_and_did_not_end(vn, home, tmp_path, monkeypatch):
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.record(501, "pythonw.exe -m voice_mode.dictation")
+    d.stops = True
+    monkeypatch.setattr(vn, "DICTATION_STOP_WAIT", 0.3)
+    began = time.monotonic()
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert (d.asked, d.kills) == ([501], [501])
+    assert 0.3 <= time.monotonic() - began < 3
+
+
+def test_dictate_off_kills_at_once_a_helper_that_does_not_know_the_request(vn, home, tmp_path, monkeypatch):
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.record(501, "pythonw.exe -m voice_mode.dictation")
+    monkeypatch.setattr(vn.time, "sleep", lambda s: pytest.fail("waited for a helper that was not asked"))
+    assert vn.switch(d.root, "dictation", "off") == 0
+    assert (d.asked, d.kills) == ([501], [501])
+
+
+def test_off_windows_no_helper_is_asked(vn, home, tmp_path, monkeypatch):
+    """There a kill_tree starts with SIGTERM, which is already the helper's normal stop."""
+    d = Dictate(vn, home, tmp_path, monkeypatch)
+    d.stops = True
+    monkeypatch.setattr(vn, "WINDOWS", False)
+    assert vn.stop_dictation_helper(501) is None
+    assert (d.asked, d.kills) == ([], [501])
+
+
+def test_a_stop_request_that_fails_is_no(vn, home, monkeypatch):
+    def broken():
+        raise OSError("no client here")
+    assert vn.request_dictation_stop(501) is False               # nobody answers in the test's home
+    monkeypatch.setattr(vn, "_dictation_client", broken)
+    assert vn.request_dictation_stop(501) is False
 
 
 def test_dictate_off_keeps_the_record_of_a_helper_that_would_not_stop(vn, home, tmp_path, monkeypatch):
@@ -3632,6 +3694,7 @@ class HelperRuns:
     def __init__(self, vn, root, monkeypatch, codes, lasts=1.0, at_wait=None):
         self.vn, self.root, self.codes, self.lasts, self.at_wait = vn, root, list(codes), lasts, at_wait
         self.now, self.starts, self.terminated = 1000.0, 0, 0
+        self.slept, self.at_sleep = [], None       # (starts so far, seconds) of each sleep
         runtime = _helper_runtime(vn, root)
         monkeypatch.setattr(vn, "configured_runtime", lambda root, expected: (runtime, True))
         monkeypatch.setattr(vn.subprocess, "Popen", self.popen)
@@ -3655,7 +3718,13 @@ class HelperRuns:
         return Child()
 
     def run(self):
-        return self.vn.dictate_run(self.root, clock=lambda: self.now)
+        return self.vn.dictate_run(self.root, clock=lambda: self.now, sleep=self.sleep)
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.slept.append((self.starts, seconds))
+        if self.at_sleep:
+            self.at_sleep(self)
 
     def log(self):
         return (self.root / "run" / "dictation.log").read_text(encoding="utf-8")
@@ -3689,6 +3758,52 @@ def test_dictate_run_starts_nothing_again_after_dictate_off(vn, home, tmp_path, 
     assert runs.run() == 15
     assert runs.starts == 1
     assert "again" not in runs.log()
+
+
+def test_dictate_run_pauses_before_it_starts_a_helper_again(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [1, 1, 0])
+    assert runs.run() == 0
+    assert 2 <= vn.DICTATION_RESTART_PAUSE <= 5
+    for start in (1, 2):
+        assert sum(s for n, s in runs.slept if n == start) == pytest.approx(vn.DICTATION_RESTART_PAUSE, abs=0.01)
+    assert {n for n, _ in runs.slept} == {1, 2}                 # none after the clean end
+
+
+def test_dictate_off_ends_the_pause_at_once(vn, home, tmp_path, monkeypatch, dictating):
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [7])
+    runs.at_sleep = lambda runs: _env_file(home, "VOICEMODE_DICTATE=off\n")
+    assert runs.run() == 7
+    assert runs.starts == 1
+    assert len(runs.slept) == 1 and runs.slept[0][1] <= 0.5
+
+
+def test_ctrl_c_during_the_pause_ends_dictate_run(vn, home, tmp_path, monkeypatch, dictating):
+    def interrupt(runs):
+        raise KeyboardInterrupt
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [7])
+    runs.at_sleep = interrupt
+    assert runs.run() == 130
+    assert runs.starts == 1
+
+
+@pytest.mark.parametrize("yes,ends,terminated", [(True, True, 0), (True, False, 1), (False, True, 1)])
+def test_ctrl_c_in_dictate_run_asks_the_helper_first(vn, home, tmp_path, monkeypatch, dictating, yes, ends,
+                                                     terminated):
+    """On Windows terminate() is a hard end too."""
+    asked, waits = [], []
+
+    def wait(runs):
+        waits.append(1)
+        if len(waits) == 1:
+            raise KeyboardInterrupt
+        if len(waits) == 2 and yes and not ends:
+            raise subprocess.TimeoutExpired("helper", 1)
+    runs = HelperRuns(vn, tmp_path / "root", monkeypatch, [0], at_wait=wait)
+    monkeypatch.setattr(vn, "WINDOWS", True)
+    monkeypatch.setattr(vn, "helper_python", lambda runtime: Path(sys.executable))
+    monkeypatch.setattr(vn, "request_dictation_stop", lambda pid: asked.append(pid) or yes)
+    assert runs.run() == 130
+    assert (asked, runs.terminated, runs.starts) == ([9001], terminated, 1)
 
 
 def test_dictate_off_while_the_helper_starts_ends_it(vn, home, tmp_path, monkeypatch, dictating):
