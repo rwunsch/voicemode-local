@@ -15,6 +15,9 @@ core.py
 tools/converse.py
   - such a turn ends with a message, without listening, and releases the floor even with
     hold_conch=true.
+  - the two waits of turns=[...] (_play_samples_blocking, _play_samples_controllable, replays
+    included) have the same limit. Later turns are neither generated nor spoken. A survey
+    keeps the replies it has; stopped_at says playback_unfinished and carries the message.
 
 The process is not marked wedged: the device may be back at the next call. If it is not, the
 device refresh at the start of that converse has a deadline of its own (patch_audio_deadline).
@@ -45,12 +48,8 @@ CORE = [
      "        await asyncio.sleep(_CONTROL_POLL_INTERVAL)\n",
      "            player.stop()\n"
      "            return True\n"
-     "        if vml_limit.expired(counting=not (snap.is_paused or getattr(snap, \"is_holding\", False))):\n"
+     "        if vml_limit.gave_up(player, snap):\n"
      "            player.vml_unfinished = True\n"
-     "            logger.warning(\n"
-     "                f\"TTS playback did not finish within {vml_limit.limit:.1f} s: the audio device \"\n"
-     "                \"stopped responding; closing it and ending the turn\")\n"
-     "            _vml_deadline.abandon(player)\n"
      "            return False\n"
      "        await asyncio.sleep(_CONTROL_POLL_INTERVAL)\n"),
     ("call site",
@@ -68,13 +67,109 @@ CORE = [
 ]
 
 CONVERSE = [
+    ("import",
+     "from voice_mode.audio_player import NonBlockingAudioPlayer\n",
+     "from voice_mode.audio_player import NonBlockingAudioPlayer\n"
+     f"from voice_mode import audio_deadline as _vml_deadline  # {MARKER}\n"),
+    # -- turns=[...] with say turns only: playback on a worker thread
+    ("say turn wait",
+     "    while not player.playback_complete.wait(timeout=0.05):\n"
+     "        if stop_event is not None and stop_event.is_set():\n"
+     "            player.stop()\n"
+     "            return\n",
+     f"    # {MARKER}: at most the audio's own length plus a margin.\n"
+     "    from voice_mode.control_channel import get_control_state as _vml_control\n"
+     "    vml_limit = _vml_deadline.PlaybackLimit(len(samples) / sample_rate)\n"
+     "    while not player.playback_complete.wait(timeout=0.05):\n"
+     "        if stop_event is not None and stop_event.is_set():\n"
+     "            player.stop()\n"
+     "            return\n"
+     "        if vml_limit.gave_up(player, _vml_control().snapshot()):\n"
+     "            raise _vml_deadline.PlaybackUnfinished()\n"),
+    ("say turn failure",
+     "                except asyncio.CancelledError:\n"
+     "                    stop_playback.set()\n"
+     "                    raise\n"
+     "                except Exception as e:\n"
+     "                    logger.error(f\"Turn {idx} playback failed: {e}\")\n",
+     "                except asyncio.CancelledError:\n"
+     "                    stop_playback.set()\n"
+     "                    raise\n"
+     f"                except _vml_deadline.PlaybackUnfinished:  # {MARKER}\n"
+     "                    rec.update(success=False, playback_unfinished=True,\n"
+     "                               playback=time.perf_counter() - play_start)\n"
+     "                    results.append(rec)\n"
+     "                    raise\n"
+     "                except Exception as e:\n"
+     "                    logger.error(f\"Turn {idx} playback failed: {e}\")\n"),
+    ("say turns gather",
+     "    await asyncio.gather(producer(), consumer())\n",
+     f"    # {MARKER}: a silent device ends the call; the later turns are not generated.\n"
+     "    vml_producer = asyncio.ensure_future(producer())\n"
+     "    try:\n"
+     "        await asyncio.gather(vml_producer, consumer())\n"
+     "    except _vml_deadline.PlaybackUnfinished:\n"
+     "        vml_producer.cancel()\n"
+     "        await asyncio.gather(vml_producer, return_exceptions=True)\n"),
+    ("say turns result",
+     "                    spoke_this_turn = any(r[\"success\"] for r in turn_results)\n",
+     "                    spoke_this_turn = any(r[\"success\"] for r in turn_results)\n"
+     f"                    # {MARKER}: say so, and give up the floor.\n"
+     "                    if turn_results and turn_results[-1].get(\"playback_unfinished\"):\n"
+     "                        result = (f\"{_vml_deadline.UNFINISHED_MESSAGE} (It stopped in turn \"\n"
+     "                                  f\"{len(turn_results)} of {len(normalized_turns)}; later turns were not spoken.)\")\n"
+     "                        success = spoke_this_turn = False\n"),
+    # -- turns=[...] with an ask turn: playback on the event loop, replays included
+    ("ask turn wait start",
+     "        while not player.playback_complete.is_set():\n"
+     "            snap = control_state.snapshot()\n",
+     f"        # {MARKER}: at most the audio's own length plus a margin.\n"
+     "        vml_unfinished = False\n"
+     "        vml_limit = _vml_deadline.PlaybackLimit(len(samples) / sample_rate)\n"
+     "        while not player.playback_complete.is_set():\n"
+     "            snap = control_state.snapshot()\n"),
+    ("ask turn wait end",
+     "            await asyncio.sleep(poll_interval)\n"
+     "        player.wait()\n"
+     "        return \"played\"\n"
+     "    finally:\n"
+     "        if player.stream is not None:\n",
+     "            if vml_limit.gave_up(player, snap):\n"
+     "                vml_unfinished = True\n"
+     "                raise _vml_deadline.PlaybackUnfinished()\n"
+     "            await asyncio.sleep(poll_interval)\n"
+     "        player.wait()\n"
+     "        return \"played\"\n"
+     "    finally:\n"
+     "        # after gave_up the close runs on its own thread: it may hang\n"
+     "        if player.stream is not None and not vml_unfinished:\n"),
+    ("survey abort",
+     "    except asyncio.CancelledError:\n"
+     "        # VM-1775 impl-003 swallowed this and fell through to a normal return\n",
+     f"    except _vml_deadline.PlaybackUnfinished:  # {MARKER}\n"
+     "        # not_reached: the user may not have heard it, so the agent may ask it again\n"
+     "        stopped_at = {\"turn\": idx, \"phase\": current_phase, \"reason\": _vml_deadline.PLAYBACK_UNFINISHED,\n"
+     "                      \"message\": _vml_deadline.UNFINISHED_MESSAGE}\n"
+     "        results[idx] = _not_reached_turn_result(turns[idx], idx)\n"
+     "    except asyncio.CancelledError:\n"
+     "        # VM-1775 impl-003 swallowed this and fell through to a normal return\n"),
+    ("survey floor",
+     "                        r[\"status\"] not in (\"not_reached\", \"tts_failed\")\n"
+     "                        for r in survey_results\n"
+     "                    )\n",
+     "                        r[\"status\"] not in (\"not_reached\", \"tts_failed\")\n"
+     "                        for r in survey_results\n"
+     "                    )\n"
+     f"                    # {MARKER}: give up the floor.\n"
+     "                    if stopped_at and stopped_at[\"reason\"] == _vml_deadline.PLAYBACK_UNFINISHED:\n"
+     "                        spoke_this_turn = False\n"),
+    # -- one message
     ("turn end",
      "                # If speak-only mode, return success after TTS\n"
      "                if not wait_for_response:\n",
      f"                # {MARKER}: the device stopped before the reply was heard. End the turn\n"
      "                # here, and do not keep the floor for a turn that may have said nothing.\n"
      "                if tts_metrics and tts_metrics.get('playback_unfinished'):\n"
-     "                    from .. import audio_deadline as _vml_deadline\n"
      "                    spoke_this_turn = False\n"
      "                    return _vml_deadline.UNFINISHED_MESSAGE\n"
      "\n"

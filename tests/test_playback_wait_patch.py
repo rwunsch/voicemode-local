@@ -244,7 +244,7 @@ def test_converse_ends_the_turn_and_gives_up_the_floor(tree, tmp_path, wait_for_
     # The remaining parts are not requested, nothing is sent again, the mic stays closed.
     assert "POSTS 1 LISTENED 0 HOLDER None" in text, text + out.stderr
     assert "TTS played successfully" not in out.stderr
-    assert out.stderr.count("playback did not finish") == 1
+    assert out.stderr.count("WARNING TTS playback did not finish") == 1
 
 
 def test_converse_with_a_working_device_is_unchanged(tree, tmp_path):
@@ -257,6 +257,119 @@ def test_converse_with_a_working_device_is_unchanged(tree, tmp_path):
     text = _ok(out)
     assert "Message spoken successfully" in text and "POSTS 4" in text, text + out.stderr
     assert "TTS played successfully" in out.stderr
+
+
+# turns=[...]: say turns play on a worker thread, a call with an ask turn on the event loop.
+TURNS = CONVERSE + '''
+def silent_after_the_first():
+    """The device plays the first turn and is silent from the second on."""
+    first = Out.start
+    def start(self):
+        Out.plays = len([c for c in Out.calls if c == "start"]) < 1
+        first(self)
+    Out.start = start
+
+async def turns(items, **kw):
+    return await asyncio.wait_for(cv._converse_core(message="", turns=items, voice="af_sky",
+                                                    audio_format="wav", hold_conch=True, **kw), 30)
+'''
+ENDING = """
+from voice_mode.conch import Conch
+time.sleep(0.5)
+print("RESULT", " ".join(result.split()))
+print("LISTENED", len(listened), "HOLDER", Conch.get_holder(), "SPEAKING", state.is_speaking)
+print("STOPS", [c for c in Out.calls if c.startswith("stop")])
+"""
+
+
+def test_say_turns_end_when_the_device_goes_silent(tree, tmp_path):
+    out = _run(tree, tmp_path, TURNS + textwrap.dedent("""
+        silent_after_the_first()
+        real_stop = Out.stop
+        def stop(self):
+            real_stop(self)
+            if not Out.plays:
+                time.sleep(3600)
+        Out.stop = stop
+        result = asyncio.run(turns([{"say": f"Turn {i}."} for i in range(6)]))
+        """) + ENDING + "print('POSTS', len(posts) < 6)\n", VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "playback did not finish" in text and "turn 2 of 6" in text, text + out.stderr
+    assert "LISTENED 0 HOLDER None" in text and "vml-audio-abandon" in text and "POSTS True" in text
+    assert "Spoke" not in text and "EXIT" not in text
+    assert out.stderr.count("WARNING TTS playback did not finish") == 1
+
+
+def test_a_survey_ends_when_the_device_goes_silent(tree, tmp_path):
+    out = _run(tree, tmp_path, TURNS + textwrap.dedent("""
+        silent_after_the_first()
+        real_stop = Out.stop
+        def stop(self):
+            real_stop(self)
+            if not Out.plays:
+                time.sleep(3600)
+        Out.stop = stop
+        result = asyncio.run(turns([{"say": "One."}, {"ask": "Two?"}, {"ask": "Three?"}]))
+        survey = json.loads(result)["survey"]
+        print("SURVEY", survey["completed"], survey["stopped_at"]["turn"], survey["stopped_at"]["phase"],
+              survey["stopped_at"]["reason"], [t["status"] for t in survey["turns"]])
+        """) + ENDING, VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert ("SURVEY False 1 speaking playback_unfinished "
+            "['spoken', 'not_reached', 'not_reached']") in text, text + out.stderr
+    assert "playback did not finish" in text and "LISTENED 0 HOLDER None SPEAKING False" in text
+    assert "STOPS ['stop:MainThread', 'stop:vml-audio-abandon']" in text and "EXIT" not in text
+    assert out.stderr.count("WARNING TTS playback did not finish") == 1
+
+
+def test_a_survey_replay_that_goes_silent_ends_the_survey(tree, tmp_path):
+    out = _run(tree, tmp_path, TURNS + textwrap.dedent("""
+        silent_after_the_first()
+        async def repeat(*a, **k):
+            listened.append(1)
+            return cv.ListenResult(outcome="answered", text="repeat")
+        cv.listen_and_transcribe = repeat
+        result = asyncio.run(turns([{"ask": "One?"}, {"ask": "Two?"}]))
+        survey = json.loads(result)["survey"]
+        print("SURVEY", survey["stopped_at"]["phase"], survey["stopped_at"]["reason"],
+              [(t["status"], t["reply"]) for t in survey["turns"]])
+        """) + ENDING, VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert ("SURVEY listening playback_unfinished "
+            "[('not_reached', None), ('not_reached', None)]") in text, text + out.stderr
+    assert "LISTENED 1 HOLDER None" in text
+
+
+@pytest.mark.parametrize("call", ["cv._play_samples_controllable(samples, 24000, state)",
+                                  "asyncio.to_thread(cv._play_samples_blocking, samples, 24000)"])
+def test_paused_time_does_not_count_in_turns_either(tree, tmp_path, call):
+    out = _run(tree, tmp_path, CONVERSE + textwrap.dedent(f"""
+        samples = np.zeros(4800, dtype=np.float32)
+        async def go():
+            state.request_pause()
+            asyncio.get_running_loop().call_later(2.0, state.request_resume)
+            t0 = time.monotonic()
+            try:
+                await asyncio.wait_for({call}, 20)
+            except audio_deadline.PlaybackUnfinished:
+                return time.monotonic() - t0
+        print("RESULT", 2.4 < asyncio.run(go()) < 6)
+        """))
+    assert "RESULT True" in _ok(out), out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("ask", [False, True])
+def test_turns_with_a_working_device_are_unchanged(tree, tmp_path, ask):
+    out = _run(tree, tmp_path, TURNS + textwrap.dedent(f"""
+        Out.plays = True
+        async def answer(*a, **k):
+            return cv.ListenResult(outcome="answered", text="blue")
+        cv.listen_and_transcribe = answer
+        result = asyncio.run(turns([{{"say": "One."}}, {{"{'ask' if ask else 'say'}": "Two?"}}]))
+        """) + ENDING, VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert ('"completed": true' in text and '"blue"' in text) if ask else "Spoke 2/2 turns" in text, text + out.stderr
+    assert "vml-audio-abandon" not in text and "did not finish" not in out.stderr
 
 
 # -- the patch script ----------------------------------------------------------

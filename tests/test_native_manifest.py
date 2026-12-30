@@ -156,7 +156,7 @@ ECHO_PATCHES = [("patch_echo_in_chat.py", ["tools/converse.py"])]
 # 2026-12-30: the wait for buffered TTS playback has a time limit; right after patch_echo_in_chat
 # in both lists.
 PLAYBACK_LINES = [
-    b'    {"patch": "patch_playback_wait.py", "targets": ["core.py", "tools/converse.py"], "why": "the wait for buffered TTS playback ends after the audio\'s length plus VOICEMODE_AUDIO_DEADLINE_S; converse then ends the turn with a message and releases the floor; needs audio_deadline.py"},\n',
+    b'    {"patch": "patch_playback_wait.py", "targets": ["core.py", "tools/converse.py"], "why": "the wait for buffered TTS playback (turns=[...] too) ends after the audio\'s length plus VOICEMODE_AUDIO_DEADLINE_S; converse then ends the turn with a message and releases the floor; needs audio_deadline.py"},\n',
 ]
 PLAYBACK_PATCHES = [("patch_playback_wait.py", ["core.py", "tools/converse.py"])]
 # Review 2026-11-29: the heard log reads VOICEMODE_SAVE_CONVERSATION_TEXT as conversation_text

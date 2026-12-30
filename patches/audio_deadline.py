@@ -206,14 +206,19 @@ UNFINISHED_MESSAGE = (
     "Voice playback did not finish: the audio device stopped responding, so the user may have "
     "heard only part of the message, or nothing. This turn ended without listening. Continue in "
     "text, and ask the user to check the speaker or headphones before the next voice call.")
+PLAYBACK_UNFINISHED = "playback_unfinished"   # stopped_at.reason of a turns=[...] call
 MAX_STEP_S = 1.0   # one poll counts at most this much: a longer gap is sleep or a stalled loop
+
+
+class PlaybackUnfinished(Exception):
+    """The audio device went silent before a turns=[...] utterance ended."""
 
 
 class PlaybackLimit:
     """How long the buffered TTS player may take: the audio's length plus deadline_slack().
 
     ``expired`` is called on every poll of the wait and adds the time since the last one,
-    unless ``counting`` is False (paused or held). No limit when the length is not known or
+    unless ``counting`` is False; ``gave_up`` does both for a wait loop. No limit when the length is not known or
     VOICEMODE_AUDIO_DEADLINE_S is 0."""
 
     def __init__(self, length_s, clock=time.monotonic):
@@ -229,6 +234,16 @@ class PlaybackLimit:
             self.spent += min(now - self._last, MAX_STEP_S)
         self._last = now
         return self.limit is not None and self.spent > self.limit
+
+    def gave_up(self, player, snap) -> bool:
+        """One poll of a wait loop. Time paused or held (the control snapshot ``snap``) does
+        not count. True once the limit is passed: warned, and the player abandoned."""
+        if not self.expired(not (snap.is_paused or getattr(snap, "is_holding", False))):
+            return False
+        logger.warning("TTS playback did not finish within %.1f s: the audio device stopped "
+                       "responding; closing it and ending the turn", self.limit)
+        abandon(player)
+        return True
 
 
 def abandon(player) -> None:
