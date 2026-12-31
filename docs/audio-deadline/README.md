@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | built, unit + pristine-8.12.0 tests green; NOT yet seen on a real hang |
-| Last updated | 2026-12-30 (buffered TTS wait) |
+| Last updated | 2026-12-31 (closing the stream off the loop) |
 | Files | `patches/audio_deadline.py` (logic), `patches/patch_audio_deadline.py` (wiring), `patches/voice_pill.py` + `ui/pill/model.js` ("Not responding") |
 
 ## The field report
@@ -108,17 +108,43 @@ the voice floor (reproduced with a stub `OutputStream`; not seen on a real devic
   reason `playback_unfinished` and a `message`, and the turn that was cut is `not_reached`, so the
   agent may ask it again.
 - Unlike the calls above, the process is **not** marked wedged at once: the device may be
-  back. If that close is still running at the device refresh of the next converse, it is marked
-  wedged there and exits as described, without calling `sd._terminate()`, which would close the
+  back. If that close is still running at the device refresh of the next converse, and for
+  `VOICEMODE_AUDIO_DEADLINE_S` more, it is marked wedged there and exits as described, without calling `sd._terminate()`, which would close the
   same stream from a second thread. The microphone recovery in the recording code (two more
   `sd._terminate()` calls) checks the same.
+
+## Closing the stream (2026-12-31, same files)
+Up to v1.4.6 a stop, skip, hold or barge-in called `player.stop()` on the event loop, before the
+progress check. On a stalled device that call may never return, so a Stop pressed during a stall
+froze the server until the loop watchdog (90 s). Reproduced with a stub whose `stop()` never
+returns; not seen on a real device. Now every close on these paths has a thread of its own:
+
+| Call site | Close | Waited for |
+|---|---|---|
+| one message, ask turn, replayed question: stop, skip, hold, barge-in | `audio_deadline.cut` | 0.2 s (`CUT_WAIT_S`), then the turn goes on; the outcome is the same |
+| the same three, normal end of playback | `finish` | `VOICEMODE_AUDIO_DEADLINE_S`; a stop, skip or hold ends the wait |
+| say turns, normal end (worker thread) | `finish_blocking` | the same; a cancel ends the wait |
+| cancelled (ESC): message, say turn, ask turn; `finally` | `release` | not at all |
+| device went silent | `abandon` | not at all |
+| chimes, system audio, cached replay | on the thread that plays them (`play`) | as before; when cancelled, the sound is cut there |
+
+- **One owner.** From then on only that thread touches the player's stream (`vml_closing`).
+- **Nothing races it.** Before a stream is opened (TTS request, say turn, ask turn, chime,
+  recording) and before `sd._terminate()`, `settle_closes` (`refuse_if_close_stuck` on worker
+  threads) waits for unfinished closes, for up to `VOICEMODE_AUDIO_DEADLINE_S`, off the loop. So a
+  slow close only delays the next call; one that is still stuck then marks the process wedged.
+  After a skip or hold on a dead device the turn therefore ends with "Voice stopped", not a recording.
+- **Leaving.** sounddevice calls `Pa_Terminate` in its exit handler, which deadlocks with a close
+  still running (the client closed stdin mid-sentence). Our handler runs before it, waits up to 3 s
+  (`EXIT_WAIT_S`) for unfinished closes, and ends the process with code 0 if one is still stuck.
+- `VOICEMODE_AUDIO_DEADLINE_S=0`: the closes run where they did, with no limit.
 
 ## Not covered (known gap)
 - **A silent spell longer than the deadline:** a device that takes no audio for more than 10 s and
   would then have recovered is given up on. Raise `VOICEMODE_AUDIO_DEADLINE_S` there.
-- **Closing on the loop:** after normal playback, or a stop / hold / skip, `player.wait()` and
-  `player.stop()` close the stream on the event loop. A close that hangs there is caught only by
-  the loop watchdog.
+- **Opening on the loop:** `player.play()` for one message and for ask turns still opens and starts
+  the stream on the event loop. One that hangs there is caught only by the loop watchdog.
+- **The recording stream's close** runs on the recording thread with no limit of its own.
 - **Streaming TTS playback** (`voice_mode/streaming.py`): `stream.start()`, `stream.write()`
   and `stream.stop()` run on the event loop with no per-call deadline; this patch does not touch
   that file. A device that hangs there is caught only by the loop watchdog (stall file, exit
@@ -128,5 +154,6 @@ the voice floor (reproduced with a stub `OutputStream`; not seen on a real devic
   Named by FELIX-voice on rereading; left for a later release.
 
 ## Behaviour changes
+- behaviour change: a stop, skip, hold or barge-in no longer waits more than 0.2 s for the audio device to close, and cancelling a call (ESC) now cuts a message, chime or replay that is playing instead of letting it play out, old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0`
 - behaviour change: buffered TTS playback (one message or `turns=[...]`) ends the turn once the audio device has taken no audio for 10 s, with "Voice playback did not finish", instead of waiting for ever, old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` (which also turns off the deadlines on chimes and the device refresh)
 - behaviour change: a stuck audio call or event loop ends the voice server (exit 75), old behaviour via `VOICEMODE_AUDIO_DEADLINE_S=0` and `VOICEMODE_LOOP_STALL_EXIT_S=0`

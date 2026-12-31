@@ -33,6 +33,7 @@ Settings (process environment; voice-mode loads voicemode.env into it):
 from __future__ import annotations
 
 import asyncio
+import atexit
 import faulthandler
 import logging
 import math
@@ -166,7 +167,8 @@ async def call(fn, limit: float, what: str, alive=None):
         except RuntimeError:  # the loop is gone: nobody is waiting any more
             pass
 
-    threading.Thread(target=run, name=f"vml-audio-{what}", daemon=True).start()
+    thread = threading.Thread(target=run, name=f"vml-audio-{what}", daemon=True)
+    thread.start()
     start = time.monotonic()
     while not fut.done():
         left = limit - (time.monotonic() - (alive() if alive else start))
@@ -174,7 +176,11 @@ async def call(fn, limit: float, what: str, alive=None):
             reason = f"{what} did not return within {limit:g} s"
             mark_wedged(reason)
             raise DeadlineMissed(reason)
-        await asyncio.wait({fut}, timeout=left)
+        try:
+            await asyncio.wait({fut}, timeout=left)
+        except asyncio.CancelledError:
+            _unfinished(thread)   # still inside the device call: the next one waits for it
+            raise
     ok, value = fut.result()
     if not ok:
         raise value
@@ -186,19 +192,22 @@ async def play(player, samples, sample_rate) -> None:
 
     A device that takes no audio for VOICEMODE_AUDIO_DEADLINE_S (PlaybackProgress) is a miss;
     a slow one that keeps playing is not. Starting and closing the stream, which give no sign
-    of progress, may each take twice that."""
-    if wedged is not None:
-        raise DeadlineMissed(wedged)
+    of progress, may each take twice that. A cancelled one is cut and closed on its thread."""
+    await settle_closes()
     slack = deadline_slack()
     if slack <= 0:
         player.play(samples, sample_rate, blocking=True)
         return
+    cancelled = threading.Event()
     alive = [time.monotonic()]   # renewed while the sound plays, so only start and close are timed
 
     def run():
         player.play(samples, sample_rate, blocking=False)
         progress = PlaybackProgress(player)
         while not player.playback_complete.wait(0.05):
+            if cancelled.is_set():
+                player.stop()
+                return False
             if progress.stalled():
                 abandon(player)
                 return False
@@ -206,7 +215,12 @@ async def play(player, samples, sample_rate) -> None:
         player.wait()  # stops and closes the stream, and raises a playback error
         return True
 
-    if not await call(run, 2 * slack, "playback", alive=lambda: alive[0]):
+    try:
+        finished = await call(run, 2 * slack, "playback", alive=lambda: alive[0])
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
+    if not finished:
         reason = f"playback did not finish: no audio taken for {slack:g} s"
         mark_wedged(reason)
         raise DeadlineMissed(reason)
@@ -258,31 +272,191 @@ class PlaybackProgress:
         return True
 
 
-_closing: list = []   # threads closing an abandoned player
+# Closing a playback stream. PortAudio's stop waits for the pending buffers, which a stalled
+# device never plays, so no close runs on the event loop: each gets a daemon thread, is waited
+# for only so long, and no stream is opened (nor PortAudio restarted) until it has returned.
+CUT_WAIT_S = 0.2     # after a stop, skip, hold or barge-in; below push-to-talk's 0.3 s grace
+CLOSE_POLL_S = 0.05
+EXIT_WAIT_S = 3.0    # a server that is leaving waits this long for unfinished closes
+
+_closing: list = []   # threads that are still using, or closing, a stream nobody waits for
+_closing_lock = threading.Lock()
+_exit_hooked = False
+
+
+def _settle_at_exit() -> None:
+    """sounddevice's exit handler calls Pa_Terminate, which deadlocks with a close still running
+    on a daemon thread (the client left mid-sentence). Wait for it; if it is stuck, skip that
+    handler: the process is ending anyway and the system frees the device."""
+    end = time.monotonic() + EXIT_WAIT_S
+    while _unfinished():
+        if time.monotonic() >= end:
+            _exit_now(0)
+            return
+        time.sleep(0.02)
+
+
+def _unfinished(thread=None) -> bool:
+    """Is a close still running? Adds ``thread`` first."""
+    global _exit_hooked
+    with _closing_lock:
+        if thread is not None:
+            _closing.append(thread)
+            if not _exit_hooked:
+                # Now, not at import: a stream exists, so sounddevice has registered its own
+                # handler, and the last one registered runs first.
+                _exit_hooked = True
+                atexit.register(_settle_at_exit)
+        _closing[:] = [t for t in _closing if t.is_alive()]
+        return bool(_closing)
+
+
+class _Close:
+    """``fn`` (the player's stop or wait) on a thread of its own. From here on the player's
+    stream belongs to that thread: nobody else may stop or close it (``vml_closing``)."""
+
+    def __init__(self, player, fn, name="vml-audio-close"):
+        player.vml_closing = True
+        self.error = None
+        self._fn = fn
+        self._done = threading.Event()
+        self._wake = None
+        thread = threading.Thread(target=self._run, name=name, daemon=True)
+        thread.start()
+        _unfinished(thread)
+
+    def _run(self):
+        try:
+            self._fn()
+        except Exception as e:
+            self.error = e
+            logger.debug("closing an audio stream failed", exc_info=True)
+        self._done.set()
+        wake = self._wake
+        if wake is not None:
+            try:
+                wake()
+            except RuntimeError:  # the loop is gone: nobody is waiting any more
+                pass
+
+    async def done_within(self, seconds: float) -> bool:
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        self._wake = lambda: loop.call_soon_threadsafe(lambda: fut.done() or fut.set_result(None))
+        if not self._done.is_set():
+            await asyncio.wait({fut}, timeout=seconds)
+        return self._done.is_set()
+
+    def done_within_blocking(self, seconds: float) -> bool:
+        return self._done.wait(seconds)
+
+
+def _cut_by(control_state):
+    """"stopped" or "skip_forward" (a hold cuts like a skip), or None."""
+    snap = control_state.snapshot()
+    if snap.is_stopped:
+        return "stopped"
+    return "skip_forward" if snap.is_skip_forward or getattr(snap, "is_holding", False) else None
+
+
+async def cut(player) -> None:
+    """``player.stop()`` for a stop, skip, hold or barge-in. The device is told at once; the
+    close is waited for CUT_WAIT_S at most. A close that fails is still a cut."""
+    if deadline_slack() <= 0:
+        player.stop()
+        return
+    close = _Close(player, player.stop)
+    if not await close.done_within(CUT_WAIT_S):
+        logger.info("the audio stream is still closing after %.1f s; not waiting for it", CUT_WAIT_S)
+    elif close.error is not None:
+        logger.warning("stopping playback failed: %s", close.error)
+
+
+def _close_overdue(limit: float) -> None:
+    logger.warning("the audio device did not close its stream within %.1f s of the end of playback", limit)
+
+
+async def finish(player, control_state):
+    """``player.wait()`` once playback is complete: closes the stream and raises a playback
+    error. Waits for the close at most VOICEMODE_AUDIO_DEADLINE_S; a stop, skip or hold in that
+    time ends the wait and is returned ("stopped", "skip_forward"), otherwise None."""
+    limit = deadline_slack()
+    if limit <= 0:
+        player.wait()
+        return None
+    close, end = _Close(player, player.wait), time.monotonic() + limit
+    while not await close.done_within(CLOSE_POLL_S):
+        outcome = _cut_by(control_state)
+        if outcome:
+            return outcome
+        if time.monotonic() >= end:
+            _close_overdue(limit)
+            return None
+    if close.error is not None:
+        raise close.error
+    return None
+
+
+def finish_blocking(player, stop_event=None) -> None:
+    """``finish`` for a worker thread, which must not stay inside a stuck close either:
+    asyncio joins it at shutdown. ``stop_event`` ends the wait."""
+    limit = deadline_slack()
+    if limit <= 0:
+        player.wait()
+        return
+    close, end = _Close(player, player.wait), time.monotonic() + limit
+    while not close.done_within_blocking(CLOSE_POLL_S):
+        if stop_event is not None and stop_event.is_set():
+            return
+        if time.monotonic() >= end:
+            _close_overdue(limit)
+            return
+    if close.error is not None:
+        raise close.error
 
 
 def abandon(player) -> None:
-    """Stop and close a player whose device went silent, without waiting: PortAudio's stop
-    waits for the pending buffers, which such a device never plays."""
-    def run():
-        try:
-            player.stop()
-        except Exception:
-            logger.debug("closing an unresponsive audio stream failed", exc_info=True)
-
-    thread = threading.Thread(target=run, name="vml-audio-abandon", daemon=True)
-    thread.start()
-    _closing.append(thread)
+    """Stop and close a player without waiting: its device went silent, or the turn was cancelled."""
+    _Close(player, lambda: player.stop(), "vml-audio-abandon")
 
 
-def refuse_if_close_stuck() -> None:
-    """Before the device refresh: Pa_Terminate closes every open stream, which is not safe
-    while a thread is still inside the close of one. Then the process is wedged instead."""
-    _closing[:] = [t for t in _closing if t.is_alive()]
-    if _closing:
+def release(player) -> None:
+    """For ``finally`` and cancel: close the stream unless that was done or is under way."""
+    if getattr(player, "vml_closing", False) or player.stream is None:
+        return
+    if deadline_slack() <= 0:
+        player.stop()
+    else:
+        abandon(player)
+
+
+def _refuse_unfinished() -> None:
+    if _unfinished():
         reason = "closing the stream of an earlier playback did not return"
         mark_wedged(reason)
         raise DeadlineMissed(reason)
+
+
+async def settle_closes() -> None:
+    """Before a stream is opened or the devices are refreshed (Pa_Terminate closes every open
+    stream): PortAudio must not be used while a thread is still inside a close. A slow close
+    gets VOICEMODE_AUDIO_DEADLINE_S more; then the process is wedged. Free when none is running."""
+    if wedged is not None:
+        raise DeadlineMissed(wedged)
+    end = time.monotonic() + deadline_slack()
+    while _unfinished() and time.monotonic() < end:
+        await asyncio.sleep(0.02)
+    _refuse_unfinished()
+
+
+def refuse_if_close_stuck() -> None:
+    """``settle_closes`` for a worker thread (say turns, the microphone recovery)."""
+    if wedged is not None:
+        raise DeadlineMissed(wedged)
+    end = time.monotonic() + deadline_slack()
+    while _unfinished() and time.monotonic() < end:
+        time.sleep(0.02)
+    _refuse_unfinished()
 
 
 KEEP_DUMPS = 5

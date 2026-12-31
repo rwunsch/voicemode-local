@@ -3,8 +3,8 @@
 
 ``core.py::_wait_for_player_with_control`` loops on ``player.playback_complete``, which only
 the output stream's callbacks set. A device that stops calling back hung converse for ever
-and kept the voice floor. The logic is in voice_mode/audio_deadline.py (PlaybackProgress,
-abandon, refuse_if_close_stuck); this script wires it in:
+and kept the voice floor. The logic is in voice_mode/audio_deadline.py (PlaybackProgress
+and the closes); this script wires it in:
 
 core.py
   - the wait ends once the player's queue has not moved for VOICEMODE_AUDIO_DEADLINE_S
@@ -20,6 +20,11 @@ tools/converse.py
     included) have the same limit. Later turns are neither generated nor spoken. A survey
     keeps the replies it has; stopped_at says playback_unfinished and carries the message.
 
+Every close of a playback stream on these paths (a stop, skip, hold or barge-in, the normal end,
+finally, cancel) runs on a thread of its own and is waited for only so long (audio_deadline: cut,
+finish, release), so a stop pressed during a stall ends the turn as stopped and the event loop
+keeps turning. Nothing opens a stream while such a close is unfinished (settle_closes).
+
 The process is not marked wedged then: the device may be back at the next call. If the close is
 still stuck at the next converse's device refresh, or when the recording code restarts PortAudio
 after a microphone error, it is, instead of calling sd._terminate().
@@ -34,6 +39,7 @@ import sys
 from pathlib import Path
 
 MARKER = "voicemode-local playback wait"
+HOLD_MARKER = "voicemode-local hold barge-in"   # patch_hold_barges_in.py: one more cut
 
 CORE = [
     ("wait loop start",
@@ -48,16 +54,34 @@ CORE = [
      "            player.stop()\n"
      "            return True\n"
      "        await asyncio.sleep(_CONTROL_POLL_INTERVAL)\n",
-     "            player.stop()\n"
+     "            await _vml_deadline.cut(player)\n"
      "            return True\n"
      "        if vml_progress.gave_up():\n"
      "            player.vml_unfinished = True\n"
      "            return False\n"
      "        await asyncio.sleep(_CONTROL_POLL_INTERVAL)\n"),
+    ("natural end",
+     "    player.wait()\n"
+     "    return False\n",
+     "    return bool(await _vml_deadline.finish(player, control_state))\n"),
+    ("before a request",   # nothing plays yet: the streaming and the buffered path both open later
+     "    metrics = {}\n"
+     "    \n"
+     "    # Log TTS start event\n",
+     f"    await _vml_audio_deadline.settle_closes()  # {MARKER}\n"
+     "    metrics = {}\n"
+     "    \n"
+     "    # Log TTS start event\n"),
     ("call site",
      "                        if await _wait_for_player_with_control(player):\n"
      "                            metrics['control_stopped'] = True\n",
-     "                        if await _wait_for_player_with_control(player):\n"
+     "                        try:\n"
+     "                            vml_cut = await _wait_for_player_with_control(player)\n"
+     "                        except asyncio.CancelledError:\n"
+     "                            if _vml_audio_deadline.deadline_slack() > 0:   # 0: as upstream\n"
+     "                                _vml_audio_deadline.release(player)\n"
+     "                            raise\n"
+     "                        if vml_cut:\n"
      "                            metrics['control_stopped'] = True\n"
      f"                        if getattr(player, \"vml_unfinished\", False):  # {MARKER}\n"
      "                            metrics['playback_unfinished'] = True\n"),
@@ -74,22 +98,32 @@ CONVERSE = [
      f"from voice_mode import audio_deadline as _vml_deadline  # {MARKER}\n"),
     ("device refresh",   # patch_audio_deadline's text
      "        await _vml_audio_deadline.call(lambda: (sd._terminate(), sd._initialize()),\n",
-     f"        _vml_audio_deadline.refuse_if_close_stuck()  # {MARKER}\n"
+     f"        await _vml_audio_deadline.settle_closes()  # {MARKER}\n"
      "        await _vml_audio_deadline.call(lambda: (sd._terminate(), sd._initialize()),\n"),
     # -- turns=[...] with say turns only: playback on a worker thread
+    ("say turn start",
+     "    if stop_event is not None and stop_event.is_set():\n"
+     "        return\n"
+     "    player = NonBlockingAudioPlayer()\n",
+     f"    _vml_deadline.refuse_if_close_stuck()  # {MARKER}\n"
+     "    if stop_event is not None and stop_event.is_set():\n"
+     "        return\n"
+     "    player = NonBlockingAudioPlayer()\n"),
     ("say turn wait",
      "    while not player.playback_complete.wait(timeout=0.05):\n"
      "        if stop_event is not None and stop_event.is_set():\n"
      "            player.stop()\n"
-     "            return\n",
+     "            return\n"
+     "    player.wait()\n",
      f"    # {MARKER}: until the device takes no more audio.\n"
      "    vml_progress = _vml_deadline.PlaybackProgress(player)\n"
      "    while not player.playback_complete.wait(timeout=0.05):\n"
      "        if stop_event is not None and stop_event.is_set():\n"
-     "            player.stop()\n"
+     "            _vml_deadline.release(player)\n"
      "            return\n"
      "        if vml_progress.gave_up():\n"
-     "            raise _vml_deadline.PlaybackUnfinished()\n"),
+     "            raise _vml_deadline.PlaybackUnfinished()\n"
+     "    _vml_deadline.finish_blocking(player, stop_event)\n"),
     ("say turn failure",
      "                except asyncio.CancelledError:\n"
      "                    stop_playback.set()\n"
@@ -124,11 +158,16 @@ CONVERSE = [
      "                                  f\"{len(turn_results)} of {len(normalized_turns)}; later turns were not spoken.)\")\n"
      "                        success = spoke_this_turn = False\n"),
     # -- turns=[...] with an ask turn: playback on the event loop, replays included
+    ("ask turn start",
+     "    Returns \"played\" (ran to completion), \"stopped\", or \"skip_forward\".\n"
+     "    \"\"\"\n",
+     "    Returns \"played\" (ran to completion), \"stopped\", or \"skip_forward\".\n"
+     "    \"\"\"\n"
+     f"    await _vml_deadline.settle_closes()  # {MARKER}\n"),
     ("ask turn wait start",
      "        while not player.playback_complete.is_set():\n"
      "            snap = control_state.snapshot()\n",
      f"        # {MARKER}: until the device takes no more audio.\n"
-     "        vml_unfinished = False\n"
      "        vml_progress = _vml_deadline.PlaybackProgress(player)\n"
      "        while not player.playback_complete.is_set():\n"
      "            snap = control_state.snapshot()\n"),
@@ -137,16 +176,24 @@ CONVERSE = [
      "        player.wait()\n"
      "        return \"played\"\n"
      "    finally:\n"
-     "        if player.stream is not None:\n",
+     "        if player.stream is not None:\n"
+     "            player.stop()\n",
      "            if vml_progress.gave_up():\n"
-     "                vml_unfinished = True\n"
      "                raise _vml_deadline.PlaybackUnfinished()\n"
      "            await asyncio.sleep(poll_interval)\n"
-     "        player.wait()\n"
-     "        return \"played\"\n"
+     "        return await _vml_deadline.finish(player, control_state) or \"played\"\n"
      "    finally:\n"
-     "        # after gave_up the close runs on its own thread: it may hang\n"
-     "        if player.stream is not None and not vml_unfinished:\n"),
+     "        _vml_deadline.release(player)\n"),
+    ("ask turn stop",
+     "                player.stop()\n"
+     "                return \"stopped\"\n",
+     "                await _vml_deadline.cut(player)\n"
+     "                return \"stopped\"\n"),
+    ("ask turn skip and hold",   # the hold's cut is patch_hold_barges_in's
+     "                player.stop()\n"
+     "                return \"skip_forward\"\n",
+     "                await _vml_deadline.cut(player)\n"
+     "                return \"skip_forward\"\n"),
     ("survey abort",
      "    except asyncio.CancelledError:\n"
      "        # VM-1775 impl-003 swallowed this and fell through to a normal return\n",
@@ -167,6 +214,14 @@ CONVERSE = [
      f"                    # {MARKER}: give up the floor.\n"
      "                    if stopped_at and stopped_at[\"reason\"] == _vml_deadline.PLAYBACK_UNFINISHED:\n"
      "                        spoke_this_turn = False\n"),
+    ("recording start",
+     "    stop_event = threading.Event()\n"
+     "    try:\n"
+     "        audio_data, speech_detected = await",
+     f"    await _vml_deadline.settle_closes()  # {MARKER}\n"
+     "    stop_event = threading.Event()\n"
+     "    try:\n"
+     "        audio_data, speech_detected = await"),
     # -- microphone recovery, record_audio and record_audio_with_silence_detection: a stuck
     #    close wedges the process, and audio_deadline.guard ends the turn
     ("recovery, fixed-length recording",
@@ -202,9 +257,11 @@ def apply(target: Path) -> int:
         print(f"  already patched (playback wait): {target}")
         return 0
     src = raw.replace("\r\n", "\n")
+    held = HOLD_MARKER in src
     for name, old, new in TARGETS[target.name]:
-        if src.count(old) != 1:
-            print(f"ANCHOR DRIFT: '{name}' matched {src.count(old)} times (expected 1) in {target}. "
+        expected = 2 if held and name == "ask turn skip and hold" else 1
+        if src.count(old) != expected:
+            print(f"ANCHOR DRIFT: '{name}' matched {src.count(old)} times (expected {expected}) in {target}. "
                   "Update patches/patch_playback_wait.py.", file=sys.stderr)
             return 1
         src = src.replace(old, new)

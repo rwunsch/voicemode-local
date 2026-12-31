@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,7 @@ class CallbackStop(Exception):
 class Out:
     plays = False
     stop_hangs = False
+    stop_takes = 0     # seconds a stop() needs, when it does return
     pace = 0.005       # seconds per callback
     dies_after = None  # callbacks until the device goes silent
     calls = []
@@ -78,6 +80,7 @@ class Out:
         Out.calls.append("stop:" + threading.current_thread().name)
         if Out.stop_hangs:
             time.sleep(3600)
+        time.sleep(Out.stop_takes)
     def close(self):
         Out.calls.append("close")
 
@@ -89,7 +92,8 @@ import voice_mode.audio_player as audio_player
 audio_player.sd = sd
 import voice_mode.core as core
 from voice_mode import audio_deadline, control_channel
-audio_deadline._exit_now = lambda code=75: print("EXIT", code)
+# 0 is the exit handler leaving a stuck close behind as the probe ends, not a wedged server
+audio_deadline._exit_now = lambda code=75: code and print("EXIT", code)
 state = control_channel.get_control_state()
 
 def player(seconds):
@@ -105,9 +109,10 @@ async def wait(p, limit=20):
 '''
 
 
-def _run(root: Path, tmp_path: Path, body: str, slack="0.4", **env) -> subprocess.CompletedProcess:
+def _run(root: Path, tmp_path: Path, body: str, slack="0.4", real_exit=False, **env) -> subprocess.CompletedProcess:
     script = tmp_path / "probe.py"
-    script.write_text(STUB + textwrap.dedent(body), encoding="utf-8")
+    stub = STUB.replace("audio_deadline._exit_now =", "_unused =") if real_exit else STUB
+    script.write_text(stub + textwrap.dedent(body), encoding="utf-8")
     e = {k: v for k, v in os.environ.items() if not k.startswith("VOICEMODE_")}
     e.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), PYTHONPATH=str(root),
              VOICEMODE_BASE_DIR=str(tmp_path / ".voicemode"),
@@ -147,7 +152,7 @@ def test_normal_playback_is_unchanged(tree, tmp_path):
         stopped, unfinished, took = asyncio.run(wait(player(0.5)))
         print("RESULT", stopped, unfinished, Out.calls)
         """)
-    assert "RESULT False False ['start', 'stop:MainThread', 'close']" in _ok(out)
+    assert "RESULT False False ['start', 'stop:vml-audio-close', 'close']" in _ok(out)
     assert "did not finish" not in out.stderr
 
 
@@ -207,6 +212,7 @@ sf.TTS_BASE_URLS = [url]
 config.TTS_BASE_URLS = [url]
 
 listened = []
+upstream_listen = cv.listen_and_transcribe
 async def listen(*a, **k):
     listened.append(1)
     raise RuntimeError("converse went on to listen")
@@ -308,7 +314,7 @@ def test_a_survey_ends_when_the_device_goes_silent(tree, tmp_path):
     assert ("SURVEY False 1 speaking playback_unfinished "
             "['spoken', 'not_reached', 'not_reached']") in text, text + out.stderr
     assert "playback did not finish" in text and "LISTENED 0 HOLDER None SPEAKING False" in text
-    assert "STOPS ['stop:MainThread', 'stop:vml-audio-abandon']" in text and "EXIT" not in text
+    assert "STOPS ['stop:vml-audio-close', 'stop:vml-audio-abandon']" in text and "EXIT" not in text
     assert out.stderr.count("WARNING TTS playback did not finish") == 1
 
 
@@ -465,6 +471,279 @@ def test_microphone_recovery_does_not_restart_audio_under_a_stuck_close(tree, tm
     text = _ok(out)
     want = "RESULT 0 closing the stream" if stuck else "RESULT 1 None"
     assert want in text, text + out.stderr
+
+
+# -- Stop, skip, hold and barge-in while the device is stalled: the close may never return ------
+# The deadline is long here (5 s), so only the control command can end the wait.
+STALL = WAITS + '''
+end = None
+async def message():
+    global end
+    p = core.NonBlockingAudioPlayer()
+    p.play(samples, 24000)
+    end = await core._wait_for_player_with_control(p)
+async def ask():
+    global end
+    end = await cv._play_samples_controllable(samples, 24000, state)
+async def say():
+    stop = threading.Event()
+    try:
+        await asyncio.to_thread(cv._play_samples_blocking, samples, 24000, stop_event=stop)
+    except asyncio.CancelledError:   # as _speak_turns_pipeline does
+        stop.set()
+        raise
+
+async def alive(coro, until=lambda: False):
+    """coro's result, and the longest time the event loop did not turn meanwhile (or until)."""
+    task, last, gap = asyncio.ensure_future(coro), time.monotonic(), 0.0
+    while not task.done():
+        await asyncio.wait({task}, timeout=0.02)
+        now = time.monotonic()
+        last, gap = now, gap if until() else max(gap, now - last)
+    return task.result(), gap
+
+def stops():
+    return [c for c in Out.calls if c.startswith("stop")]
+'''
+OUTCOMES = {"message": dict.fromkeys(("stop", "skip_forward", "hold_start", "barge_in"), "True"),
+            "ask": {"stop": "stopped", "skip_forward": "skip_forward", "hold_start": "skip_forward",
+                    "barge_in": "skip_forward"}}
+
+
+@pytest.mark.parametrize("command", ["stop", "skip_forward", "hold_start", "barge_in"])
+@pytest.mark.parametrize("wait", ["message", "ask"])
+@pytest.mark.parametrize("hangs", [True, False])
+def test_a_cut_does_not_wait_for_a_stuck_close(tree, tmp_path, wait, command, hangs):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.stop_hangs = {hangs}
+        async def go():
+            asyncio.get_running_loop().call_later(0.3, state.request_{command})
+            t0 = time.monotonic()
+            _, gap = await alive({wait}())
+            return time.monotonic() - t0 - 0.3, gap
+        took, gap = asyncio.run(go())
+        print("RESULT", end, stops(), took < 0.6, gap < 0.5, audio_deadline.wedged, state.is_speaking)
+        print("CLOSED", Out.calls.count("close"))
+        """), slack="5")
+    text = _ok(out)
+    assert f"RESULT {OUTCOMES[wait][command]} ['stop:vml-audio-close'] True True None False" in text, text + out.stderr
+    assert ("CLOSED 0" if hangs else "CLOSED 1") in text
+
+
+@pytest.mark.parametrize("hangs", [True, False])
+def test_converse_reports_a_stop_during_the_stall_as_stopped(tree, tmp_path, hangs):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.stop_hangs = {hangs}
+        async def press():
+            while not state.is_speaking:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            state.request_stop()
+            return time.monotonic()
+        async def go():
+            pressed = asyncio.ensure_future(press())
+            result, gap = await alive(turn(wait_for_response=True))
+            return result, gap, time.monotonic() - await pressed
+        result, gap, took = asyncio.run(go())
+        from voice_mode.conch import Conch
+        print("RESULT", result.replace(chr(10), " "))
+        print("AFTER", took < 2, gap < 1.5, len(listened), Conch.get_holder(), audio_deadline.wedged, len(stops()))
+        """), slack="5", VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "RESULT [control: stop]" in text and "AFTER True True 0 None None 1" in text, text + out.stderr
+    assert "PyDub" not in out.stderr
+
+
+def test_a_survey_stopped_during_the_stall_says_stop(tree, tmp_path):
+    out = _run(tree, tmp_path, TURNS + textwrap.dedent("""
+        Out.stop_hangs = True
+        async def go():
+            asyncio.get_running_loop().call_later(1.5, state.request_stop)
+            return await turns([{"say": "One."}, {"ask": "Two?"}])
+        result = asyncio.run(go())
+        print("SURVEY", json.loads(result)["survey"]["stopped_at"])
+        """) + ENDING, slack="5", VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "'turn': 0, 'phase': 'speaking', 'reason': 'stop'}" in text, text + out.stderr
+    assert "SPEAKING False" in text and "STOPS ['stop:vml-audio-close']" in text
+
+
+@pytest.mark.parametrize("wait", ["message", "say", "ask"])
+def test_the_close_after_normal_playback_is_bounded(tree, tmp_path, wait):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.plays, Out.stop_hangs = True, True
+        t0 = time.monotonic()
+        _, gap = asyncio.run(alive({wait}()))   # also returns: no executor thread is left inside
+        print("RESULT", end, time.monotonic() - t0 < 4, gap < 0.5, len(stops()), audio_deadline.wedged)
+        """), slack="1")
+    want = {"message": "False", "say": "None", "ask": "played"}[wait]
+    assert f"RESULT {want} True True 1 None" in _ok(out), out.stdout + out.stderr
+    assert out.stderr.count("WARNING") == 1
+
+
+@pytest.mark.parametrize("wait", ["message", "ask"])
+def test_a_stop_during_a_stuck_close_after_playback_is_heard(tree, tmp_path, wait):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.plays, Out.stop_hangs = True, True
+        async def go():
+            asyncio.get_running_loop().call_later(0.8, state.request_stop)
+            return await alive({wait}())
+        t0 = time.monotonic()
+        asyncio.run(go())
+        print("RESULT", end, time.monotonic() - t0 < 3, len(stops()))
+        """), slack="10")
+    want = {"message": "True", "ask": "stopped"}[wait]
+    assert f"RESULT {want} True 1" in _ok(out), out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("wait", ["message", "say", "ask"])
+def test_a_cancelled_wait_closes_the_stream_off_the_loop(tree, tmp_path, wait):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.stop_hangs = True
+        async def tts():
+            await {"core.text_to_speech('Hi.', {'tts': __import__('openai').AsyncOpenAI(api_key='x', base_url=url)}, 'tts-1', 'af_sky', url, audio_format='wav')"
+                   if wait == "message" else wait + "()"}
+        async def go():
+            task = asyncio.ensure_future(tts())
+            while "start" not in Out.calls:
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+            task.cancel()
+            await asyncio.wait({{task}})
+            return task.cancelled()
+        t0 = time.monotonic()
+        cancelled = asyncio.run(go())
+        time.sleep(0.2)
+        print("RESULT", cancelled, stops(), time.monotonic() - t0 < 8)
+        """), slack="5", VOICEMODE_STREAMING_ENABLED="false")
+    assert "RESULT True ['stop:vml-audio-abandon'] True" in _ok(out), out.stdout + out.stderr
+
+
+@pytest.mark.parametrize("stuck", [True, False])
+@pytest.mark.parametrize("opens", ["message", "say", "ask", "chime", "listen"])
+def test_nothing_opens_a_stream_while_a_close_is_unfinished(tree, tmp_path, opens, stuck):
+    """A slow close (0.6 s) is waited for, off the loop; one that never ends wedges the process."""
+    out = _run(tree, tmp_path, STALL + textwrap.dedent(f"""
+        Out.plays, Out.stop_hangs, Out.stop_takes = True, {stuck}, 0.6
+        async def chime():
+            await audio_deadline.play(core.NonBlockingAudioPlayer(), samples, 24000)
+        async def listen():
+            await upstream_listen(state, listen_duration_max=1, listen_duration_min=0, disable_silence_detection=False,
+                vad_aggressiveness=None, chime_enabled=False, chime_leading_silence=0,
+                chime_trailing_silence=0, transport="local")
+        client = __import__("openai").AsyncOpenAI(api_key="x", base_url=url)
+        async def message():
+            await core.text_to_speech("Hi.", {{"tts": client}}, "tts-1", "af_sky", url, audio_format="wav")
+        cv.record_audio_with_silence_detection = lambda *a: (Out.calls.append("start"), (np.zeros(0), False))[1]
+        async def go():
+            old = player(1)
+            await audio_deadline.cut(old)      # returns before the close is done
+            Out.stop_hangs = False
+            print("BEFORE", Out.calls)
+            return await alive({opens}(), until=lambda: "close" in Out.calls)
+        try:
+            _, gap = asyncio.run(go())
+            print("GAP", gap < 0.5)
+        except audio_deadline.DeadlineMissed as e:
+            print("REFUSED", e)
+        print("ORDER", [c.split(":")[0] for c in Out.calls][:4])
+        """), slack="1", VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "BEFORE ['start', 'stop:vml-audio-close']" in text, text + out.stderr
+    if stuck:
+        assert "REFUSED closing the stream" in text and "ORDER ['start', 'stop']" in text, text + out.stderr
+    else:
+        assert "GAP True" in text and "ORDER ['start', 'stop', 'close', 'start']" in text, text + out.stderr
+
+
+def test_a_merely_slow_close_does_not_end_the_server(tree, tmp_path):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent("""
+        Out.stop_takes = 1.0
+        async def go():
+            asyncio.get_running_loop().call_later(0.6, state.request_stop)
+            print("FIRST", await turn(wait_for_response=False))
+            Out.plays = True
+            print("SECOND", await turn(wait_for_response=False))
+        asyncio.run(go())
+        """), slack="3", VOICEMODE_STREAMING_ENABLED="false")
+    text = _ok(out)
+    assert "FIRST [control: stop]" in text and "SECOND ✓ Message spoken successfully" in text, text + out.stderr
+    assert "EXIT" not in text
+
+
+def test_a_stop_that_fails_is_still_a_stop(tree, tmp_path):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent("""
+        def broken(self):
+            Out.calls.append("stop")
+            raise RuntimeError("PortAudio error")
+        Out.stop = broken
+        async def go(wait):
+            asyncio.get_running_loop().call_later(0.2, state.request_stop)
+            await wait()
+            print("RESULT", end, len(stops()))
+            state.reset()
+        asyncio.run(go(message))
+        asyncio.run(go(ask))
+        """), slack="5")
+    text = _ok(out)
+    assert "RESULT True 1" in text and "RESULT stopped 2" in text, text + out.stderr
+
+
+def test_deadline_setting_0_stops_on_the_loop_as_before(tree, tmp_path):
+    out = _run(tree, tmp_path, STALL + textwrap.dedent("""
+        async def go():
+            asyncio.get_running_loop().call_later(0.2, state.request_stop)
+            await message()
+        asyncio.run(go())
+        print("RESULT", end, Out.calls)
+        """), slack="0")
+    assert "RESULT True ['start', 'stop:MainThread', 'close']" in _ok(out), out.stdout + out.stderr
+
+
+# -- the server exits (the client closed stdin) while a close is unfinished ---------------------
+# sounddevice's own exit handler calls Pa_Terminate, which deadlocks with a running Pa_StopStream.
+EXITING = """
+import atexit
+closing = []
+def stop(self):
+    closing.append(1)
+    time.sleep({takes})
+    closing.pop()
+Out.stop = stop
+def pa_terminate():   # registered before any stream is opened, as sounddevice does at import
+    print("TERMINATE", "during a close" if closing else "clean", flush=True)
+    if closing:
+        time.sleep(20)   # the deadlock
+atexit.register(pa_terminate)
+async def chime():
+    await audio_deadline.play(core.NonBlockingAudioPlayer(), samples, 24000)
+async def request():
+    await core.text_to_speech("Hi.", {{"tts": __import__("openai").AsyncOpenAI(api_key="x", base_url=url)}},
+                              "tts-1", "af_sky", url, audio_format="wav")
+async def go():
+    task = asyncio.ensure_future({how}())
+    while "start" not in Out.calls:
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.2)
+    if "{how}" == "message":
+        state.request_stop()   # not cancelled: a Stop whose close outlives the turn
+    else:
+        task.cancel()
+    await asyncio.wait({{task}})
+asyncio.run(go())
+print("LEAVING", time.time(), flush=True)
+"""
+
+
+@pytest.mark.parametrize("takes", [1, 3600], ids=["slow", "stuck"])
+@pytest.mark.parametrize("how", ["request", "chime", "message"])
+def test_the_server_exits_promptly_while_a_close_is_unfinished(tree, tmp_path, how, takes):
+    out = _run(tree, tmp_path, STALL + EXITING.format(how=how, takes=takes),
+               slack="10", real_exit=True, VOICEMODE_STREAMING_ENABLED="false")
+    took = time.time() - float(_ok(out).split("LEAVING ")[1].split()[0])
+    assert took < 7, out.stdout + out.stderr
+    assert "during a close" not in out.stdout
+    assert ("TERMINATE clean" in out.stdout) == (takes == 1)   # stuck: the hard exit skips it
 
 
 # -- the patch script ----------------------------------------------------------
