@@ -134,6 +134,9 @@ returns; not seen on a real device. Now every close on these paths has a thread 
   threads) waits for unfinished closes, for up to `VOICEMODE_AUDIO_DEADLINE_S`, off the loop. So a
   slow close only delays the next call; one that is still stuck then marks the process wedged.
   After a skip or hold on a dead device the turn therefore ends with "Voice stopped", not a recording.
+- **Leaving.** sounddevice calls `Pa_Terminate` in its exit handler, which deadlocks with a close
+  still running (the client closed stdin mid-sentence). Our handler runs before it, waits up to 3 s
+  (`EXIT_WAIT_S`) for unfinished closes, and ends the process with code 0 if one is still stuck.
 - `VOICEMODE_AUDIO_DEADLINE_S=0`: the closes run where they did, with no limit.
 
 ## Not covered (known gap)

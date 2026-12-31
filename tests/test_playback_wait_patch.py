@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -91,7 +92,8 @@ import voice_mode.audio_player as audio_player
 audio_player.sd = sd
 import voice_mode.core as core
 from voice_mode import audio_deadline, control_channel
-audio_deadline._exit_now = lambda code=75: print("EXIT", code)
+# 0 is the exit handler leaving a stuck close behind as the probe ends, not a wedged server
+audio_deadline._exit_now = lambda code=75: code and print("EXIT", code)
 state = control_channel.get_control_state()
 
 def player(seconds):
@@ -107,9 +109,10 @@ async def wait(p, limit=20):
 '''
 
 
-def _run(root: Path, tmp_path: Path, body: str, slack="0.4", **env) -> subprocess.CompletedProcess:
+def _run(root: Path, tmp_path: Path, body: str, slack="0.4", real_exit=False, **env) -> subprocess.CompletedProcess:
     script = tmp_path / "probe.py"
-    script.write_text(STUB + textwrap.dedent(body), encoding="utf-8")
+    stub = STUB.replace("audio_deadline._exit_now =", "_unused =") if real_exit else STUB
+    script.write_text(stub + textwrap.dedent(body), encoding="utf-8")
     e = {k: v for k, v in os.environ.items() if not k.startswith("VOICEMODE_")}
     e.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path), PYTHONPATH=str(root),
              VOICEMODE_BASE_DIR=str(tmp_path / ".voicemode"),
@@ -695,6 +698,52 @@ def test_deadline_setting_0_stops_on_the_loop_as_before(tree, tmp_path):
         print("RESULT", end, Out.calls)
         """), slack="0")
     assert "RESULT True ['start', 'stop:MainThread', 'close']" in _ok(out), out.stdout + out.stderr
+
+
+# -- the server exits (the client closed stdin) while a close is unfinished ---------------------
+# sounddevice's own exit handler calls Pa_Terminate, which deadlocks with a running Pa_StopStream.
+EXITING = """
+import atexit
+closing = []
+def stop(self):
+    closing.append(1)
+    time.sleep({takes})
+    closing.pop()
+Out.stop = stop
+def pa_terminate():   # registered before any stream is opened, as sounddevice does at import
+    print("TERMINATE", "during a close" if closing else "clean", flush=True)
+    if closing:
+        time.sleep(20)   # the deadlock
+atexit.register(pa_terminate)
+async def chime():
+    await audio_deadline.play(core.NonBlockingAudioPlayer(), samples, 24000)
+async def request():
+    await core.text_to_speech("Hi.", {{"tts": __import__("openai").AsyncOpenAI(api_key="x", base_url=url)}},
+                              "tts-1", "af_sky", url, audio_format="wav")
+async def go():
+    task = asyncio.ensure_future({how}())
+    while "start" not in Out.calls:
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.2)
+    if "{how}" == "message":
+        state.request_stop()   # not cancelled: a Stop whose close outlives the turn
+    else:
+        task.cancel()
+    await asyncio.wait({{task}})
+asyncio.run(go())
+print("LEAVING", time.time(), flush=True)
+"""
+
+
+@pytest.mark.parametrize("takes", [1, 3600], ids=["slow", "stuck"])
+@pytest.mark.parametrize("how", ["request", "chime", "message"])
+def test_the_server_exits_promptly_while_a_close_is_unfinished(tree, tmp_path, how, takes):
+    out = _run(tree, tmp_path, STALL + EXITING.format(how=how, takes=takes),
+               slack="10", real_exit=True, VOICEMODE_STREAMING_ENABLED="false")
+    took = time.time() - float(_ok(out).split("LEAVING ")[1].split()[0])
+    assert took < 7, out.stdout + out.stderr
+    assert "during a close" not in out.stdout
+    assert ("TERMINATE clean" in out.stdout) == (takes == 1)   # stuck: the hard exit skips it
 
 
 # -- the patch script ----------------------------------------------------------

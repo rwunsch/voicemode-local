@@ -33,6 +33,7 @@ Settings (process environment; voice-mode loads voicemode.env into it):
 from __future__ import annotations
 
 import asyncio
+import atexit
 import faulthandler
 import logging
 import math
@@ -276,16 +277,36 @@ class PlaybackProgress:
 # for only so long, and no stream is opened (nor PortAudio restarted) until it has returned.
 CUT_WAIT_S = 0.2     # after a stop, skip, hold or barge-in; below push-to-talk's 0.3 s grace
 CLOSE_POLL_S = 0.05
+EXIT_WAIT_S = 3.0    # a server that is leaving waits this long for unfinished closes
 
 _closing: list = []   # threads that are still using, or closing, a stream nobody waits for
 _closing_lock = threading.Lock()
+_exit_hooked = False
+
+
+def _settle_at_exit() -> None:
+    """sounddevice's exit handler calls Pa_Terminate, which deadlocks with a close still running
+    on a daemon thread (the client left mid-sentence). Wait for it; if it is stuck, skip that
+    handler: the process is ending anyway and the system frees the device."""
+    end = time.monotonic() + EXIT_WAIT_S
+    while _unfinished():
+        if time.monotonic() >= end:
+            _exit_now(0)
+            return
+        time.sleep(0.02)
 
 
 def _unfinished(thread=None) -> bool:
     """Is a close still running? Adds ``thread`` first."""
+    global _exit_hooked
     with _closing_lock:
         if thread is not None:
             _closing.append(thread)
+            if not _exit_hooked:
+                # Now, not at import: a stream exists, so sounddevice has registered its own
+                # handler, and the last one registered runs first.
+                _exit_hooked = True
+                atexit.register(_settle_at_exit)
         _closing[:] = [t for t in _closing if t.is_alive()]
         return bool(_closing)
 
