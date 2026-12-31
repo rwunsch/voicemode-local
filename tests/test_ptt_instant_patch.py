@@ -256,6 +256,7 @@ def _listen(converse_src, st, fakes):
         "_voice_barge_pending": threading.Event(), "_voice_pill_discard": threading.Event(),
         "COMMAND_SKIP_BACK": "skip_back", "SAVE_AUDIO": False, "AUDIO_DIR": None, "Dict": dict,
         "Optional": typing.Optional,
+        "_vml_deadline": SimpleNamespace(settle_closes=lambda: asyncio.sleep(0)),
     }
     fn = _lift(converse_src, "listen_and_transcribe", ns)
     return fn(st, listen_duration_max=30, listen_duration_min=0, disable_silence_detection=False,

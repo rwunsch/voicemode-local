@@ -523,3 +523,40 @@ def test_play_catches_a_start_that_hangs(ad, monkeypatch):
     with pytest.raises(ad.DeadlineMissed):
         asyncio.run(asyncio.wait_for(ad.play(p, [0.0] * 2400, 24000), 10))
     assert "playback did not return" in ad.wedged
+
+
+# -- a cancelled call: its thread still uses the device ---------------------------------------
+
+def test_a_cancelled_sound_is_cut_and_the_next_device_call_waits_for_its_close(ad, monkeypatch):
+    monkeypatch.setenv(ad.DEADLINE_SETTING, "3")
+    p = PacedPlayer(chunks=1000)
+    stopped = threading.Event()
+
+    def stop():
+        time.sleep(0.5)
+        stopped.set()
+    p.stop = stop
+
+    async def go():
+        task = asyncio.ensure_future(ad.play(p, [0.0] * 24000 * 60, 24000))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        await asyncio.wait({task})
+        assert task.cancelled() and not stopped.is_set()
+        await ad.settle_closes()
+        assert stopped.is_set()
+    asyncio.run(asyncio.wait_for(go(), 10))
+    assert ad.wedged is None
+
+
+def test_settling_with_nothing_open_costs_nothing(ad):
+    t0 = time.monotonic()
+    asyncio.run(ad.settle_closes())
+    ad.refuse_if_close_stuck()
+    assert time.monotonic() - t0 < 0.1
+
+
+def test_nothing_is_opened_once_wedged(ad):
+    ad.mark_wedged("probe")
+    with pytest.raises(ad.DeadlineMissed):
+        asyncio.run(ad.settle_closes())
